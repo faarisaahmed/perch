@@ -17,6 +17,9 @@ jobs:
         with:
           node-version: '24'
 
+      - name: The files from Perch Nest's core are unchanged (shared code is changed in perch-nest/core)
+        run: node scripts/sync-core.mjs --check
+
       - name: Install the host's packages
         working-directory: host/node
         run: npm ci

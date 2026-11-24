@@ -13,6 +13,14 @@
 | `tests/e2e/` | End to end: `full.test.mjs` (website + host + stand-in app), `app.test.mjs` (website + host + real app) |
 | `docs/PROTOCOL.md` | The contract between the parts — change it first, then the code |
 
+## Shared code: Perch Nest's core
+
+The protocol (`site/js/shared/`, except `product.js`) and the Worker relay (`relay/src/index.js`) are shared with Roost,
+the Windows port, through [perch-nest/core](https://github.com/perch-nest/core). `core.json` says which version Perch
+uses and `core.lock` what was copied; CI fails if a shared file is edited here. To change one, change it in core, tag a
+release there, bump `ref` in `core.json` and run `node scripts/sync-core.mjs`. `site/js/shared/product.js` is Perch's
+own: its website address and its meeting points.
+
 ## Running the parts
 
 The app runs the host itself. For development, point it at the source and at Homebrew's Node:

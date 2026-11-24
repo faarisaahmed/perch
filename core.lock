@@ -1,0 +1,18 @@
+{
+  "repo": "https://github.com/perch-nest/core.git",
+  "ref": "v0.1.1",
+  "commit": "5d94422856f423c1b35adffbd96814c27443f744",
+  "files": {
+    "site/js/shared/bind.js": "3fa2012930058b3f370004d9456cdd0788d17843208c9ee9086e0ddfa6282525",
+    "site/js/shared/bytes.js": "f0ce629981fbdbde62fa68d7579e5a6cfef4a14b791fc13512f5bf323da02448",
+    "site/js/shared/crypto.js": "bdd38da62623e647e95954dc18e389d9dd03ca3f11f1608d0d9973c0b7d55b07",
+    "site/js/shared/mqtt.js": "e483729ffdaff941c6be30c52086563fc8b82cb2c399f290dceb63d03ccb4f4c",
+    "site/js/shared/proto.js": "1da142b86c7bb19dbe29d2816ed9ef8ef8117d8e6dae221532b1ebaebab112c7",
+    "site/js/shared/relay.js": "96664e385e30aa9146e2feddc287a48f0cde623c8e0b72c124e5d949a1ecb8ea",
+    "site/js/shared/rendezvous.js": "28074ce7403918b3ae6e735020f1c1ad51b86771c4c1a6056781b56376e1652d",
+    "site/js/shared/route.js": "3c44d5404f203e38f677dee772e5f375ea98d4cf0f3771d192c755965bf631dd",
+    "site/js/shared/wsrelay.js": "b705be8d312b379124712cfe209ba73b539104059fd692b66868aec7007ad390",
+    "relay/src/index.js": "c77b8b9d1f644f595d083186b4f5c59168b6e333cd8077d7d6e422f2480c3629",
+    "scripts/sync-core.mjs": "80fdfa2738aecb70b7165ae1fdb0f9c83e7572da133ce4b1d20d4a21eeb60b1a"
+  }
+}
