@@ -1,10 +1,18 @@
-# Checks every push and pull request: the host's tests, the website's tests and the app's build and self-test.
+# Perch, for a Mac (mac/): checks every push and pull request, apart from ones that only touch Roost (windows/). The
+# shared code in core/ is the same in both projects, then the host's tests, the website's tests and the app's build
+# and self-test.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore: ['windows/**', '.github/workflows/windows-*.yml']
   pull_request:
+    paths-ignore: ['windows/**', '.github/workflows/windows-*.yml']
+
+defaults:
+  run:
+    working-directory: mac
 
 jobs:
   test:
@@ -17,12 +25,15 @@ jobs:
         with:
           node-version: '24'
 
+      - name: The shared code (core/) is the same in Perch and Roost
+        run: node ../core/sync.mjs --check
+
       - name: Install the host's packages
-        working-directory: host/node
+        working-directory: mac/host/node
         run: npm ci
 
       - name: Host tests
-        working-directory: host/node
+        working-directory: mac/host/node
         run: node --test --test-concurrency=1 --test-timeout=180000 $(ls test/*.test.mjs | grep -v -e browser -e chrome-smoke)
 
       - name: Website tests
@@ -45,7 +56,7 @@ jobs:
 
       - name: Worker relay end to end (the real relay Worker, under wrangler dev)
         run: |
-          (cd relay && npm ci)
+          (cd ../core/relay && npm ci)
           run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/relay.test.mjs; }
           run || { echo "::warning::relay end-to-end tests failed once; retrying"; run; }
 

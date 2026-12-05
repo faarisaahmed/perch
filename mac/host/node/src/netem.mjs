@@ -1,0 +1,59 @@
+// A pretend network between this Mac and the viewer, for tests only (PERCH_TEST=1 with PERCH_TEST_NETEM): what the
+// Mac sends goes through a link of a given speed, delay, jitter and loss before it reaches the socket, so bitrate
+// control can be tried against a slow link, jittery Wi-Fi or a lossy one on a single Mac (tests/e2e/latency.bench.mjs).
+//
+// The spec is comma-separated key=value pairs, all optional:
+//   rate=3000    the link's speed in kbit/s (0: unlimited). Packets wait their turn behind each other, as on a real
+//                link, and the wait shows up as growing delay, which is what bandwidth estimators listen for.
+//   queue=250    how many milliseconds of packets the link's buffer holds before it drops new ones (a router's buffer).
+//   delay=20     one-way delay in ms, added to every packet.
+//   jitter=15    up to this many ms more for any packet, at random. Order is kept (like Wi-Fi, which delays in
+//                bursts rather than reordering): a late packet holds up the ones behind it.
+//   loss=0.01    the share of packets lost at random (0..1).
+//   stall=0      every so often (about every `stallEvery` ms) the link stops for up to this many ms, then delivers
+//                everything at once: what a phone's Wi-Fi does when it naps between beacons.
+//   stallEvery=400
+export function parseNetem(spec) {
+  if (!spec) return null;
+  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, stall: 0, stallEvery: 400 };
+  for (const part of String(spec).split(',')) {
+    const [k, v] = part.split('=').map(s => s.trim());
+    if (!k) continue;
+    if (!Object.hasOwn(o, k) || !Number.isFinite(Number(v)) || Number(v) < 0) throw new Error(`PERCH_TEST_NETEM: bad ${part}`);
+    o[k] = Number(v);
+  }
+  return Object.freeze(o);
+}
+
+// Wraps `send(data)` (one datagram) in the pretend link. `random` and `now` are for tests.
+export function netemSend(send, o, { random = Math.random, now = () => performance.now() } = {}) {
+  let free = 0;          // when the link has finished sending what it already has (ms)
+  let lastArrival = 0;   // arrivals keep their order
+  let stallUntil = 0, nextStall = now() + o.stallEvery * random();
+  const stats = { sent: 0, dropped: 0, lost: 0 };
+  const wrapped = data => {
+    const t = now();
+    stats.sent++;
+    if (o.loss && random() < o.loss) { stats.lost++; return Promise.resolve(); }
+    let leave = t;
+    if (o.rate > 0) {
+      const start = Math.max(free, t);
+      if (start - t > o.queue) { stats.dropped++; return Promise.resolve(); }
+      free = start + data.length * 8 / o.rate; // kbit/s = bits per ms
+      leave = free;
+    }
+    if (o.stall && t >= nextStall) {
+      stallUntil = t + o.stall * random();
+      nextStall = t + o.stallEvery * (0.5 + random());
+    }
+    let arrive = Math.max(leave, stallUntil) + o.delay + (o.jitter ? o.jitter * random() : 0);
+    arrive = Math.max(arrive, lastArrival);
+    lastArrival = arrive;
+    const wait = arrive - t;
+    if (wait < 0.5) return send(data);
+    setTimeout(() => { try { send(data)?.catch?.(() => {}); } catch {} }, wait);
+    return Promise.resolve();
+  };
+  wrapped.stats = stats;
+  return wrapped;
+}

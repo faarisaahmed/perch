@@ -1,0 +1,2025 @@
+// The signed-in screen: the Mac's picture and sound filling the window, an auto-hiding toolbar, status notes, the
+// keys bar and connection details. Input goes through viewer/pointer.js and viewer/keyboard.js.
+//
+// `session` is a ui/connection.js Connection (or the demo's stand-in, ui/demo.js) with send(), sendInput(),
+// sendPointer(), getStats(), stream and the onstream / onmessage / onlink hooks.
+import { PointerInput } from './pointer.js';
+import { KeyboardInput } from './keyboard.js';
+import { Banners } from './banners.js';
+import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute } from './stats.js';
+import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
+import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
+import { errorMessage } from '../ui/messages.js';
+import { fillIcons, setIcon } from '../ui/icons.js';
+import { QUALITY } from '../shared/proto.js';
+
+import { pressMessages, keyMap, ownCode, SHIFT, META } from './keys.js';
+import {
+  GROUPS, CATALOG, DEFAULT_BAR, FUNCTION_KEYS, CUSTOM_KEYS, SWIPE_ACTIONS, makeCustom, cleanCustom, cleanBar, findShortcut, toggleOnBar,
+  makeSnippet, saveCustom, MAC_KEYS, ownKeyName, cleanRemap,
+} from './shortcuts.js';
+
+const choiceOf = q => (q === 'fast' ? 'smooth' : q);
+
+const HIDE_AFTER_MS = 3500;  // the toolbar tucks itself away after this long without being used
+const EDGE_ZONE_PX = 6;      // a hidden bar comes back when the mouse touches its edge (this close to it), and only then
+const EDGES = ['top', 'bottom', 'left', 'right'];
+const DOUBLE_ESC_MS = 600;   // Esc twice within this brings back a hidden pointer
+const ESC_SEEN_MS = 400;     // an Esc the page saw this recently already went to the Mac
+const AUTO_RECONNECT_S = 3;  // a dropped connection reconnects by itself after this many seconds (once online)
+const PING_MS = 2000;
+const MAX_CLIP = 30000; // clipboard text, either way (the Mac has the same limit)
+const MAX_CLIP_IMAGE = 20 * 1024 * 1024; // clipboard pictures, either way (the Mac has the same limit)
+const CLIP_PART = 48 * 1024;             // base64 characters per piece of a picture
+const CLIP_BACKLOG = 2 * 1024 * 1024;    // pieces wait while this much is still queued on the connection
+const PASTE_WAIT_MS = 400;               // after ⌘V, how long the browser's paste event gets before the Mac pastes its own
+
+export class Viewer {
+  constructor({ root, session, hi, ready, prefs, env, apple, touchFirst, log = () => {}, onLeave, onReconnect, onHome }) {
+    Object.assign(this, { root, session, hi, ready, prefs, env, apple, touchFirst, log, onLeave, onReconnect, onHome });
+    this.$ = id => document.getElementById(id);
+    this.view = IDENTITY;
+    this.timers = [];
+    this.listeners = [];
+    this.pingN = 0;
+    this.pingMs = null;
+    this.lastSnap = null;
+    this.summary = null;
+    this.status = {};
+    this.over = false;
+    this.guest = ready.guest === true;   // watching through a guest link: never any control
+    this.inputAllowed = !this.guest && ready.input !== false;
+    this.display = { ...(ready.display || {}) };
+    this.hideTimer = null;
+  }
+
+  mount() {
+    const { root, session } = this;
+    root.hidden = false;
+    root.classList.toggle('touch', !!this.touchFirst);
+    document.body.classList.add('viewing');
+    fillIcons(root);
+    this.video = this.$('video');
+    this.surface = this.$('surface');
+    this.zoomEl = this.$('zoom');
+    this.banners = new Banners(this.$('banners'));
+    this.banners.clear();
+    this.$('ended').hidden = true;
+    this.$('stats').hidden = !this.prefs.get('stats');
+    this.$('tbStats').setAttribute('aria-pressed', String(!this.$('stats').hidden));
+
+    const attach = stream => {
+      if (this.video.srcObject !== stream) this.video.srcObject = stream;
+      this._play();
+    };
+    if (session.stream) attach(session.stream);
+    session.onstream = attach;
+    session.onmessage = m => this._message(m);
+    session.onlink = state => {
+      if (state === 'disconnected') {
+        this.banners.show('link', { kind: 'warn', icon: 'refresh', title: 'Reconnecting…', body: 'The connection to your Mac dropped for a moment.' });
+      } else {
+        this.banners.hide('link');
+      }
+    };
+
+    this._wireToolbar();
+    const enabled = () => this.inputAllowed && !this.over;
+    const activity = e => this._activity(e);
+    this.pointer = new PointerInput({
+      surface: this.surface, video: this.video, session,
+      view: { get: () => this.view, set: v => this.setView(v) },
+      layout: { get: () => ({ shape: this._shape(), pan: this.pan }), pan: p => this._setPan(p) },
+      size: () => [this.display.width || 0, this.display.height || 0],
+      enabled, onActivity: activity, touchpad: () => this.touchFirst && !!this.prefs.get('touchpad'),
+      onSwipe: (dir, from) => this._swipe(dir, from),
+      swipesOn: () => this.inputAllowed && this.prefs.get('padSwipe') in SWIPE_ACTIONS && this.prefs.get('padSwipe') !== 'off',
+      ctrlHeld: () => !!this.keys?.ctrlHeld(),
+      mouseSpeed: () => this.prefs.get('mouseSpeed'),
+      onEdge: (p, push, locked) => this._edge(p, push, locked),
+      claimDown: e => this._captureByClick(e),
+      scrollSpeed: () => this.prefs.get('scrollSpeed'),
+    });
+    this.keys = new KeyboardInput({
+      surface: this.surface, softkbd: this.$('softkbd'), keysBar: this.$('keysBar'), session,
+      swapCtrlCmd: () => !this.apple && this.prefs.get('swapCtrlCmd'), enabled, onActivity: activity,
+      remap: () => this.remap,
+      shortcut: id => findShortcut(id, this.customKeys),
+      onPasteKey: () => this._pasteKey(),
+    });
+    // ⌘V / Ctrl+V on the picture, with the clipboard shared: whatever was copied last, on either side, is pasted.
+    this._on(window, 'paste', e => this._onPaste(e), true);
+    // When this device's clipboard may have last changed: coming back to this page (from copying elsewhere, say), or
+    // a copy in one of this page's own boxes. The Mac's copies are timed as they arrive (_mirrorClip).
+    this.localCopyAt = this.macCopyAt = -Infinity;
+    const local = () => { this.localCopyAt = performance.now(); };
+    this._on(window, 'focus', local);
+    this._on(document, 'copy', local);
+    this._on(document, 'cut', local);
+    // A Mac copy that couldn't be written here is written with the next click on the page; but once the person
+    // leaves the page, this device's clipboard is theirs again: nothing old is written over it when they come back.
+    this._on(window, 'pointerdown', () => this._retryMirror(), true);
+    this._on(window, 'blur', () => { this.pendingMirror = null; });
+    // Our own shortcut first, before the keys go to the Mac: Ctrl+Alt+Shift+T reaches the toolbar from the keyboard.
+    this._on(window, 'keydown', e => this._ownShortcut(e), true);
+    this.pointer.attach();
+    this.keys.attach();
+    this._wireKeyboardButton();
+    this._wireKeysBar();
+    this._wireRemap();
+    this._wirePlacement();
+    this._wireShape();
+
+    this._applyStatus({ locked: this.ready.locked, input: this.ready.input });
+    // "fast" is Smooth's old name (a Mac or a saved choice from before may still say it).
+    const q = choiceOf(this.prefs.get('quality'));
+    this.$('tbQuality').value = q in QUALITY && !this.guest ? q : choiceOf(this.ready.quality);
+    if (!this.guest && q in QUALITY && q !== this.ready.quality) session.send({ t: 'quality', preset: q });
+
+    this._every(PING_MS, () => this._ping());
+    this._every(1000, () => this._stats());
+    this._ping();
+    // Keep this device's screen on while the Mac is on it (phones dim and lock after a minute or so).
+    this._keepAwake();
+    this._on(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') this._keepAwake(); });
+    if (window.visualViewport) {
+      const vv = window.visualViewport;
+      const fit = () => {
+        // iPhones don't shrink the page for the on-screen keyboard; lift the keys bar above it ourselves.
+        const below = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+        root.style.setProperty('--kb-inset', `${Math.round(below)}px`);
+      };
+      this._on(vv, 'resize', fit);
+      this._on(vv, 'scroll', fit);
+      fit();
+    }
+    this._on(window, 'resize', () => { this.setView(this.view); this._reportView(); });
+    this._on(this.video, 'resize', () => { this._reportView(); this._shapeUi(); }); // the picture's own size or shape changed
+    this._reportView();
+    this._on(document, 'fullscreenchange', () => this._fullscreenChanged());
+    this._on(document, 'webkitfullscreenchange', () => this._fullscreenChanged());
+    this.surface.focus({ preventScroll: true });
+    this._showToolbar();
+  }
+
+  // The session ended (the Mac said bye, the network went): freeze the picture and say what happened.
+  // auto: the connection dropped, and onAuto() reconnects by itself after a short countdown (which can be stopped).
+  ended(m, { canReconnect = true, auto = false, onAuto } = {}) {
+    this.gone = true;
+    if (this.over) return;
+    this._releaseCmd();
+    this.over = true;
+    this._micOff();
+    this._letSleep();
+    this._letGoOfMouse();
+    this.keys?.releaseAll();
+    this._clearTimers();
+    this.$('endedTitle').textContent = m.title;
+    this.$('endedBody').textContent = m.body;
+    const again = this.$('btnReconnect');
+    again.hidden = !canReconnect;
+    again.onclick = () => this.onReconnect();
+    this.$('btnEndHome').onclick = () => this.onHome();
+    this.$('ended').hidden = false;
+    this.$('soundPrompt').hidden = true;
+    this.$('clipSheet').hidden = true;
+    this._inviteKeyboard(null);
+    this.$('endedTitle').focus();
+    this._autoReconnect(auto && canReconnect && onAuto ? onAuto : null);
+  }
+
+  _autoReconnect(go) {
+    clearInterval(this.autoTimer);
+    const note = this.$('endedAuto');
+    note.hidden = !go;
+    if (!go) return;
+    this.$('endedAutoStop').onclick = () => {
+      clearInterval(this.autoTimer);
+      note.hidden = true;
+      this.$('btnReconnect').focus();
+    };
+    let left = AUTO_RECONNECT_S;
+    const tick = () => {
+      // Offline, or out of sight: wait (trying now would only fail).
+      if (navigator.onLine === false) {
+        this.$('endedAutoText').textContent = 'Reconnecting once this device is back online.';
+        return;
+      }
+      if (document.visibilityState !== 'visible') return;
+      if (left <= 0) {
+        clearInterval(this.autoTimer);
+        go();
+        return;
+      }
+      this.$('endedAutoText').textContent = `Reconnecting by itself in ${left}…`;
+      left--;
+    };
+    tick();
+    this.autoTimer = setInterval(tick, 1000);
+  }
+
+  destroy() {
+    this.gone = true;
+    this._letSleep();
+    this._releaseCmd();
+    this.resizeObserver?.disconnect();
+    cancelAnimationFrame(this.placeFrame);
+    this._letGoOfMouse();
+    clearTimeout(this.captureNoteTimer);
+    clearTimeout(this.escTimer);
+    clearInterval(this.autoTimer);
+    clearTimeout(this.hideNoteTimer);
+    clearTimeout(this.inviteTimer);
+    this.pointer?.detach();
+    this.keys?.detach();
+    for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
+    this.listeners = [];
+    this._clearTimers();
+    clearTimeout(this.hideTimer);
+    clearTimeout(this.viewTimer);
+    this._micOff();
+    if (this.session) { this.session.onmessage = this.session.onstream = this.session.onlink = this.session.onmicended = () => {}; }
+    if (this.video) { this.video.pause(); this.video.srcObject = null; }
+    this.setView(IDENTITY);
+    this.banners?.clear();
+    for (const id of ['ended', 'moreMenu', 'keysBar', 'keysEditor', 'remapEditor', 'soundPrompt', 'clipSheet']) this.$(id).hidden = true;
+    this._stopRemapListen();
+    clearTimeout(this.clipNoteTimer);
+    this.clipWaiter = null;
+    this.$('tbKeys').setAttribute('aria-pressed', 'false');
+    this._inviteKeyboard(null);
+    // The browser says the mouse is let go only after these listeners are gone: don't leave the pointer hidden.
+    this.root.classList.remove('tb-on', 'zoomed', 'captured', 'touchpad', 'tb-pinned', 'tb-vertical', 'nocursor', ...EDGES.map(e => `tb-${e}`),
+      ...SHAPES.map(s => `shape-${s}`));
+    this.root.hidden = true;
+    document.body.classList.remove('viewing');
+    navigator.keyboard?.unlock?.();
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  }
+
+  // Local zoom: a CSS transform on the picture's wrapper. Nothing changes on the Mac.
+  setView(v) {
+    const box = this.surface.getBoundingClientRect();
+    this.view = clampView(v, box);
+    this.zoomEl.style.transform = viewTransform(this.view);
+    const zoomed = isZoomed(this.view);
+    if (this.pointer) this._reportView();
+    this.root.classList.toggle('zoomed', zoomed);
+    this.$('optZoom').disabled = !zoomed;
+  }
+
+  // --- messages from the Mac ---
+
+  _message(m) {
+    if (m.t === 'pong') {
+      if (typeof m.ts === 'number') this.pingMs = Math.max(0, performance.now() - m.ts);
+    } else if (m.t === 'status') {
+      this._applyStatus(m);
+    } else if (m.t === 'clip-part') {
+      this._clipPartIn(m);
+    } else if (m.t === 'clip') {
+      if (m.auto) this._mirrorClip(m);
+      else {
+        this.clipWaiter?.(m);
+        this.clipWaiter = null;
+      }
+    } else if (m.t === 'clip-set') {
+      this._clipSetDone(m.ok === true);
+    } else if (m.t === 'textfocus') {
+      this._textFocus(m.editable === true, m.secure === true);
+    } else if (m.t === 'windows') {
+      this._setWindows(Array.isArray(m.list) ? m.list : []);
+    } else if (m.t === 'mic') {
+      // The Mac couldn't play the microphone (its sound output went away), or stopped it.
+      if (m.on === false && this.micOn) {
+        this._micOff();
+        this.banners.show('mic', { kind: 'warn', icon: 'warn', title: "Your Mac couldn't play your microphone.",
+          body: 'Check the sound output chosen in Perch\'s Setup on the Mac.', dismissible: true });
+      }
+    } else if (m.t === 'fit') {
+      if (m.ok === false) {
+        this.banners.show('fit', { kind: 'warn', icon: 'warn', title: "That window can't be reshaped.",
+          body: 'Some apps fix the size of their windows.', dismissible: true });
+      } else {
+        this.banners.hide('fit');
+      }
+    } else if (m.t === 'error') {
+      const e = errorMessage(m.code, m.message);
+      this.banners.show('error', { kind: 'bad', icon: 'warn', title: e.title + '.', body: e.body });
+    }
+  }
+
+  _applyStatus(st) {
+    Object.assign(this.status, st);
+    if ('locked' in st) {
+      if (st.locked) {
+        this.banners.show('locked', { kind: 'info', icon: 'lock', title: 'Your Mac is locked.',
+          body: "You can try typing its password here; if that doesn't work, unlock it at the Mac." });
+        if (this.touchFirst && this.inputAllowed !== false && document.activeElement !== this.$('softkbd')) {
+          this._inviteKeyboard('Tap to type the password', { stay: true });
+        }
+      } else {
+        this.banners.hide('locked');
+        if (this.wasLocked) this._inviteKeyboard(null);
+      }
+      this.wasLocked = !!st.locked;
+    }
+    if ('input' in st) {
+      this.inputAllowed = !this.guest && st.input !== false;
+      this.root.classList.toggle('view-only', !this.inputAllowed);
+      this._syncKeyboardButton();
+      if (this.guest) {
+        if (!this.guestNoted) {
+          this.guestNoted = true;
+          this.banners.show('guest', { kind: 'info', icon: 'eye', title: "You're watching as a guest.",
+            body: "You can see and hear this Mac, but you can't control it.", dismissible: true });
+        }
+      } else if (!this.inputAllowed) {
+        this.banners.show('viewonly', { kind: 'warn', icon: 'eye', title: 'View only.',
+          body: "Your Mac hasn't let Perch control it yet. On the Mac, open System Settings › Privacy & Security › " +
+            'Accessibility and turn on Perch.' });
+      } else {
+        this.banners.hide('viewonly');
+      }
+    }
+    if ('link' in st) {
+      if (st.link === 'slow') {
+        const smooth = this.$('tbQuality').value === 'smooth';
+        this.banners.show('slow', { kind: 'warn', icon: 'warn', title: 'The connection is slow.',
+          body: smooth ? 'The picture may lag or look blurry.' : 'The picture may lag. Smooth keeps it moving by sending a smaller picture.',
+          action: smooth ? undefined : { label: 'Use Smooth', onClick: () => this._setQuality('smooth') },
+          dismissible: true });
+      } else {
+        this.banners.hide('slow');
+      }
+    }
+    if (st.width > 0 && st.height > 0) { this.display.width = st.width; this.display.height = st.height; }
+    if (Array.isArray(st.displays)) this._setDisplays(st.displays, st.display);
+    if (st.levels && typeof st.levels === 'object') this._showLevels(st.levels);
+    // Which window is being shown, if any. Just after choosing one here the Mac's older notes still say otherwise.
+    if ('window' in st && performance.now() >= (this.windowChosenAt ?? -Infinity) + 1500) this._showWindow(st.window ?? null);
+  }
+
+  // --- clipboard text ---
+
+  // Paste this device's clipboard on the Mac: straight away where the browser lets the page read it, otherwise
+  // through a box to paste into (iPhones without a prompt, Firefox, a refusal).
+  async _pasteToMac() {
+    this._toggleMenu(false);
+    // Pictures too, where the browser lets the page read them.
+    if (this.clipImg && navigator.clipboard?.read) {
+      try {
+        let file = null, t = '';
+        for (const item of await navigator.clipboard.read()) {
+          const type = item.types.find(x => x.startsWith('image/'));
+          if (type && !file) file = await item.getType(type);
+          if (!t && item.types.includes('text/plain')) t = await (await item.getType('text/plain')).text();
+        }
+        if (file || t) return this._pasteHere(t, file);
+      } catch { /* refused or not offered: text only, below */ }
+    }
+    let text = null;
+    try { text = await navigator.clipboard.readText(); } catch { text = null; }
+    if (typeof text === 'string' && text.length > 0 && text.length <= MAX_CLIP) return this._sendClip(text, true);
+    this._openClip('send', typeof text === 'string' && text.length > MAX_CLIP ? 'That text is too long to send in one go.' : '');
+  }
+
+  _sendClip(text, paste) {
+    if (!text) { this._clipStatus('There\u2019s no text to send.'); return; }
+    if (text.length > MAX_CLIP) { this._clipStatus('That text is too long to send in one go.'); return; }
+    this.clipPasting = paste;
+    this.session.send({ t: 'clip-set', text, paste });
+  }
+
+  _clipSetDone(ok) {
+    if (this.clipPasting === 'key') {
+      // From ⌘V or Paste on the Mac: now the Mac pastes it.
+      this.clipPasting = null;
+      if (ok) {
+        this.keys.pasteKey();
+        this._clipNote('Pasted from this device.', 'paste', 1500);
+      } else {
+        this._clipNote('Your Mac didn\u2019t take that.', 'paste');
+      }
+      return;
+    }
+    if (!ok) {
+      if (this.$('clipSheet').hidden) this._openClip('send', '');
+      this._clipStatus('Your Mac didn\u2019t take that text.');
+      return;
+    }
+    this._closeClip();
+    this.banners.show('clip', { kind: 'info', icon: this.clipPasting ? 'paste' : 'copy',
+      title: this.clipPasting ? 'Pasted on your Mac.' : 'On your Mac\u2019s clipboard.', dismissible: true });
+    clearTimeout(this.clipNoteTimer);
+    this.clipNoteTimer = setTimeout(() => this.banners.hide('clip'), 3000);
+  }
+
+  // --- the clipboard without the box: ⌘V pastes this device's clipboard, and copies on the Mac come here ---
+
+  // ⌘V on the picture. False: the Mac pastes its own clipboard, as it is (formatting, files). True: wait for the
+  // browser's paste event with this device's clipboard (and if none comes, the Mac pastes its own).
+  // With the clipboard shared, the newest copy wins: a copy on the Mac since this device's clipboard last could have
+  // changed is pasted as the Mac has it. Not shared: two clipboards, and ⌘V on the Mac is always the Mac's.
+  _pasteKey() {
+    if (!this.clipImg || this.guest || !this.prefs.get('clipSync')) return false;
+    if (this.macCopyAt > this.localCopyAt) return false;
+    clearTimeout(this.pasteTimer);
+    this.pasteWaiting = true;
+    this.pasteTimer = setTimeout(() => {
+      if (!this.pasteWaiting) return;
+      this.pasteWaiting = false;
+      this.keys.pasteKey();
+    }, PASTE_WAIT_MS);
+    return true;
+  }
+
+  _onPaste(e) {
+    if (!this.pasteWaiting) return; // a paste into one of our own text boxes stays there
+    this.pasteWaiting = false;
+    clearTimeout(this.pasteTimer);
+    e.preventDefault();
+    e.stopPropagation();
+    const dt = e.clipboardData;
+    let file = null;
+    for (const item of dt?.items ?? []) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) { file = item.getAsFile(); break; }
+    }
+    const text = dt?.getData('text/plain') ?? '';
+    // Still just the Mac's last copy (it came here, and nothing new was copied since): the Mac pastes the original.
+    if (!file && text && text === this.macCopyText) { this.keys.pasteKey(); return; }
+    this._pasteHere(text, file);
+  }
+
+  // Puts text and/or a picture on the Mac's clipboard, then presses ⌘V there. Nothing here: the Mac pastes its own.
+  async _pasteHere(text, file) {
+    if (text && text.length > MAX_CLIP) text = '';
+    if (file && file.size > MAX_CLIP_IMAGE) {
+      this._clipNote('That picture is too big to send (20 MB at most).', 'paste');
+      file = null;
+      if (!text) return;
+    }
+    if (!text && !file) { this.keys.pasteKey(); return; }
+    const msg = { t: 'clip-set', paste: false };
+    if (text) msg.text = text;
+    if (file) {
+      if (file.size > 1024 * 1024) this._clipNote('Sending the picture\u2026', 'paste', 0);
+      let b64;
+      try { b64 = await blobToBase64(file); } catch { this._clipNote('Couldn\u2019t read that picture.', 'paste'); return; }
+      const id = Math.random().toString(36).slice(2, 12);
+      const n = Math.ceil(b64.length / CLIP_PART);
+      for (let i = 0; i < n; i++) {
+        while ((this.session.controlBacklog?.() ?? 0) > CLIP_BACKLOG) await new Promise(r => setTimeout(r, 30));
+        if (this.gone) return;
+        this.session.send({ t: 'clip-part', id, i, n, data: b64.slice(i * CLIP_PART, (i + 1) * CLIP_PART) });
+      }
+      msg.img = { id, mime: file.type || 'image/png' };
+    }
+    this.clipPasting = 'key';
+    this.clipSentImage = !!file;
+    this.session.send(msg);
+  }
+
+  _clipPartIn(m) {
+    if (typeof m.id !== 'string' || !Number.isInteger(m.i) || !Number.isInteger(m.n) || typeof m.data !== 'string') return;
+    if (m.i === 0) this.clipIn = { id: m.id, n: m.n, parts: [] };
+    const c = this.clipIn;
+    if (!c || c.id !== m.id || c.parts.length !== m.i) { this.clipIn = null; return; }
+    c.parts.push(m.data);
+  }
+
+  // The picture a {t:'clip'} names, put back together, or null.
+  _clipImageOf(m) {
+    const c = this.clipIn;
+    this.clipIn = null;
+    if (!m.img || !c || c.id !== m.img.id || c.parts.length !== c.n) return null;
+    try {
+      const bin = atob(c.parts.join(''));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: 'image/png' });
+    } catch { return null; }
+  }
+
+  // Just copied on the Mac: onto this device's clipboard too.
+  _mirrorClip(m) {
+    const img = this._clipImageOf(m);
+    const text = m.ok && typeof m.text === 'string' ? m.text : '';
+    if (!img && !text) return;
+    this.macCopyAt = performance.now();
+    this.macCopyText = text || null;
+    const write = async () => {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const items = {};
+        if (img) items['image/png'] = img;
+        if (text) items['text/plain'] = new Blob([text], { type: 'text/plain' });
+        try { return await navigator.clipboard.write([new ClipboardItem(items)]); } catch (err) { if (!text || !img) throw err; }
+      }
+      if (!text) throw new Error('no picture clipboard here');
+      await navigator.clipboard.writeText(text);
+    };
+    const note = img ? 'Picture copied from your Mac.' : 'Copied from your Mac.';
+    this.pendingMirror = null;
+    write().then(() => this._clipNote(note, 'copy', 1500), () => {
+      // This browser wouldn't write it now. The next click on the page tries again; this button does it for sure
+      // (or shows the text to copy by hand).
+      this.pendingMirror = { write, note };
+      this.banners.show('clip', { kind: 'info', icon: 'copy', title: 'Copied on your Mac.',
+        body: 'This browser didn\u2019t put it on this device\u2019s clipboard yet.', dismissible: true,
+        action: { label: 'Copy it here', onClick: () => { this.pendingMirror = null; this.banners.hide('clip'); this._copyFromMac(); } } });
+      clearTimeout(this.clipNoteTimer);
+    });
+  }
+
+  _retryMirror() {
+    const p = this.pendingMirror;
+    if (!p) return;
+    this.pendingMirror = null;
+    p.write().then(() => this._clipNote(p.note, 'copy', 1500), () => {});
+  }
+
+  _clipNote(title, icon, ms = 3000) {
+    this.banners.show('clip', { kind: 'info', icon, title, dismissible: true });
+    clearTimeout(this.clipNoteTimer);
+    if (ms) this.clipNoteTimer = setTimeout(() => this.banners.hide('clip'), ms);
+  }
+
+  // Copy the Mac's clipboard to this device. Browsers only let a page write the clipboard during a click, and the
+  // Mac's answer comes a moment later, so the write is started now with the text still on its way (ClipboardItem
+  // takes a promise); where that isn't possible the text is shown, selected, to copy by hand.
+  _copyFromMac() {
+    this._toggleMenu(false);
+    const answer = new Promise(resolve => {
+      this.clipWaiter = resolve;
+      setTimeout(() => resolve({ ok: false, timeout: true }), 5000);
+    });
+    this.session.send({ t: 'clip-get' });
+    // An empty Mac clipboard leaves this device's clipboard as it is.
+    const text = answer.then(m => (m.ok && typeof m.text === 'string' && m.text ? m.text : Promise.reject(new Error('no text'))));
+    const done = n => {
+      this.banners.show('clip', { kind: 'info', icon: 'copy', title: n ? 'Copied from your Mac.' : 'Your Mac\u2019s clipboard has no text.', dismissible: true });
+      clearTimeout(this.clipNoteTimer);
+      this.clipNoteTimer = setTimeout(() => this.banners.hide('clip'), 3000);
+    };
+    const byHand = async () => {
+      let t = '';
+      try { t = await text; } catch { /* none */ }
+      if (!t) return done(0);
+      this._openClip('show', '', t);
+    };
+    let writing;
+    try {
+      if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) throw new Error('no ClipboardItem');
+      writing = navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })]);
+    } catch {
+      writing = text.then(t => navigator.clipboard.writeText(t));
+    }
+    // A browser that neither writes nor refuses within a few seconds gets the text shown instead.
+    const stuck = new Promise((_, reject) => setTimeout(() => reject(new Error('stuck')), 6000));
+    Promise.race([writing, stuck]).then(async () => done((await text).length), () => byHand());
+  }
+
+  // The box for clipboard text: 'send' (to the Mac) or 'show' (the Mac's text, to copy by hand).
+  _openClip(mode, error, text = '') {
+    const $ = this.$;
+    const show = mode === 'show';
+    $('clipTitle').textContent = show ? 'Your Mac\u2019s clipboard' : 'Send text to your Mac';
+    $('clipHelp').textContent = show ? 'This browser can\u2019t copy it by itself. It\u2019s selected: copy it from here.'
+      : 'Paste or type it here.';
+    $('clipText').value = text;
+    $('clipText').readOnly = show;
+    $('clipGo').hidden = $('clipOnly').hidden = show;
+    $('clipClose').textContent = show ? 'Done' : 'Cancel';
+    this._clipStatus(error);
+    $('clipSheet').hidden = false;
+    $('clipText').focus({ preventScroll: true });
+    if (show) $('clipText').select();
+  }
+
+  _clipStatus(text) {
+    const el = this.$('clipStatus');
+    el.textContent = text || '';
+    el.hidden = !text;
+  }
+
+  _closeClip() {
+    this.$('clipSheet').hidden = true;
+    this.$('clipText').value = '';
+    this.surface.focus({ preventScroll: true });
+  }
+
+  // --- the microphone: what you say here is played on the Mac ---
+
+  async _toggleMic() {
+    if (this.micOn) {
+      this._micOff();
+      this.session.send({ t: 'mic', on: false });
+      return;
+    }
+    if (this.micBusy) return;
+    this.micBusy = true;
+    this._toggleMenu(false);
+    try {
+      await this.session.startMic();
+    } catch (e) {
+      const refused = e?.name === 'NotAllowedError' || e?.name === 'SecurityError';
+      this.banners.show('mic', { kind: 'warn', icon: 'warn',
+        title: refused ? "The microphone isn't allowed here." : "Couldn't start the microphone.",
+        body: refused ? "Allow the microphone for this site in your browser's settings, then try again."
+          : 'Check that this device has a microphone and nothing else is using it.', dismissible: true });
+      return;
+    } finally {
+      this.micBusy = false;
+    }
+    if (this.over) { this.session.stopMic?.(); return; }
+    this.micOn = true;
+    this.session.send({ t: 'mic', on: true });
+    this.$('optMic').setAttribute('aria-pressed', 'true');
+    this.$('optMic').lastChild.textContent = 'Stop talking through your Mac';
+    this.banners.show('mic', { kind: 'info', icon: 'mic', title: 'Your microphone is on.',
+      body: 'Your Mac is playing what you say.', action: { label: 'Turn off', onClick: () => this._toggleMic() } });
+  }
+
+  // Off on this side (the Mac is told separately, when it doesn't already know).
+  _micOff() {
+    if (!this.micOn) return;
+    this.micOn = false;
+    this.session.stopMic?.();
+    this.$('optMic').setAttribute('aria-pressed', 'false');
+    this.$('optMic').lastChild.textContent = 'Talk through your Mac';
+    this.banners.hide('mic');
+  }
+
+  // --- one window ---
+
+  // The windows on the Mac right now, asked for each time the menu opens.
+  _setWindows(list) {
+    const sel = this.$('optWindow');
+    const whole = document.createElement('option');
+    whole.value = '';
+    whole.textContent = 'The whole screen';
+    sel.replaceChildren(whole, ...list.filter(w => Number.isInteger(w?.id)).map(w => {
+      const o = document.createElement('option');
+      o.value = String(w.id);
+      const app = String(w.app ?? '').trim(), title = String(w.title ?? '').trim();
+      o.textContent = (title && title !== app ? `${app || 'Window'}: ${title}` : app || 'Window').slice(0, 60);
+      return o;
+    }));
+    // The one being shown may have gone from the list (it was closed); the Mac says so in its next note.
+    sel.value = this.windowId != null && [...sel.options].some(o => o.value === String(this.windowId)) ? String(this.windowId) : '';
+  }
+
+  _showWindow(id) {
+    if (id === (this.windowId ?? null)) return;
+    this.windowId = id;
+    const sel = this.$('optWindow');
+    if (id != null && ![...sel.options].some(o => o.value === String(id))) {
+      const o = document.createElement('option');
+      o.value = String(id);
+      o.textContent = 'One window';
+      sel.append(o);
+    }
+    sel.value = id == null ? '' : String(id);
+    this.$('optFit').hidden = id == null;
+    this.setView(IDENTITY);
+  }
+
+  _chooseWindow(value) {
+    const id = value === '' ? null : Number(value);
+    if (id !== null && !Number.isInteger(id)) return;
+    this.windowChosenAt = performance.now();
+    this._showWindow(id);
+    this.session.send({ t: 'window', id });
+  }
+
+  // Reshape the window on the Mac to this screen's shape, so it fills the screen here.
+  _fitWindow() {
+    const box = this.surface.getBoundingClientRect();
+    if (this.windowId == null || !(box.width > 0 && box.height > 0)) return;
+    this.session.send({ t: 'fit', w: Math.round(box.width), h: Math.round(box.height) });
+    this._toggleMenu(false);
+  }
+
+  // --- regular checks ---
+
+  _ping() {
+    this.session.send({ t: 'ping', n: ++this.pingN, ts: Math.round(performance.now() * 10) / 10 });
+  }
+
+  async _stats() {
+    let report;
+    try { report = await this.session.getStats(); } catch { return; }
+    const snap = readStats(report);
+    if (snap.video) {
+      this.summary = summarize(this.lastSnap, snap);
+      this.lastSnap = snap;
+    }
+    const sum = this.summary || summarize(null, snap);
+    const q = linkQuality({ rttMs: this.pingMs ?? sum.rttMs, lossPct: sum.lossPct, macSaysSlow: this.status.link === 'slow' });
+    const dot = this.$('dot');
+    dot.className = `dot ${q}`;
+    dot.setAttribute('aria-label', QUALITY_WORDS[q]);
+    dot.title = QUALITY_WORDS[q];
+    const panel = this.$('stats');
+    if (panel.hidden) return;
+    const route = this.session.via === 'relay' ? 'worker' : selectedRoute(report);
+    const lines = statsLines(sum, { pingMs: this.pingMs, decoder: snap.video?.decoder, route });
+    if (this.status.fps != null || this.status.kbps != null) {
+      lines.push(['Mac sends', `${this.status.fps ?? '–'} fps, ${this.status.kbps ?? '–'} kbit/s`]);
+    }
+    const dl = document.createElement('dl');
+    for (const [k, v] of lines) {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      dl.append(dt, dd);
+    }
+    panel.replaceChildren(dl);
+  }
+
+  // --- sound ---
+
+  async _play() {
+    const v = this.video;
+    const hasAudio = this.ready.audio !== false && (v.srcObject?.getAudioTracks?.().length ?? 0) > 0;
+    v.muted = !hasAudio || this.prefs.get('muted');
+    try { v.volume = this.prefs.get('volume'); } catch {}
+    try {
+      await v.play();
+    } catch (e) {
+      if (e.name !== 'NotAllowedError') return;
+      // The browser wants a tap before it plays sound: play silently now, and offer the tap.
+      v.muted = true;
+      try { await v.play(); } catch {}
+      if (hasAudio && !this.prefs.get('muted')) this.$('soundPrompt').hidden = false;
+    }
+    // Over the Worker relay the picture plays but the sound waits for a tap (the browser paused its audio context):
+    // say so, the same way. Any tap or key starts it; the prompt goes once it has.
+    if (hasAudio && !this.prefs.get('muted') && this.session.media?.soundPaused) {
+      this.$('soundPrompt').hidden = false;
+      const check = () => {
+        if (this.session.media?.soundPaused) return;
+        this.$('soundPrompt').hidden = true;
+        clearInterval(this.soundCheck);
+      };
+      clearInterval(this.soundCheck);
+      this.soundCheck = setInterval(check, 500);
+      this.timers.push(this.soundCheck);
+    }
+    this._soundUi();
+  }
+
+  soundBlocked() {
+    this.video.muted = true;
+    this.$('soundPrompt').hidden = false;
+    this._soundUi();
+  }
+
+  _soundUi() {
+    const v = this.video;
+    const has = this.ready.audio !== false;
+    const b = this.$('tbSound');
+    b.hidden = !has;
+    this.$('tbVolumeWrap').hidden = !has || this.touchFirst;
+    setIcon(b, v.muted ? 'muted' : 'sound');
+    b.setAttribute('aria-label', v.muted ? 'Turn sound on' : 'Mute');
+    b.title = v.muted ? 'Sound is off' : 'Sound is on';
+    this.$('tbVolume').value = String(v.volume ?? 1);
+  }
+
+  _setMuted(muted) {
+    const v = this.video;
+    v.muted = muted;
+    this.prefs.set('muted', muted);
+    if (!muted) v.play().catch(() => {});
+    // Over the Worker relay the sound comes from an audio context the browser may have paused: this tap starts it.
+    if (!muted) this.session.media?.resume?.();
+    this.$('soundPrompt').hidden = true;
+    this._soundUi();
+  }
+
+  // --- toolbar ---
+
+  _wireToolbar() {
+    const $ = this.$;
+    $('tbName').textContent = this.ready.name || this.hi.name || 'your Mac';
+    const on = (id, type, fn) => this._on($(id), type, fn);
+
+    on('tbQuality', 'change', e => this._setQuality(e.target.value));
+
+    // A guest only watches: nothing here that would change the Mac or what it sends.
+    for (const id of ['tbKeys', 'tbMore']) $(id).hidden = this.guest;
+    $('tbQuality').closest('label').hidden = this.guest;
+
+    // Which display: a button for each (shaped like it), a map of how they're arranged, and the edge flip.
+    this.edgeFlip = new EdgeFlip((edge, along) => (this.guest ? null : neighbour(this.displays ?? [], this._shownDisplay(), edge, along)));
+    this._setDisplays(Array.isArray(this.ready.displays) ? this.ready.displays : [], this.display.id);
+    on('tbDisplayMap', 'click', () => this._toggleDisplayMap());
+    this._on($('displayMap'), 'keydown', e => { if (e.key === 'Escape') { e.preventDefault(); this._toggleDisplayMap(false); $('tbDisplayMap').focus(); } });
+    this._on(document, 'pointerdown', e => {
+      if (!$('displayMap').hidden && !e.target.closest?.('#displayMap, #tbDisplayMap')) this._toggleDisplayMap(false);
+    }, true);
+
+    // On a phone the toolbar can't hold everything, so the two pickers live in the More menu there.
+    // So do they when the bar stands up on the left or right.
+    const narrow = window.matchMedia('(max-width: 640px)');
+    this._placePickers = () => {
+      const pickers = [$('tbQuality').closest('label'), $('tbDisplayWrap')];
+      const menu = (narrow.matches || this.root.classList.contains('tb-vertical')) && !this.guest;
+      // In the menu they go under "This bar"'s settings, before "Sound" and "The Mac".
+      if (menu && pickers[0].parentElement !== $('moreMenu')) $('levelsWrap').before(...pickers);
+      else if (!menu && pickers[0].parentElement !== $('toolbar')) $('tbKeyboard').before(...pickers);
+    };
+    this._placePickers();
+    this._on(narrow, 'change', () => this._placeToolbar());
+
+    $('tbKeyboard').hidden = !this.touchFirst;
+    // pointerdown keeps the phone keyboard's focus while the button is pressed, so the button can toggle it.
+    on('tbKeyboard', 'pointerdown', e => e.preventDefault());
+    on('tbKeyboard', 'click', () => {
+      if (this.keys.softKeyboardOpen) this.keys.hideSoftKeyboard(); else this.keys.showSoftKeyboard();
+    });
+    on('tbKeys', 'click', () => {
+      const bar = $('keysBar');
+      bar.hidden = !bar.hidden;
+      $('tbKeys').setAttribute('aria-pressed', String(!bar.hidden));
+      if (bar.hidden) this._closeKeysEditor();
+    });
+
+    on('tbSound', 'click', () => this._setMuted(!this.video.muted));
+    on('tbVolume', 'input', e => {
+      const vol = Number(e.target.value);
+      try { this.video.volume = vol; } catch {}
+      this.prefs.set('volume', vol);
+      if (vol > 0 && this.video.muted) this._setMuted(false);
+    });
+    on('soundPrompt', 'click', () => this._setMuted(false));
+
+    const canFull = document.fullscreenEnabled || document.webkitFullscreenEnabled;
+    $('tbFull').hidden = !canFull;
+    on('tbFull', 'click', () => this._toggleFullscreen());
+
+    // Capture the mouse, as games do: this computer's pointer disappears and the mouse moves only the Mac's.
+    const canCapture = this.canCapture = !this.touchFirst && !this.guest && 'requestPointerLock' in this.surface;
+    $('tbCapture').hidden = !canCapture;
+    $('captureClickWrap').hidden = !canCapture;
+    $('escToMacWrap').hidden = !canCapture;
+    $('mouseSpeedWrap').hidden = !canCapture;
+    // The speed sliders: the value as "1.25×" beside each.
+    const slider = (id, outId, pref) => {
+      const el = $(id), show = () => { $(outId).textContent = `${Number(el.value).toFixed(2).replace(/0$/, '')}×`; };
+      el.value = String(this.prefs.get(pref));
+      show();
+      on(id, 'input', () => { this.prefs.set(pref, Number(el.value)); show(); });
+    };
+    slider('optMouseSpeed', 'mouseSpeedValue', 'mouseSpeed');
+    slider('optScrollSpeed', 'scrollSpeedValue', 'scrollSpeed');
+    $('scrollSpeedWrap').hidden = this.guest || !this.inputAllowed;
+    $('optAutoReconnect').checked = !!this.prefs.get('autoReconnect');
+    on('optAutoReconnect', 'change', e => this.prefs.set('autoReconnect', e.target.checked));
+    const autoBox = $('optCaptureClick');
+    autoBox.checked = !!this.prefs.get('captureOnClick');
+    on('optCaptureClick', 'change', e => this.prefs.set('captureOnClick', e.target.checked));
+    $('optEscToMac').checked = !!this.prefs.get('escToMac');
+    on('optEscToMac', 'change', e => this.prefs.set('escToMac', e.target.checked));
+    on('tbCapture', 'click', () => (this.pointer?.locked ? this._letGoOfMouse() : this._capture()));
+    this._on(document, 'pointerlockchange', () => {
+      const locked = document.pointerLockElement === this.surface;
+      $('tbCapture').setAttribute('aria-pressed', String(locked));
+      $('tbCapture').setAttribute('aria-label', locked ? 'Let go of the mouse' : 'Capture the mouse');
+      this.root.classList.toggle('captured', locked);
+      clearTimeout(this.captureNoteTimer);
+      if (locked) {
+        this.letGo = false;
+        this._hideToolbar(true);
+        this.banners.hide('recapture');
+        // Said once a session: capturing again after every Esc would bring it back each time.
+        if (this.captureNoted) return;
+        this.captureNoted = true;
+        this.banners.show('capture', { kind: 'info', icon: 'pointer', title: 'The mouse is captured.', body: this._captureHint(), dismissible: true });
+        this.captureNoteTimer = setTimeout(() => this.banners.hide('capture'), 5000);
+        return;
+      }
+      this.banners.hide('capture');
+      if (this.letGo) this.letGo = false; // Perch let go itself (the toolbar's button, the end of the session)
+      else this._lostCapture();
+    });
+    this._on(document, 'pointerlockerror', () => {
+      this.banners.show('capture', { kind: 'warn', icon: 'warn', title: "This browser didn't let Perch capture the mouse.",
+        body: 'Click the Mac\u2019s screen first, then try again.', dismissible: true });
+    });
+
+    on('tbStats', 'click', () => {
+      const panel = $('stats');
+      panel.hidden = !panel.hidden;
+      this.prefs.set('stats', !panel.hidden);
+      $('tbStats').setAttribute('aria-pressed', String(!panel.hidden));
+      if (!panel.hidden) this._stats();
+    });
+
+    on('tbMore', 'click', () => this._toggleMenu());
+    // "Ctrl acts as ⌘" (in Remap keys, with the rest of what this keyboard's keys are on the Mac).
+    $('swapWrap').hidden = $('swapHelp').hidden = this.apple;
+    $('optSwap').checked = !!this.prefs.get('swapCtrlCmd');
+    on('optSwap', 'change', e => {
+      this.keys.releaseAll();
+      this.prefs.set('swapCtrlCmd', e.target.checked);
+      this._renderRemap();
+    });
+    on('optZoom', 'click', () => { this.setView(IDENTITY); this._toggleMenu(false); });
+    // Force Quit: the Mac's own Force Quit window (⌘⌥Esc), to pick the app that has stopped responding.
+    $('optForceQuit').hidden = this.guest;
+    on('optForceQuit', 'click', () => {
+      this._toggleMenu(false);
+      if (!this.inputAllowed) return;
+      this.keys._press(findShortcut('forceQuit', this.customKeys));
+      this.surface.focus({ preventScroll: true });
+    });
+    // Touchpad mode, on phones and tablets.
+    $('touchpadWrap').hidden = $('touchpadHelp').hidden = !this.touchFirst || this.guest;
+    $('optTouchpad').checked = !!this.prefs.get('touchpad');
+    on('optTouchpad', 'change', e => {
+      this.prefs.set('touchpad', e.target.checked);
+      this.root.classList.toggle('touchpad', e.target.checked);
+    });
+    this.root.classList.toggle('touchpad', this.touchFirst && !!this.prefs.get('touchpad'));
+
+    // Clipboard text both ways, on Macs that offer it.
+    const canClip = !this.guest && !!this.session.caps?.includes('clipboard');
+    $('optPaste').hidden = $('optCopy').hidden = !canClip;
+    // Pictures, ⌘V without the box, and copies on the Mac coming here by themselves, on Macs that offer them.
+    this.clipImg = canClip && !!this.session.caps?.includes('clipimg');
+    $('clipSyncWrap').hidden = !this.clipImg;
+    $('optClipSync').checked = !!this.prefs.get('clipSync');
+    if (this.clipImg && this.prefs.get('clipSync')) this.session.send({ t: 'clip-sync', on: true });
+    // Shared: one clipboard, nothing to carry across by hand (copying here happens by itself). Not shared: two, and
+    // the buttons carry things across.
+    const clipMode = () => {
+      const shared = this.clipImg && !!this.prefs.get('clipSync');
+      $('optCopy').hidden = !canClip || shared;
+      $('clipModeHelp').hidden = !this.clipImg;
+      $('clipModeHelp').textContent = shared
+        ? 'One clipboard: copy on either side, and pasting gives whatever you copied last.'
+        : 'Two clipboards: pasting on the Mac gives the Mac\u2019s own. Use the buttons below to carry things across.';
+    };
+    clipMode();
+    on('optClipSync', 'change', e => {
+      this.prefs.set('clipSync', e.target.checked);
+      this.session.send({ t: 'clip-sync', on: e.target.checked });
+      if (!e.target.checked) this.macCopyAt = -Infinity; // nothing more comes from the Mac
+      clipMode();
+    });
+    on('optPaste', 'click', () => this._pasteToMac());
+    on('optCopy', 'click', () => this._copyFromMac());
+    on('clipGo', 'click', () => this._sendClip($('clipText').value, true));
+    on('clipOnly', 'click', () => this._sendClip($('clipText').value, false));
+    on('clipClose', 'click', () => this._closeClip());
+    this._on($('clipSheet'), 'keydown', e => { if (e.key === 'Escape') { e.preventDefault(); this._closeClip(); } });
+
+    // Sound levels, set on the Mac: what is sent here (0–150%) and its own speakers (0–100%, 0 = silent). Sent while
+    // a slider moves (at most a few times a second) and once more when it's let go; the Mac's status echoes them back.
+    this._showLevels(this.ready.levels);
+    const sendLevels = (final) => {
+      const now = performance.now();
+      if (!final && now - (this.levelsSentAt ?? 0) < 150) return;
+      this.levelsSentAt = now;
+      this.session.send({ t: 'levels', stream: Number($('optStream').value) / 100, speakers: Number($('optSpeakers').value) / 100 });
+    };
+    for (const id of ['optStream', 'optSpeakers']) {
+      on(id, 'input', () => { this._levelText(); sendLevels(false); });
+      on(id, 'change', () => { this.levelsDragged = performance.now(); sendLevels(true); });
+    }
+
+    // Talking through the Mac, where the Mac, the browser and the connection all can.
+    this.micOn = false;
+    $('optMic').hidden = this.guest || !this.session.canMic;
+    on('optMic', 'click', () => this._toggleMic());
+    this.session.onmicended = () => {
+      if (!this.micOn) return;
+      this._micOff();
+      this.session.send({ t: 'mic', on: false });
+    };
+    // One window at a time, on Macs that offer it.
+    const canWindow = !this.guest && !!this.session.caps?.includes('window');
+    $('windowWrap').hidden = !canWindow;
+    $('optFit').hidden = true;
+    this.windowId = null;
+    this._setWindows([]);
+    on('optWindow', 'change', e => this._chooseWindow(e.target.value));
+    on('optFit', 'click', () => this._fitWindow());
+    on('optKeyframe', 'click', () => { this.session.send({ t: 'keyframe' }); this._toggleMenu(false); });
+    on('tbBye', 'click', () => this.onLeave());
+
+    on('handle', 'click', () => this._showToolbar());
+    const tb = $('toolbar');
+    this._on(tb, 'focusin', () => this._showToolbar());
+    this._on(tb, 'pointerenter', () => this._showToolbar());
+    this._on(tb, 'pointerleave', () => this._showToolbar());
+    this._on(tb, 'keydown', e => this._toolbarKey(e));
+    this._on($('moreMenu'), 'keydown', e => this._toolbarKey(e));
+    // On the whole viewer, not just the picture: at the top in the middle the mouse is over the handle instead.
+    this._on(this.root, 'pointermove', e => {
+      if (e.pointerType === 'touch' || this.pointer?.locked || !this._autoHide()) return;
+      const box = this.root.getBoundingClientRect();
+      const near = { top: e.clientY - box.top < EDGE_ZONE_PX, bottom: box.bottom - e.clientY < EDGE_ZONE_PX,
+        left: e.clientX - box.left < EDGE_ZONE_PX, right: box.right - e.clientX < EDGE_ZONE_PX };
+      if (near[this.prefs.get('tbEdge')]) this._showToolbar();
+    });
+    this._on(this.surface, 'pointerdown', () => { this._toggleMenu(false); this._closeKeysEditor(); });
+  }
+
+  // The sound sliders, from the Mac's own levels (ready, then status). Only the owner's viewer, and only where the Mac
+  // knows about them; the speakers slider only where the Mac can keep its speakers quiet.
+  _showLevels(levels) {
+    const wrap = this.$('levelsWrap');
+    const ok = !this.guest && !!levels && this.session.caps?.includes('levels');
+    wrap.hidden = !ok;
+    if (!ok) return;
+    // Just let go of: the Mac's echo of the previous value mustn't pull the slider back.
+    const settling = performance.now() - (this.levelsDragged ?? -Infinity) < 600;
+    const active = document.activeElement;
+    if (typeof levels.stream === 'number' && !settling && active !== this.$('optStream')) this.$('optStream').value = String(Math.round(levels.stream * 100));
+    if (typeof levels.speakers === 'number' && !settling && active !== this.$('optSpeakers')) this.$('optSpeakers').value = String(Math.round(levels.speakers * 100));
+    this.$('optSpeakers').disabled = levels.speakersAvailable !== true;
+    this.$('speakersNote').hidden = levels.speakersAvailable === true;
+    this.$('speakersHelp').hidden = levels.speakersAvailable !== true;
+    this._levelText();
+  }
+
+  _levelText() {
+    this.$('optStreamOut').textContent = `${this.$('optStream').value}%`;
+    this.$('optSpeakersOut').textContent = Number(this.$('optSpeakers').value) === 0 ? 'Silent' : `${this.$('optSpeakers').value}%`;
+  }
+
+  // The display picker. Called again when the Mac says its displays changed (one was unplugged or plugged in).
+  _setDisplays(displays, shownId) {
+    const ids = (list) => (list ?? []).map(d => `${d.id}:${d.x},${d.y},${d.width},${d.height}`).join(' ');
+    if (ids(displays) !== ids(this.displays)) this.edgeFlip?.reset();
+    this.displays = displays;
+    const shown = displays.find(d => d.id === shownId) ?? displays[0];
+    if (shown && this.display.id !== shown.id) {
+      this.display = { id: shown.id, width: shown.width, height: shown.height };
+      this.setView(IDENTITY);
+    }
+    // A guest can't switch displays (the Mac ignores it), so they aren't offered the picker.
+    this.$('tbDisplayWrap').hidden = displays.length < 2 || !!this.guest;
+    if (displays.length < 2) this._toggleDisplayMap(false);
+    this._renderDisplayPicker();
+  }
+
+  _shownDisplay() { return (this.displays ?? []).find(d => d.id === this.display.id) ?? null; }
+
+  // One button per display, numbered, each with a small outline in its own shape; and the map, when it is open.
+  _renderDisplayPicker() {
+    const list = this.displays ?? [];
+    // Only when something changed: rebuilding would take keyboard focus off a button.
+    const key = `${this.display.id}|${list.map(d => `${d.id}:${d.name}:${d.width}x${d.height}:${d.main}`).join(',')}`;
+    if (key === this.pickerKey) { if (!this.$('displayMap').hidden) this._renderDisplayMap(); return; }
+    this.pickerKey = key;
+    const biggest = Math.max(1, ...list.map(d => Math.max(d.width || 0, d.height || 0)));
+    const chips = list.map((d, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tb-chip';
+      b.title = d.name || `Display ${i + 1}`;
+      b.setAttribute('aria-label', `${d.name || `Display ${i + 1}`}${d.main ? ' (has the menu bar)' : ''}`);
+      b.setAttribute('aria-pressed', String(d.id === this.display.id));
+      const shape = document.createElement('span');
+      shape.className = 'shape';
+      // A wider display draws a wider outline; the largest is 18 px across.
+      const k = 18 / biggest;
+      shape.style.width = `${Math.max(8, Math.round((d.width || biggest) * k))}px`;
+      shape.style.height = `${Math.max(6, Math.round((d.height || biggest * 0.6) * k))}px`;
+      b.append(shape, String(i + 1));
+      b.addEventListener('click', () => this._showDisplay(d.id)); // replaced with the button, so not in this.listeners
+      return b;
+    });
+    const box = this.$('tbDisplays');
+    const focused = [...box.children].indexOf(document.activeElement);
+    box.replaceChildren(...chips);
+    if (focused >= 0) chips[focused]?.focus();
+    if (!this.$('displayMap').hidden) this._renderDisplayMap();
+  }
+
+  _renderDisplayMap() {
+    const area = this.$('displayMapArea');
+    const all = arrangement(this.displays ?? []);
+    if (!all.length) { area.replaceChildren(); return; }
+    const minX = Math.min(...all.map(d => d.x)), minY = Math.min(...all.map(d => d.y));
+    const spanX = Math.max(...all.map(d => d.x + d.width)) - minX, spanY = Math.max(...all.map(d => d.y + d.height)) - minY;
+    const boxW = area.clientWidth || 260, boxH = 120;
+    const k = Math.min(boxW / (spanX || 1), boxH / (spanY || 1));
+    const offX = (boxW - spanX * k) / 2, offY = (boxH - spanY * k) / 2;
+    area.replaceChildren(...all.map((d, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `map-display${d.id === this.display.id ? ' on' : ''}${d.main ? ' main' : ''}`;
+      b.setAttribute('aria-pressed', String(d.id === this.display.id));
+      b.title = `${d.name || `Display ${i + 1}`}${d.main ? ' (has the menu bar)' : ''}`;
+      b.textContent = `${i + 1}`;
+      Object.assign(b.style, {
+        left: `${offX + (d.x - minX) * k + 2}px`, top: `${offY + (d.y - minY) * k + 2}px`,
+        width: `${Math.max(14, d.width * k - 4)}px`, height: `${Math.max(12, d.height * k - 4)}px`,
+      });
+      b.addEventListener('click', () => { this._showDisplay(d.id); this.$('tbDisplayMap').focus(); });
+      return b;
+    }));
+  }
+
+  _toggleDisplayMap(open) {
+    const map = this.$('displayMap');
+    const show = (open ?? map.hidden) && (this.displays ?? []).length > 1 && !this.guest;
+    map.hidden = !show;
+    this.$('tbDisplayMap').setAttribute('aria-expanded', String(show));
+    if (show) {
+      this._toggleMenu(false);
+      this._showToolbar();
+      this._renderDisplayMap();
+    }
+  }
+
+  // Show another of the Mac's displays.
+  _showDisplay(id) {
+    const d = (this.displays ?? []).find(x => x.id === id);
+    if (!d || this.guest || d.id === this.display.id) return;
+    this.display = { id: d.id, width: d.width, height: d.height };
+    this._showWindow(null); // a window chosen on the other display doesn't carry over
+    this.session.send({ t: 'display', id: d.id });
+    this.setView(IDENTITY);
+    this._renderDisplayPicker();
+  }
+
+  // The edge flip (displays.js): the pointer waiting at an edge of the picture shows which display is beyond it, and
+  // after EDGE_DWELL_MS (or a captured mouse pushed on past the edge) the view moves there. A captured mouse then comes
+  // in at the facing edge of the new display; an uncaptured one stays where the page's pointer is.
+  _edge(p, push, locked) {
+    clearTimeout(this.edgeTimer);
+    if (!this.edgeFlip) return null;
+    if (!p) { this.edgeFlip.reset(); this._edgeHint(null); return null; }
+    const r = this.edgeFlip.move(p, performance.now(), push);
+    if (r?.flip) return this._edgeFlip(r.flip);
+    this._edgeHint(r?.hint ?? null);
+    if (r?.hint) {
+      const wait = Math.max(0, EDGE_DWELL_MS - (performance.now() - r.hint.since)) + 10;
+      this.edgeTimer = setTimeout(() => {
+        const t = this.edgeFlip.tick(performance.now());
+        if (t?.flip) {
+          const across = this._edgeFlip(t.flip);
+          if (across && this.pointer?.locked) { this.pointer.last = across; this.pointer._followLast(); }
+        }
+      }, wait);
+    }
+    return null;
+  }
+
+  _edgeFlip(f) {
+    this._edgeHint(null);
+    const from = this._shownDisplay();
+    this._showDisplay(f.target.id);
+    return from ? entryPoint(this.displays, from, f.target, f.edge, f.along) : null;
+  }
+
+  _edgeHint(hint) {
+    const el = this.$('edgeHint');
+    if (!hint) { el.hidden = true; this.edgeHintKey = null; return; }
+    const key = `${hint.edge}:${hint.target.id}:${hint.since}`;
+    if (key === this.edgeHintKey) return;
+    this.edgeHintKey = key;
+    const name = hint.target.name || 'the next display';
+    const arrow = { right: '→', left: '←', top: '↑', bottom: '↓' }[hint.edge];
+    this.$('edgeHintText').textContent = hint.edge === 'left' || hint.edge === 'top' ? `${arrow} ${name}` : `${name} ${arrow}`;
+    el.className = `edge-hint at-${hint.edge}`;
+    el.hidden = false;
+    void el.offsetWidth; // start the fill from empty
+    el.classList.add('charging');
+  }
+
+  // Tells the Mac how big its picture is on this screen, in real pixels, so it doesn't send more than can be shown
+  // (a phone needs far fewer than a desktop monitor, and fewer pixels means a smoother picture on the same link).
+  // Zooming in asks for up to twice as many. Sent a moment after things settle, and only when it changed. The first
+  // goes almost at once: the Mac waits for it before starting the picture, so that its first frame is already the
+  // right size (not a full-size one, the biggest frame of the session, followed by a new start at the right size).
+  _reportView() {
+    if (this.guest || !this.session.caps?.includes('view')) return;
+    clearTimeout(this.viewTimer);
+    this.viewTimer = setTimeout(() => {
+      if (this.over) return;
+      const box = this.surface.getBoundingClientRect();
+      const [vw, vh] = this.pointer.pictureSize();
+      if (!(box.width > 0 && box.height > 0 && vw > 0 && vh > 0)) return;
+      const shown = Math.max(...shownScale(box.width, box.height, vw, vh, this._shape())); // CSS pixels per picture pixel
+      const zoom = Math.min(2, Math.max(1, this.view.scale ?? 1));
+      const edge = Math.round(Math.max(vw, vh) * shown * (window.devicePixelRatio || 1) * zoom);
+      if (this.lastViewEdge && Math.abs(edge - this.lastViewEdge) < this.lastViewEdge * 0.08) return;
+      this.lastViewEdge = edge;
+      this.session.send({ t: 'view', edge });
+    }, this.lastViewEdge ? 600 : 0);
+  }
+
+  _setQuality(preset) {
+    if (!(preset in QUALITY)) return;
+    this.$('tbQuality').value = preset;
+    this.prefs.set('quality', preset);
+    this.session.send({ t: 'quality', preset });
+    if (this.status.link === 'slow') this._applyStatus({ link: 'slow' });
+  }
+
+  _toggleMenu(open) {
+    const menu = this.$('moreMenu');
+    const show = open ?? menu.hidden;
+    menu.hidden = !show;
+    this.$('tbMore').setAttribute('aria-expanded', String(show));
+    if (show) {
+      this._sectionHeads(menu);
+      this._toggleDisplayMap(false);
+      this._showToolbar();
+      if (!this.$('windowWrap').hidden) this.session.send({ t: 'windows' });
+    }
+  }
+
+  // A heading in More whose settings are all hidden here (a guest, a phone, an older Mac) is hidden too.
+  _sectionHeads(menu) {
+    let head = null, any = false;
+    const done = () => { if (head) head.hidden = !any; };
+    for (const el of menu.children) {
+      if (el.classList.contains('menu-head')) { done(); head = el; any = false; } else if (!el.hidden && !el.classList.contains('fine')) any = true;
+    }
+    done();
+  }
+
+  async _keepAwake() {
+    if (this.over || !navigator.wakeLock || (this.wakeLock && !this.wakeLock.released)) return;
+    try { this.wakeLock = await navigator.wakeLock.request('screen'); } catch { /* not allowed here; no matter */ }
+    if (this.over) this._letSleep();
+  }
+
+  _letSleep() {
+    const w = this.wakeLock;
+    this.wakeLock = null;
+    w?.release?.().catch?.(() => {});
+  }
+
+  // The browser let go of the mouse by itself: Esc, which browsers keep for that (outside full screen), or this
+  // window lost focus. An Esc goes on to the Mac too, so it also does what it was pressed for there: leave a video's
+  // full screen, close a dialog. Most browsers keep that Esc to themselves; if this one passed it on, it went already.
+  _lostCapture() {
+    if (this.over || !this.inputAllowed) return;
+    const at = performance.now();
+    clearTimeout(this.escTimer);
+    // A moment later: focus is settled (switching apps lets go of the mouse too, and that's no Esc).
+    this.escTimer = setTimeout(() => {
+      if (this.over || this.gone || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      if (this.prefs.get('escToMac') && !((this.escSeen ?? -Infinity) >= at - ESC_SEEN_MS)) {
+        for (const m of pressMessages('Escape', 'Escape', 0)) this.session.sendInput(m);
+      }
+      if (this.prefs.get('captureOnClick')) return; // a click on the picture captures it again; nothing to say
+      // Capturing again took a trip to the toolbar each time: offer the click instead, once a session.
+      if (this.recaptureOffered) return;
+      this.recaptureOffered = true;
+      this.banners.show('recapture', { kind: 'info', icon: 'pointer', title: 'The mouse is free.',
+        body: 'Capture it again with a click on the screen, from now on?', dismissible: true,
+        action: { label: 'Yes', onClick: () => {
+          this.prefs.set('captureOnClick', true);
+          this.$('optCaptureClick').checked = true;
+          this.banners.hide('recapture');
+        } } });
+      clearTimeout(this.captureNoteTimer);
+      this.captureNoteTimer = setTimeout(() => this.banners.hide('recapture'), 8000);
+    }, 80);
+  }
+
+  // The capture button says what lets go: Esc, or in full screen with the keyboard locked, holding Esc.
+  _captureTitle() {
+    this.$('tbCapture').title = `Capture the mouse (${this.keysLocked ? 'hold Esc to let go' : 'Esc lets go'})`;
+  }
+
+  // What lets go of a captured mouse, and what Esc does meanwhile.
+  _captureHint() {
+    // Full screen in Chrome and Edge: the keyboard is locked, so Esc reaches the Mac and the mouse stays captured.
+    if (this.keysLocked) return 'It moves only your Mac\u2019s pointer. Esc goes to your Mac; hold Esc to let go.';
+    const esc = this.prefs.get('escToMac') ? 'Esc lets go (and goes to your Mac too)' : 'Press Esc to let go';
+    return `It moves only your Mac\u2019s pointer. ${esc}${this.prefs.get('captureOnClick') ? '; a click captures it again.' : '.'}`;
+  }
+
+  // A click on the picture captures the mouse ("Capture the mouse automatically"). That click is only for that, as
+  // in games: it doesn't also click on the Mac (pausing the video you came back to, say). The Mac's pointer stays
+  // where it was.
+  _captureByClick(e) {
+    if (!this.canCapture || e.pointerType !== 'mouse' || this.pointer?.locked || !this.inputAllowed || !this.prefs.get('captureOnClick')) return false;
+    this._capture();
+    return true;
+  }
+
+  _letGoOfMouse() {
+    if (document.pointerLockElement !== this.surface) return;
+    this.letGo = true;
+    document.exitPointerLock();
+  }
+
+  async _capture() {
+    if (this.over || !this.inputAllowed) return;
+    this._toggleMenu(false);
+    this.surface.focus({ preventScroll: true });
+    // Raw mouse movement (no acceleration) where the browser offers it, as games want.
+    try {
+      await this.surface.requestPointerLock({ unadjustedMovement: true });
+    } catch {
+      try { await this.surface.requestPointerLock(); } catch { /* pointerlockerror says so */ }
+    }
+  }
+
+  // --- the picture's shape on this screen: whole (bars where the shapes differ), filling it, or stretched ---
+
+  _shape() { return SHAPES.includes(this.prefs.get('shape')) ? this.prefs.get('shape') : 'fit'; }
+
+  _wireShape() {
+    const sel = this.$('optShape');
+    this.pan = { ...CENTER };
+    sel.value = this._shape();
+    this._on(sel, 'change', () => {
+      this.prefs.set('shape', SHAPES.includes(sel.value) ? sel.value : 'fit');
+      this._applyShape();
+    });
+    this._applyShape();
+  }
+
+  _applyShape() {
+    const shape = this._shape();
+    for (const s of SHAPES) this.root.classList.toggle(`shape-${s}`, s === shape);
+    this.$('optShape').value = shape;
+    this._setPan(this.pan ?? CENTER);
+    this._shapeUi();
+    this.lastViewEdge = 0;
+    this._reportView();
+  }
+
+  // Where a "fill" picture has slid to: 0..1 each way, as CSS's object-position percentages.
+  _setPan(p) {
+    const x = Math.min(1, Math.max(0, Number(p?.x ?? 0.5))), y = Math.min(1, Math.max(0, Number(p?.y ?? 0.5)));
+    this.pan = { x, y };
+    this.video.style.objectPosition = this._shape() === 'fill' ? `${(x * 100).toFixed(2)}% ${(y * 100).toFixed(2)}%` : '';
+  }
+
+  // Says how much a "fill" picture leaves out, or how much "stretch" squeezes, for this window and this Mac.
+  _shapeUi() {
+    const note = this.$('shapeHelp');
+    const box = this.surface.getBoundingClientRect();
+    const v = this.video, vw = v.videoWidth, vh = v.videoHeight;
+    const shape = this._shape();
+    if (!(vw > 0 && vh > 0 && box.width > 0 && box.height > 0)) { note.hidden = true; return; }
+    const ratio = (box.width / box.height) / (vw / vh);
+    const off = Math.round(Math.abs(1 - Math.min(ratio, 1 / ratio)) * 100);
+    note.hidden = false;
+    note.textContent = off < 2 ? 'This screen and the Mac\u2019s are the same shape.'
+      : shape === 'fill' ? `About ${off}% of the Mac\u2019s screen is off the ${ratio < 1 ? 'sides' : 'top and bottom'}: the picture slides along as the pointer nears an edge${this.touchFirst ? ' (or drag it with two fingers)' : ''}.`
+        : shape === 'stretch' ? `The picture is squeezed by about ${off}% to fit this screen.`
+          : `The whole Mac\u2019s screen, with bars where the shapes differ.`;
+  }
+
+  // --- where the toolbar sits: any edge, anywhere along it ---
+
+  _wirePlacement() {
+    const $ = this.$, prefs = this.prefs;
+    const edge = $('optEdge'), auto = $('optAutoHide');
+    edge.value = prefs.get('tbEdge');
+    auto.checked = this._autoHide();
+    this._on(edge, 'change', () => { prefs.set('tbEdge', edge.value); prefs.set('tbPos', 0.5); this._placeToolbar(); this._showToolbar(); });
+    this._on(auto, 'change', () => { prefs.set('tbAutoHide', auto.checked); this._placeToolbar(); this._showToolbar(); });
+    // Hide it now: the bar then tucks itself away when not in use, and the small tab (or the edge) brings it back.
+    this._on($('tbHide'), 'click', () => {
+      prefs.set('tbAutoHide', true);
+      auto.checked = true;
+      this._toggleMenu(false);
+      this._placeToolbar();
+      this._hideToolbar(true);
+      this.surface.focus({ preventScroll: true });
+      if (!prefs.get('tbHideNoted')) {
+        prefs.set('tbHideNoted', true);
+        this.banners.show('tbhide', { kind: 'info', icon: 'hideBar', title: 'The bar is hidden.',
+          body: this.touchFirst ? 'Tap the small tab at the edge to bring it back.'
+            : 'Move the pointer to the very edge of the window to bring it back. To keep it showing, turn off "Hide the bar" in More.',
+          dismissible: true });
+        clearTimeout(this.hideNoteTimer);
+        this.hideNoteTimer = setTimeout(() => this.banners.hide('tbhide'), 6000);
+      }
+    });
+
+    // Drag the grip: the bar jumps to whichever edge the pointer is nearest, at the pointer's place along it.
+    const grip = $('tbGrip');
+    let dragging = null;
+    this._on(grip, 'pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragging = e.pointerId;
+      try { grip.setPointerCapture(e.pointerId); } catch {}
+      this.root.classList.add('tb-dragging');
+    });
+    this._on(window, 'pointermove', e => {
+      if (e.pointerId !== dragging) return;
+      const box = this.root.getBoundingClientRect();
+      const x = e.clientX - box.left, y = e.clientY - box.top;
+      const dist = { top: y, bottom: box.height - y, left: x, right: box.width - x };
+      const near = EDGES.reduce((a, b) => (dist[b] < dist[a] ? b : a));
+      prefs.values.tbEdge = near;
+      prefs.values.tbPos = Math.min(1, Math.max(0, near === 'top' || near === 'bottom' ? x / box.width : y / box.height));
+      this._placeToolbar();
+    });
+    const drop = e => {
+      if (e.pointerId !== dragging) return;
+      dragging = null;
+      this.root.classList.remove('tb-dragging');
+      prefs.set('tbEdge', prefs.get('tbEdge'));
+      prefs.set('tbPos', Math.round(prefs.get('tbPos') * 1000) / 1000);
+      $('optEdge').value = prefs.get('tbEdge');
+      this._showToolbar();
+    };
+    this._on(window, 'pointerup', drop, true);
+    this._on(window, 'pointercancel', drop, true);
+    // From the keyboard: the arrow keys slide it along its edge.
+    this._on(grip, 'keydown', e => {
+      const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      prefs.set('tbPos', Math.min(1, Math.max(0, prefs.get('tbPos') + step * 0.05)));
+      this._placeToolbar();
+    });
+
+    // The bar, the keys bar and the window changing size all move things about.
+    if ('ResizeObserver' in window) {
+      this.resizeObserver = new ResizeObserver(() => {
+        cancelAnimationFrame(this.placeFrame);
+        this.placeFrame = requestAnimationFrame(() => this._placeToolbar());
+      });
+      for (const id of ['toolbar', 'keysBar', 'viewer']) this.resizeObserver.observe($(id));
+    }
+    this._placeToolbar();
+  }
+
+  // Unless chosen otherwise, the bar stays put with a mouse and hides itself on touch screens (small, and a tap on
+  // the handle is easy there).
+  _autoHide() {
+    const v = this.prefs.get('tbAutoHide');
+    return typeof v === 'boolean' ? v : !!this.touchFirst;
+  }
+
+  _placeToolbar() {
+    if (!this.root || this.root.hidden) return;
+    const root = this.root, tb = this.$('toolbar'), handle = this.$('handle');
+    const edge = this.prefs.get('tbEdge'), pos = this.prefs.get('tbPos');
+    const pinned = !this._autoHide();
+    const vertical = edge === 'left' || edge === 'right';
+    for (const e of EDGES) root.classList.toggle(`tb-${e}`, e === edge);
+    root.classList.toggle('tb-pinned', pinned);
+    root.classList.toggle('tb-vertical', vertical);
+    this._placePickers?.();
+    tb.style.left = tb.style.top = '';  // measured where the edge's own rules put it
+    const W = root.clientWidth, H = root.clientHeight, w = tb.offsetWidth, h = tb.offsetHeight;
+    const clampPx = (v, max) => Math.round(Math.min(Math.max(0, max), Math.max(0, v)));
+    if (vertical) {
+      tb.style.left = '';
+      tb.style.top = `${clampPx(pos * H - h / 2, H - h)}px`;
+      handle.style.left = '';
+      handle.style.top = `${Math.round(pos * 100)}%`;
+    } else {
+      tb.style.top = '';
+      tb.style.left = `${clampPx(pos * W - w / 2, W - w)}px`;
+      handle.style.top = '';
+      handle.style.left = `${Math.round(pos * 100)}%`;
+    }
+    // A bar that stays put gets its own strip: the Mac's picture shrinks to fit beside it rather than under it.
+    const size = vertical ? w : h;
+    for (const e of EDGES) root.style.setProperty(`--tb-${e}`, `${pinned && e === edge ? size : 0}px`);
+    // So does the keys bar, with a mouse (on a touch screen it comes and goes with the phone keyboard).
+    const bar = this.$('keysBar');
+    root.style.setProperty('--keys-h', `${!this.touchFirst && !bar.hidden ? bar.offsetHeight : 0}px`);
+    // A bar at the bottom that comes and goes sits above the keys bar rather than over it.
+    root.style.setProperty('--keys-up', `${!bar.hidden ? bar.offsetHeight : 0}px`);
+    const box = this.surface.getBoundingClientRect();
+    const key = `${Math.round(box.width)}x${Math.round(box.height)}`;
+    if (key !== this.surfaceKey) {
+      this.surfaceKey = key;
+      this.setView(this.view);
+      this._reportView();
+    }
+  }
+
+  // --- this computer's pointer, hidden so only the Mac's shows ---
+
+  _setHideCursor(on, { note = true } = {}) {
+    on = on && !this.touchFirst;
+    this.prefs.set('hideCursor', on);
+    this.$('optHideCursor').checked = on;
+    this.root.classList.toggle('nocursor', on);
+    if (!note) return;
+    this.banners.show('cursor', { kind: 'info', icon: 'pointer',
+      title: on ? "This computer's pointer is hidden." : "This computer's pointer is back.",
+      body: on ? 'Only your Mac\u2019s pointer shows now. Press Esc twice quickly to bring this one back.' : '', dismissible: true });
+    clearTimeout(this.cursorNoteTimer);
+    this.cursorNoteTimer = setTimeout(() => this.banners.hide('cursor'), 4000);
+  }
+
+  // --- swipes ---
+
+  // from: 'pad' (two fingers on a touchpad) or 'touch' (three on a touch screen), each with its own setting.
+  _swipe(dir, from = 'touch') {
+    if (!this.inputAllowed || this.over) return;
+    if (dir === 'up' || dir === 'down') return this._pressId(dir === 'up' ? 'missionControl' : 'appWindows');
+    const mode = this.prefs.get(from === 'pad' ? 'padSwipe' : 'swipe');
+    if (mode === 'apps') return this._appSwitch(dir);
+    const a = SWIPE_ACTIONS[mode];
+    if (a?.next) this._pressId(dir > 0 ? a.next : a.prev);
+  }
+
+  _pressId(id) {
+    const s = findShortcut(id, this.customKeys);
+    if (s) for (const m of pressMessages(s.code, s.key, s.m)) this.session.sendInput(m);
+  }
+
+  // ⌘ stays held between swipes, so the app switcher stays up and each swipe moves along it; let go a moment later.
+  _appSwitch(dir) {
+    const send = m => this.session.sendInput(m);
+    if (!this.cmdHeld) {
+      send({ t: 'k', c: 'MetaLeft', k: 'Meta', d: true, m: META });
+      this.cmdHeld = true;
+    }
+    const m = META | (dir < 0 ? SHIFT : 0);
+    if (dir < 0) send({ t: 'k', c: 'ShiftLeft', k: 'Shift', d: true, m });
+    send({ t: 'k', c: 'Tab', k: 'Tab', d: true, m });
+    send({ t: 'k', c: 'Tab', k: 'Tab', d: false, m });
+    if (dir < 0) send({ t: 'k', c: 'ShiftLeft', k: 'Shift', d: false, m: META });
+    clearTimeout(this.cmdTimer);
+    this.cmdTimer = setTimeout(() => this._releaseCmd(), 1000);
+  }
+
+  _releaseCmd() {
+    clearTimeout(this.cmdTimer);
+    if (!this.cmdHeld) return;
+    this.cmdHeld = false;
+    this.session.sendInput({ t: 'k', c: 'MetaLeft', k: 'Meta', d: false, m: 0 });
+  }
+
+  // --- the keys bar: which keys it has, and the editor for choosing them ---
+
+  _wireKeysBar() {
+    const $ = this.$;
+    this._renderKeys();
+    this._on($('keysEdit'), 'click', () => this._openKeysEditor());
+    this._on($('optEditKeys'), 'click', () => this._openKeysEditor());
+    this._on($('keysEditorDone'), 'click', () => this._closeKeysEditor());
+    this._on($('keysEditor'), 'keydown', e => { if (e.key === 'Escape') { e.preventDefault(); this._closeKeysEditor(); } });
+    this._on($('keysReset'), 'click', () => {
+      this.prefs.set('keysBar', [...DEFAULT_BAR]);
+      this._renderKeys();
+      this._renderKeysEditor();
+    });
+    $('keOwnKey').replaceChildren(...CUSTOM_KEYS.map(([code, , label]) => {
+      const o = document.createElement('option');
+      o.value = code;
+      o.textContent = label;
+      return o;
+    }));
+    this._on($('keOwnAdd'), 'click', () => {
+      const m = [...$('keysEditor').querySelectorAll('.ke-own input[type=checkbox]:checked')].reduce((a, i) => a | Number(i.value), 0);
+      const c = makeCustom($('keOwnKey').value, m, $('keOwnName').value);
+      if (!c) return;
+      this._addOwn(c);
+      $('keOwnName').value = '';
+    });
+    this._on($('keTextAdd'), 'click', () => {
+      const c = makeSnippet($('keTextBody').value, $('keTextName').value);
+      if (!c) return $('keTextBody').focus();
+      this._addOwn(c);
+      $('keTextBody').value = $('keTextName').value = '';
+    });
+
+    // Swipes: two fingers on a touchpad scroll, as on a Mac, unless chosen otherwise; three on a touch screen move
+    // between desktops, as three or four do on a Mac trackpad. (A touchpad's three- and four-finger swipes are this
+    // computer's own: browsers never see them.)
+    const swipeSelect = (id, pref, offLabel) => {
+      const sel = $(id);
+      sel.replaceChildren(...Object.entries(SWIPE_ACTIONS).map(([v, a]) => {
+        const o = document.createElement('option');
+        o.value = v;
+        o.textContent = v === 'off' ? offLabel : a.label;
+        return o;
+      }));
+      sel.value = this.prefs.get(pref) in SWIPE_ACTIONS ? this.prefs.get(pref) : 'off';
+      this._on(sel, 'change', () => this.prefs.set(pref, sel.value));
+    };
+    swipeSelect('optPadSwipe', 'padSwipe', 'Scroll sideways (as on a Mac)');
+    swipeSelect('optSwipe', 'swipe', 'Nothing');
+    const noInput = this.guest || !this.inputAllowed;
+    $('padSwipeWrap').hidden = !!this.touchFirst || noInput;
+    $('swipeWrap').hidden = (!this.touchFirst && !(navigator.maxTouchPoints > 0)) || noInput;
+
+    // This computer's pointer (only with a mouse or touchpad).
+    $('hideCursorWrap').hidden = !!this.touchFirst || this.guest;
+    this._on($('optHideCursor'), 'change', e => this._setHideCursor(e.target.checked));
+    if (this.prefs.get('hideCursor')) this._setHideCursor(true, { note: false });
+  }
+
+  // A homemade key or text button: saved, and put on the bar.
+  _addOwn(c) {
+    this.prefs.set('customKeys', saveCustom([...this.customKeys.filter(x => x.id !== c.id), c]));
+    this.prefs.set('keysBar', toggleOnBar(this.bar, c.id, true));
+    this._renderKeys();
+    this._renderKeysEditor();
+  }
+
+  // --- remapping keys: More › Remap keys… ---
+
+  _wireRemap() {
+    const $ = this.$;
+    this.remap = cleanRemap(this.prefs.get('keyRemap'));
+    $('optRemap').hidden = this.guest || !this.inputAllowed;
+    this._on($('optRemap'), 'click', () => this._openRemap());
+    this._on($('remapDone'), 'click', () => this._closeRemap());
+    this._on($('remapEditor'), 'keydown', e => { if (e.key === 'Escape' && !this.remapListen) { e.preventDefault(); this._closeRemap(); } });
+    this._on($('remapReset'), 'click', () => this._setRemap({}));
+    this._on($('remapAdd'), 'click', () => (this.remapListen ? this._stopRemapListen() : this._listenForRemap()));
+    this._renderRemap();
+  }
+
+  _setRemap(map) {
+    this.remap = cleanRemap(map);
+    this.prefs.set('keyRemap', this.remap);
+    this.keys?.releaseAll(); // a key held down under the old mapping must not stay down on the Mac
+    this._renderRemap();
+  }
+
+  _openRemap() {
+    this._toggleMenu(false);
+    this._renderRemap();
+    this.$('remapEditor').hidden = false;
+    this.$('remapAdd').focus({ preventScroll: true });
+  }
+
+  _closeRemap() {
+    this._stopRemapListen();
+    if (this.$('remapEditor').hidden) return;
+    this.$('remapEditor').hidden = true;
+    this.surface.focus({ preventScroll: true });
+  }
+
+  // The next key pressed (any key, Esc to give up) is the one to remap; it starts as what it is now.
+  _listenForRemap() {
+    const b = this.$('remapAdd');
+    b.textContent = 'Press the key now (Esc to stop)…';
+    b.setAttribute('aria-pressed', 'true');
+    this.remapListen = e => {
+      if (e.type !== 'keydown' || !e.code || e.code === 'Unidentified') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this._stopRemapListen();
+      if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey) return;
+      const code = ownCode(e.code);
+      if (code in this.remap) return this._renderRemap(code);
+      const now = keyMap({ swapCtrlCmd: !this.apple && this.prefs.get('swapCtrlCmd') })[code] ?? code;
+      const known = MAC_KEYS.some(k => k[0] === now);
+      this._setRemap({ ...this.remap, [code]: known ? now : '' });
+      this._renderRemap(code);
+    };
+    window.addEventListener('keydown', this.remapListen, true);
+  }
+
+  _stopRemapListen() {
+    if (!this.remapListen) return;
+    window.removeEventListener('keydown', this.remapListen, true);
+    this.remapListen = null;
+    const b = this.$('remapAdd');
+    b.textContent = 'Add a key: press it on this keyboard';
+    b.setAttribute('aria-pressed', 'false');
+  }
+
+  _renderRemap(focusCode) {
+    // In More, under the button: what's in effect, at a glance.
+    const n = Object.keys(this.remap).length;
+    this.$('remapSummary').textContent = [!this.apple && this.prefs.get('swapCtrlCmd') ? 'Ctrl acts as \u2318' : '',
+      n ? `${n} key${n === 1 ? '' : 's'} remapped` : ''].filter(Boolean).join(' \u00b7 ') || 'Every key is itself on the Mac.';
+    const rows = Object.entries(this.remap).map(([from, to]) => {
+      const row = document.createElement('div');
+      row.className = 'remap-row';
+      const name = document.createElement('b');
+      name.textContent = ownKeyName(from, { apple: this.apple });
+      const arrow = document.createElement('span');
+      arrow.textContent = '\u2192';
+      arrow.setAttribute('aria-hidden', 'true');
+      const sel = document.createElement('select');
+      sel.dataset.from = from;
+      sel.setAttribute('aria-label', `What ${name.textContent} presses on the Mac`);
+      sel.replaceChildren(...MAC_KEYS.map(([code, label]) => {
+        const o = document.createElement('option');
+        o.value = code;
+        o.textContent = label;
+        return o;
+      }));
+      sel.value = to;
+      sel.addEventListener('change', () => this._setRemap({ ...this.remap, [from]: sel.value }));
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'ke-x';
+      x.textContent = '\u00d7';
+      x.setAttribute('aria-label', `Stop remapping ${name.textContent}`);
+      x.addEventListener('click', () => {
+        const { [from]: _, ...rest } = this.remap;
+        this._setRemap(rest);
+        this.$('remapAdd').focus({ preventScroll: true });
+      });
+      row.append(name, arrow, sel, x);
+      return row;
+    });
+    this.$('remapList').replaceChildren(...rows);
+    this.$('remapEmpty').hidden = rows.length > 0;
+    if (focusCode) this.$('remapList').querySelector(`select[data-from="${focusCode}"]`)?.focus({ preventScroll: true });
+  }
+
+  _renderKeys() {
+    this.customKeys = cleanCustom(this.prefs.get('customKeys'));
+    this.bar = cleanBar(this.prefs.get('keysBar'), this.customKeys);
+    this.$('keysList').replaceChildren(...this.bar.map(id => {
+      const s = findShortcut(id, this.customKeys);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'key' + (s.label.length > 2 ? ' wide' : '');
+      b.dataset.key = id;
+      b.textContent = s.label;
+      b.title = s.title;
+      if (s.title !== s.label) b.setAttribute('aria-label', s.title);
+      return b;
+    }));
+  }
+
+  _openKeysEditor() {
+    this._toggleMenu(false);
+    const bar = this.$('keysBar');
+    bar.hidden = false;
+    this.$('tbKeys').setAttribute('aria-pressed', 'true');
+    this._renderKeysEditor();
+    this.$('keysEditor').hidden = false;
+    this.$('keysEditorDone').focus({ preventScroll: true });
+  }
+
+  _closeKeysEditor() {
+    const ed = this.$('keysEditor');
+    if (ed.hidden) return;
+    ed.hidden = true;
+    this.surface.focus({ preventScroll: true });
+  }
+
+  _renderKeysEditor() {
+    const on = new Set(this.bar);
+    const choice = (s, extra) => {
+      const label = document.createElement('label');
+      label.className = 'ke-item';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = on.has(s.id);
+      box.addEventListener('change', () => {
+        this.prefs.set('keysBar', toggleOnBar(this.bar, s.id, box.checked));
+        this._renderKeys();
+      });
+      const b = document.createElement('b');
+      b.textContent = s.label;
+      const t = document.createElement('span');
+      t.textContent = s.title === s.label ? '' : s.title;
+      label.append(box, b, t);
+      if (extra) label.append(extra);
+      return label;
+    };
+    const groups = [];
+    for (const g of [...GROUPS, 'Yours']) {
+      const items = g === 'Yours' ? this.customKeys : CATALOG.filter(s => s.group === g);
+      if (!items.length) continue;
+      const fs = document.createElement('fieldset');
+      const lg = document.createElement('legend');
+      lg.textContent = g === 'Yours' ? 'Your own' : g;
+      fs.append(lg);
+      if (g === 'Function keys') {
+        const all = document.createElement('button');
+        all.type = 'button';
+        all.className = 'btn small quiet ke-all';
+        const every = FUNCTION_KEYS.every(id => on.has(id));
+        all.textContent = every ? 'Take F1–F12 off' : 'Put all of F1–F12 on';
+        all.addEventListener('click', () => {
+          let bar = this.bar;
+          for (const id of FUNCTION_KEYS) bar = toggleOnBar(bar, id, !every);
+          this.prefs.set('keysBar', bar);
+          this._renderKeys();
+          this._renderKeysEditor();
+        });
+        fs.append(all);
+      }
+      for (const s of items) {
+        let extra;
+        if (g === 'Yours') {
+          extra = document.createElement('button');
+          extra.type = 'button';
+          extra.className = 'ke-x';
+          extra.textContent = '×';
+          extra.setAttribute('aria-label', `Remove ${s.label}`);
+          extra.addEventListener('click', e => {
+            e.preventDefault();
+            this.prefs.set('customKeys', saveCustom(this.customKeys.filter(x => x.id !== s.id)));
+            this.prefs.set('keysBar', toggleOnBar(this.bar, s.id, false));
+            this._renderKeys();
+            this._renderKeysEditor();
+          });
+        }
+        fs.append(choice(s, extra));
+      }
+      groups.push(fs);
+    }
+    this.$('keysGroups').replaceChildren(...groups);
+  }
+
+  _showToolbar() {
+    this.root.classList.add('tb-on');
+    clearTimeout(this.hideTimer);
+    this.hideTimer = setTimeout(() => this._hideToolbar(), HIDE_AFTER_MS);
+  }
+
+  _hideToolbar(now = false) {
+    const tb = this.$('toolbar');
+    const busy = !now && (!this.$('moreMenu').hidden || tb.matches(':hover') || tb.contains(document.activeElement));
+    if (busy) {
+      this.hideTimer = setTimeout(() => this._hideToolbar(), HIDE_AFTER_MS);
+      return;
+    }
+    this.root.classList.remove('tb-on');
+  }
+
+  _toolbarKey(e) {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    this._toggleMenu(false);
+    this.surface.focus({ preventScroll: true });
+  }
+
+  _ownShortcut(e) {
+    if (e.key === 'Escape') this.escSeen = performance.now(); // (see _lostCapture)
+    if (this.over) return;
+    // A hidden pointer comes back with Esc twice (the first Esc still goes to the Mac).
+    if (e.key === 'Escape' && !e.repeat && this.root.classList.contains('nocursor') && !this.pointer?.locked) {
+      if (e.timeStamp - (this.lastEsc ?? -Infinity) < DOUBLE_ESC_MS) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.lastEsc = null;
+        this._setHideCursor(false);
+        return;
+      }
+      this.lastEsc = e.timeStamp;
+    }
+    if (!(e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyT')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    this._showToolbar();
+    this.$('tbQuality').focus();
+  }
+
+  _activity(e) {
+    // The first touch or click after the toolbar went away shouldn't bring it back (it would cover what you tapped).
+    if (e?.type === 'pointerdown') this._toggleMenu(false);
+  }
+
+  // --- the phone keyboard button ---
+
+  // Always on screen on touch devices (the toolbar, with its own keyboard button, tucks itself away). Its invisible
+  // text box takes the tap itself, so the phone sees a tap on a real text field and opens its keyboard; a tap while
+  // the keyboard is open closes it. The special keys (⌘, Esc, arrows…) come up with the keyboard.
+  _wireKeyboardButton() {
+    const fab = this.$('kbdFab'), box = this.$('softkbd'), bar = this.$('keysBar'), keysBtn = this.$('tbKeys');
+    let barWasHidden = true;
+    const closeIfOpen = e => {
+      if (document.activeElement !== box) return;
+      e.preventDefault();
+      box.blur();
+    };
+    this._on(box, 'touchstart', closeIfOpen, { passive: false });
+    this._on(box, 'mousedown', closeIfOpen);
+    this._on(box, 'focus', () => {
+      // Opened by itself for a text box on the Mac, or by hand with this button.
+      this.autoKeyboard = this.openingAuto === true;
+      this.openingAuto = false;
+      this._inviteKeyboard(null);
+      fab.classList.add('open');
+      fab.setAttribute('aria-label', 'Hide the keyboard');
+      barWasHidden = bar.hidden;
+      bar.hidden = false;
+      keysBtn.setAttribute('aria-pressed', 'true');
+    });
+    this._on(box, 'blur', () => {
+      fab.classList.remove('open');
+      fab.setAttribute('aria-label', 'Show the keyboard');
+      if (barWasHidden) {
+        bar.hidden = true;
+        keysBtn.setAttribute('aria-pressed', 'false');
+      }
+    });
+    this._syncKeyboardButton();
+  }
+
+  // The Mac says whether the last tap left it waiting for typing. Bring the keyboard up for a text box (where the
+  // browser lets a page do that), or invite a tap on the keyboard button (iPhones and iPads only open it for a tap);
+  // put it away again after a tap elsewhere, if it came up by itself.
+  _textFocus(editable, secure) {
+    if (!this.touchFirst || !this.inputAllowed || this.over) return;
+    const box = this.$('softkbd');
+    if (!editable) {
+      if (!this.status.locked) this._inviteKeyboard(null);
+      if (this.autoKeyboard && document.activeElement === box) this.keys.hideSoftKeyboard();
+      return;
+    }
+    if (document.activeElement === box) return;
+    if (canOpenKeyboardNow()) {
+      this.openingAuto = true;
+      this.keys.showSoftKeyboard();
+      if (document.activeElement === box) return;
+      this.openingAuto = false;
+    }
+    this._inviteKeyboard(secure ? 'Tap to type the password' : 'Tap to type');
+  }
+
+  _inviteKeyboard(text, { stay = false } = {}) {
+    const fab = this.$('kbdFab');
+    clearTimeout(this.inviteTimer);
+    fab.classList.toggle('invite', !!text && !fab.hidden);
+    this.$('kbdFabLabel').textContent = text ?? '';
+    if (text && !stay) this.inviteTimer = setTimeout(() => this._inviteKeyboard(null), 8000);
+  }
+
+  _syncKeyboardButton() {
+    const fab = this.$('kbdFab');
+    fab.hidden = !(this.touchFirst && this.inputAllowed);
+    // Locked: typing the password is the next thing to do.
+    if (!fab.hidden && this.status.locked && document.activeElement !== this.$('softkbd')) {
+      this._inviteKeyboard('Tap to type the password', { stay: true });
+    }
+    if (fab.hidden && document.activeElement === this.$('softkbd')) this.$('softkbd').blur();
+  }
+
+  // --- full screen ---
+
+  _toggleFullscreen() {
+    const d = document;
+    if (d.fullscreenElement || d.webkitFullscreenElement) {
+      (d.exitFullscreen || d.webkitExitFullscreen).call(d)?.catch?.(() => {});
+      return;
+    }
+    const el = this.root;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    Promise.resolve(req?.call(el, { navigationUI: 'hide' })).then(() => {
+      // In full screen Chrome and Edge can pass every key to the page, even ⌘W and Esc (Keyboard Lock API). Then Esc
+      // no longer lets go of a captured mouse either: it goes to the Mac, and holding it down lets go.
+      navigator.keyboard?.lock?.().then(() => {
+        this.keysLocked = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        this._captureTitle();
+      }, () => {});
+    }, () => {});
+  }
+
+  _fullscreenChanged() {
+    const full = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    const b = this.$('tbFull');
+    setIcon(b, full ? 'fullscreen-exit' : 'fullscreen');
+    b.setAttribute('aria-label', full ? 'Leave full screen' : 'Full screen');
+    b.title = full ? 'Leave full screen' : 'Full screen';
+    if (!full) {
+      navigator.keyboard?.unlock?.();
+      this.keysLocked = false;
+      this._captureTitle();
+    }
+    this.setView(this.view);
+  }
+
+  // --- small helpers ---
+
+  _on(el, type, fn, opts) {
+    el.addEventListener(type, fn, opts);
+    this.listeners.push([el, type, fn, opts]);
+  }
+
+  _every(ms, fn) { this.timers.push(setInterval(fn, ms)); }
+
+  _clearTimers() {
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+  }
+}
+
+// Whether this browser will open its on-screen keyboard for a text field focused by the page itself, now: only just
+// after the person touched the screen, and never on iPhones and iPads (they insist on a tap on the field itself).
+function canOpenKeyboardNow() {
+  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  return !apple && navigator.userActivation?.isActive === true;
+}
+
+// A Blob as base64 (no data: prefix).
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(',') + 1));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}

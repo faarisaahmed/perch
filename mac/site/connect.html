@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
+     shared/wsrelay.js) and, for tests run on this computer, loopback
+     WebSockets only (the page honours ?brokers= on localhost/127.0.0.1 alone). media-src: the Mac's video arrives as a
+     MediaStream. 'wasm-unsafe-eval': the backup password library is WebAssembly. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081 wss://public.cloud.shiftr.io wss://*.workers.dev ws://127.0.0.1:* ws://localhost:*; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0d1015">
+<meta name="description" content="Connect to your Mac with Perch: sign in with your passkey and a 6-digit code.">
+<title>Perch: connect to your Mac</title>
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<meta name="perch-platform" content="mac">
+<link rel="manifest" href="app.webmanifest">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Perch">
+<link rel="stylesheet" href="css/perch.css">
+<link rel="stylesheet" href="css/connect.css">
+<link rel="stylesheet" href="css/platform.css">
+<script src="js/platform.js"></script>
+<script type="module" src="js/connect.js"></script>
+</head>
+<body class="connect">
+<canvas class="cipher" id="cipher" aria-hidden="true"></canvas>
+
+<!-- Shown until the page has checked it is allowed to run here (js/connect.js). -->
+<div id="boot" class="boot" role="status" aria-live="polite">
+  <p id="bootText"><span class="spinner" aria-hidden="true"></span> Starting Perch…</p>
+</div>
+<noscript><div class="boot"><p>Perch needs JavaScript to connect to your Mac. Turn it on for this site and reload.</p></div></noscript>
+
+<div id="app" class="app" hidden>
+  <header class="site wrap">
+    <a class="brand" href="./">
+      <img src="img/icon.svg" alt="" width="30" height="30">
+      Perch <span class="badge">BETA</span>
+    </a>
+    <nav class="site" aria-label="Main">
+      <a href="./">About Perch</a>
+      <a href="privacy.html">Privacy</a>
+    </nav>
+  </header>
+
+  <main id="main" class="narrow">
+
+    <!-- Home -->
+    <section id="s-home" class="screen" aria-labelledby="h-home" hidden>
+      <h1 id="h-home" tabindex="-1">Connect to your Mac</h1>
+      <div id="macsBlock" hidden>
+        <h2 class="label" id="macsLabel">Your Macs</h2>
+        <ul id="macList" class="macs" aria-labelledby="macsLabel"></ul>
+      </div>
+      <p id="homeLead" class="lead">Sign in with the passkey you made when you paired this device, then type the code from
+        your authenticator app.</p>
+      <div class="stack">
+        <button type="button" id="btnDiscover" class="btn primary big" data-icon="key">Sign in with a passkey</button>
+        <button type="button" id="btnBackup" class="btn big">Sign in another way</button>
+      </div>
+      <p id="homeStatus" class="msg bad" role="alert" hidden></p>
+      <p id="storageNote" class="fine" hidden>This browser isn't keeping site data, so Perch won't remember your Mac
+        after you close this tab.</p>
+      <div class="more-links">
+        <p class="fine">New to Perch? <a href="./#install">Install it on your Mac</a> first, then pair this device from
+          Perch's Setup on the Mac.</p>
+        <p class="fine row">
+          <button type="button" id="btnBlank" class="btn quiet small" data-icon="blank">Open in an about:blank tab</button>
+          <a class="btn quiet small" href="./">About Perch</a>
+        </p>
+        <p id="blankStatus" class="fine" role="status"></p>
+      </div>
+    </section>
+
+    <!-- Connecting -->
+    <section id="s-progress" class="screen" aria-labelledby="h-progress" hidden>
+      <h1 id="h-progress" tabindex="-1">Connecting to your Mac</h1>
+      <ol class="steps" id="steps">
+        <li data-step="finding">Finding your Mac</li>
+        <li data-step="connecting">Making a direct connection</li>
+        <li data-step="checking">Checking it's really your Mac</li>
+        <li data-step="verifying">Signing in</li>
+      </ol>
+      <p id="progressNote" class="fine" role="status"></p>
+      <button type="button" class="btn" data-cancel>Cancel</button>
+    </section>
+
+    <!-- Passkey -->
+    <section id="s-passkey" class="screen" aria-labelledby="h-passkey" hidden>
+      <h1 id="h-passkey" tabindex="-1">Confirm it's you</h1>
+      <p class="lead">Use your passkey for <b data-macname>your Mac</b>: Face ID, Touch ID, your screen lock, or a phone
+        nearby.</p>
+      <p id="passkeyError" class="msg bad" role="alert" hidden></p>
+      <div class="stack">
+        <button type="button" id="btnPasskeyGo" class="btn primary big" data-icon="key">Continue with passkey</button>
+        <button type="button" class="btn quiet" data-cancel>Cancel</button>
+      </div>
+    </section>
+
+    <!-- Pairing: make a passkey -->
+    <section id="s-pair" class="screen" aria-labelledby="h-pair" hidden>
+      <h1 id="h-pair" tabindex="-1">Pair this device</h1>
+      <p class="lead">Your Mac <b data-macname>your Mac</b> is ready. Make a passkey for it on this device, then type the
+        code from your authenticator app.</p>
+      <ul class="list">
+        <li>The passkey is saved in this device's password manager (such as iCloud Keychain or Google Password Manager).
+          You confirm it with Face ID, Touch ID or your screen lock.</li>
+        <li>Next time, just open Perch and pick your Mac.</li>
+      </ul>
+      <p id="pairError" class="msg bad" role="alert" hidden></p>
+      <div class="stack">
+        <button type="button" id="btnCreate" class="btn primary big" data-icon="key">Create passkey</button>
+        <button type="button" class="btn quiet" data-cancel>Cancel</button>
+      </div>
+      <p class="note warn"><b>Only pair your own devices.</b> Perch gives full control of the Mac. If someone sent you
+        this link, close this page.</p>
+    </section>
+
+    <!-- The 6-digit code -->
+    <section id="s-code" class="screen" aria-labelledby="h-code" hidden>
+      <h1 id="h-code" tabindex="-1">Type your code</h1>
+      <p class="lead">Open your authenticator app and type the 6-digit code for <b>Perch · <span data-macname>your
+        Mac</span></b>.</p>
+      <form id="codeForm" novalidate>
+        <label for="code">6-digit code</label>
+        <input id="code" name="code" class="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+          pattern="[0-9]*" enterkeyhint="go" spellcheck="false" aria-describedby="codeHelp codeError">
+        <p id="codeHelp" class="fine">It changes every 30 seconds. Pasting works too.</p>
+        <p id="codeError" class="msg bad" role="alert" hidden></p>
+        <div class="stack">
+          <button type="submit" id="btnCode" class="btn primary big">Sign in</button>
+          <button type="button" class="btn quiet" data-cancel>Cancel</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Backup sign-in -->
+    <section id="s-backup" class="screen" aria-labelledby="h-backup" hidden>
+      <h1 id="h-backup" tabindex="-1">Sign in another way</h1>
+      <p class="lead">If backup sign-in is turned on for your Mac, use the Mac's name and the backup password you chose in
+        Setup. You'll still need the code from your authenticator app.</p>
+      <p id="blankWarning" class="note warn" hidden>This tab doesn't show the website's address, so you can't check you're
+        really on Perch. Prefer your passkey here.</p>
+      <form id="backupForm" novalidate>
+        <label for="macName">Mac name</label>
+        <input id="macName" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false"
+          placeholder="amber-otter-4821" aria-describedby="macNameHelp">
+        <p id="macNameHelp" class="fine">Three parts, like amber-otter-4821. It's shown in Perch's menu on the Mac.</p>
+        <label for="password">Backup password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password">
+        <p id="backupError" class="msg bad" role="alert" hidden></p>
+        <div class="stack">
+          <button type="submit" id="btnBackupGo" class="btn primary big">Continue</button>
+          <button type="button" class="btn quiet" data-home>Back</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Something to say: an error, a refusal, a countdown -->
+    <section id="s-message" class="screen" aria-labelledby="msgTitle" hidden>
+      <h1 id="msgTitle" tabindex="-1">Something went wrong</h1>
+      <p id="msgBody" class="lead"></p>
+      <p id="msgWait" class="msg warn" role="status" hidden></p>
+      <div class="stack">
+        <button type="button" id="msgPrimary" class="btn primary big">Try again</button>
+        <button type="button" id="msgSecondary" class="btn quiet">Back to start</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site">
+    <div class="wrap links">
+      <span>Perch is free and open source.</span>
+      <a href="https://github.com/Just-Rice/perch">Source code</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="https://github.com/Just-Rice/perch/issues">Report a problem</a>
+    </div>
+  </footer>
+</div>
+
+<!-- The Mac's screen -->
+<div id="viewer" class="viewer" hidden>
+  <div id="surface" class="surface" tabindex="0" role="application" aria-roledescription="remote screen"
+    aria-label="Your Mac's screen. Mouse, touch and keys go to the Mac.">
+    <div id="zoom" class="zoom"><video id="video" autoplay playsinline disablepictureinpicture></video></div>
+  </div>
+
+  <button type="button" id="handle" class="handle" aria-label="Show the toolbar"><span></span></button>
+
+  <div id="toolbar" class="toolbar" role="toolbar" aria-label="Perch controls">
+    <button type="button" id="tbGrip" class="tb-btn tb-grip" title="Drag to move the bar to any edge" aria-label="Move the toolbar (arrow keys)"><span aria-hidden="true">⠿</span></button>
+    <span class="tb-mac">
+      <span id="dot" class="dot good" role="img" aria-label="Good connection"></span>
+      <span id="tbName" class="tb-name">your Mac</span>
+    </span>
+    <label class="tb-select">
+      <span class="sr-only">Picture quality</span>
+      <select id="tbQuality" title="Picture quality">
+        <option value="smooth" title="Motion first: always 60 frames a second, a smaller picture when the connection is tight">Smooth</option>
+        <option value="balanced" title="Sharp and fluid while the connection has room, and both give a little when it's tight">Balanced</option>
+        <option value="sharp" title="Detail first: crisp text at full size, fewer frames a second when the connection is tight">Sharp</option>
+      </select>
+    </label>
+    <span class="tb-displays" id="tbDisplayWrap" role="group" aria-label="Which display" hidden>
+      <span class="tb-displays-label" aria-hidden="true">Display</span>
+      <span class="tb-chips" id="tbDisplays"></span>
+      <button type="button" id="tbDisplayMap" class="tb-btn" data-icon="displays" title="Displays, as arranged on the desk"
+        aria-label="Show how the displays are arranged" aria-expanded="false" aria-controls="displayMap"></button>
+    </span>
+    <button type="button" id="tbKeyboard" class="tb-btn" data-icon="keyboard" title="Keyboard" aria-label="Show the keyboard" hidden></button>
+    <button type="button" id="tbKeys" class="tb-btn tb-text" title="Special keys" aria-label="Special keys" aria-pressed="false">⌘</button>
+    <button type="button" id="tbSound" class="tb-btn" data-icon="sound" title="Sound" aria-label="Mute"></button>
+    <label class="tb-volume" id="tbVolumeWrap">
+      <span class="sr-only">Volume</span>
+      <input type="range" id="tbVolume" min="0" max="1" step="0.05" value="1" title="Volume">
+    </label>
+    <button type="button" id="tbFull" class="tb-btn" data-icon="fullscreen" title="Full screen" aria-label="Full screen"></button>
+    <button type="button" id="tbCapture" class="tb-btn" data-icon="pointer" title="Capture the mouse (Esc lets go)" aria-label="Capture the mouse" aria-pressed="false" hidden></button>
+    <button type="button" id="tbStats" class="tb-btn" data-icon="stats" title="Connection details" aria-label="Connection details" aria-pressed="false"></button>
+    <button type="button" id="tbHide" class="tb-btn" data-icon="hideBar" title="Hide this bar (it comes back at the edge, or with the small tab)" aria-label="Hide this bar"></button>
+    <button type="button" id="tbMore" class="tb-btn" data-icon="more" title="More" aria-label="More options" aria-expanded="false" aria-controls="moreMenu"></button>
+    <button type="button" id="tbBye" class="tb-btn tb-bye" data-icon="power" title="Disconnect" aria-label="Disconnect"></button>
+  </div>
+
+  <!-- The Mac's displays as they sit on the desk: choose one (viewer.js, displays.js) -->
+  <div id="displayMap" class="menu display-map" role="group" aria-label="Displays, as arranged" hidden>
+    <p class="menu-head">Displays, as arranged</p>
+    <div class="map-area" id="displayMapArea"></div>
+    <p class="fine">Or hold the pointer at an edge of the picture to move to the display beyond it.</p>
+  </div>
+
+  <!-- The edge flip: which display is beyond the edge the pointer is waiting at -->
+  <div id="edgeHint" class="edge-hint" aria-hidden="true" hidden><span id="edgeHintText"></span><i class="edge-fill"></i></div>
+
+  <div id="moreMenu" class="menu" role="group" aria-label="More options" hidden>
+    <p class="menu-head">This bar</p>
+    <label class="tb-select" id="edgeWrap">
+      <span>Bar</span>
+      <select id="optEdge" title="Which edge the toolbar sits on">
+        <option value="top">At the top</option>
+        <option value="bottom">At the bottom</option>
+        <option value="left">On the left</option>
+        <option value="right">On the right</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="optAutoHide"> Hide the bar when I'm not using it</label>
+    <!-- Sound levels, set on the Mac (viewer.js): what is sent here, and the Mac's own speakers -->
+    <div class="levels" id="levelsWrap" role="group" aria-labelledby="soundHead" hidden>
+      <p class="menu-head" id="soundHead">Sound</p>
+      <label class="level" for="optStream"><span>Sent to this device</span>
+        <input type="range" id="optStream" min="0" max="150" step="5"><output id="optStreamOut" for="optStream"></output></label>
+      <label class="level" id="speakersWrap" for="optSpeakers"><span>On the Mac's speakers</span>
+        <input type="range" id="optSpeakers" min="0" max="100" step="5"><output id="optSpeakersOut" for="optSpeakers"></output></label>
+      <p class="fine" id="speakersHelp">Only while you're connected. Silent keeps the Mac quiet; you still hear it here.</p>
+      <p class="fine" id="speakersNote" hidden>Keeping the Mac's speakers quiet needs macOS 14.2 or later on the Mac.</p>
+    </div>
+    <p class="menu-head">Picture</p>
+    <label class="tb-select" id="windowWrap" hidden>
+      <span>Show</span>
+      <select id="optWindow" title="Show the whole screen or one window"><option value="">The whole screen</option></select>
+    </label>
+    <button type="button" id="optFit" class="btn small" data-icon="fullscreen" hidden>Fit this window to my screen</button>
+    <label class="tb-select" id="shapeWrap">
+      <span>Picture</span>
+      <select id="optShape" title="How the Mac's screen fits this screen when their shapes differ">
+        <option value="fit">Whole screen (bars)</option>
+        <option value="fill">Fill this screen</option>
+        <option value="stretch">Stretch to fill</option>
+      </select>
+    </label>
+    <p class="fine" id="shapeHelp" hidden></p>
+    <button type="button" id="optZoom" class="btn small" data-icon="zoom">Zoom back out</button>
+    <button type="button" id="optKeyframe" class="btn small" data-icon="refresh">Refresh the picture</button>
+
+    <p class="menu-head">Mouse and touch</p>
+    <label class="check" id="touchpadWrap" hidden><input type="checkbox" id="optTouchpad"> Touchpad mode</label>
+    <p class="fine" id="touchpadHelp" hidden>Your finger moves the Mac's pointer like a laptop's touchpad; tap to click
+      where the pointer is.</p>
+    <label class="check" id="hideCursorWrap" hidden><input type="checkbox" id="optHideCursor"> Hide this computer's pointer (Esc twice brings it back)</label>
+    <label class="check" id="captureClickWrap" hidden><input type="checkbox" id="optCaptureClick"> Capture the mouse automatically (a click on the screen captures it)</label>
+    <label class="check" id="escToMacWrap" hidden><input type="checkbox" id="optEscToMac"> Esc goes to the Mac too when it lets go of the mouse</label>
+    <label class="tb-select" id="mouseSpeedWrap" hidden>
+      <span>Mouse speed</span>
+      <input type="range" id="optMouseSpeed" min="0.2" max="2" step="0.05" value="1" title="How far a captured mouse moves the Mac's pointer (while it is captured)">
+      <output id="mouseSpeedValue" for="optMouseSpeed">1×</output>
+    </label>
+    <label class="tb-select" id="scrollSpeedWrap">
+      <span>Scroll speed</span>
+      <input type="range" id="optScrollSpeed" min="0.25" max="3" step="0.05" value="1" title="How far scrolling goes on the Mac">
+      <output id="scrollSpeedValue" for="optScrollSpeed">1×</output>
+    </label>
+    <label class="tb-select" id="padSwipeWrap">
+      <span>Two-finger swipe</span>
+      <select id="optPadSwipe" title="What a two-finger swipe sideways on the touchpad does"></select>
+    </label>
+    <label class="tb-select" id="swipeWrap">
+      <span>Three-finger swipe</span>
+      <select id="optSwipe" title="What a three-finger swipe sideways on a touch screen does"></select>
+    </label>
+
+    <p class="menu-head">Keyboard</p>
+    <button type="button" id="optRemap" class="btn small" data-icon="keyboard">Remap keys…</button>
+    <p class="fine" id="remapSummary"></p>
+    <button type="button" id="optEditKeys" class="btn small" data-icon="keyboard">Choose the keys bar's keys</button>
+
+    <p class="menu-head">The Mac</p>
+    <button type="button" id="optForceQuit" class="btn small" data-icon="warn" hidden>Force Quit an app…</button>
+    <label class="check" id="clipSyncWrap" hidden><input type="checkbox" id="optClipSync"> Share the clipboard with the Mac</label>
+    <p class="fine" id="clipModeHelp" hidden></p>
+    <button type="button" id="optPaste" class="btn small" data-icon="paste" hidden>Paste this device's clipboard on the Mac</button>
+    <button type="button" id="optCopy" class="btn small" data-icon="copy" hidden>Copy the Mac's clipboard to this device</button>
+    <button type="button" id="optMic" class="btn small" data-icon="mic" aria-pressed="false" hidden>Talk through your Mac</button>
+    <label class="check" id="autoReconnectWrap"><input type="checkbox" id="optAutoReconnect"> Reconnect by itself if the connection drops</label>
+  </div>
+
+  <div id="banners" class="banners" aria-live="polite"></div>
+
+  <button type="button" id="soundPrompt" class="sound-prompt" data-icon="sound" hidden>Tap for sound</button>
+
+  <div id="stats" class="stats" aria-live="off" hidden></div>
+
+  <div id="keysBar" class="keysbar" role="toolbar" aria-label="Special keys" hidden>
+    <button type="button" class="key mod" data-mod="8" aria-pressed="false" title="Command">⌘</button>
+    <button type="button" class="key mod" data-mod="4" aria-pressed="false" title="Option">⌥</button>
+    <button type="button" class="key mod" data-mod="2" aria-pressed="false" title="Control">⌃</button>
+    <button type="button" class="key mod" data-mod="1" aria-pressed="false" title="Shift">⇧</button>
+    <span id="keysList" class="keys-list"></span>
+    <button type="button" id="keysEdit" class="key edit" title="Choose keys" aria-label="Choose the keys on this bar">＋</button>
+  </div>
+
+  <div id="keysEditor" class="menu keys-editor" role="dialog" aria-modal="false" aria-labelledby="keysEditorTitle" hidden>
+    <div class="ke-head">
+      <h2 id="keysEditorTitle">Keys bar</h2>
+      <button type="button" id="keysEditorDone" class="btn small primary">Done</button>
+    </div>
+    <p class="fine">Tick the keys and shortcuts you want on the bar. ⌘ ⌥ ⌃ ⇧ are always there: tap one, then a key, for any shortcut.</p>
+    <div id="keysGroups" class="ke-groups"></div>
+    <fieldset class="ke-own">
+      <legend>Make your own</legend>
+      <div class="ke-mods">
+        <label><input type="checkbox" value="2"> ⌃</label>
+        <label><input type="checkbox" value="4"> ⌥</label>
+        <label><input type="checkbox" value="1"> ⇧</label>
+        <label><input type="checkbox" value="8" checked> ⌘</label>
+        <select id="keOwnKey" aria-label="Key"></select>
+      </div>
+      <div class="ke-mods">
+        <input type="text" id="keOwnName" maxlength="16" placeholder="Name (optional)" aria-label="Name for the button">
+        <button type="button" id="keOwnAdd" class="btn small">Add</button>
+      </div>
+    </fieldset>
+    <fieldset class="ke-own">
+      <legend>A button that types text</legend>
+      <textarea id="keTextBody" rows="2" maxlength="2000" spellcheck="false" autocapitalize="off"
+        placeholder="An email address, a command, a reply you send a lot…" aria-label="Text the button types"></textarea>
+      <div class="ke-mods">
+        <input type="text" id="keTextName" maxlength="16" placeholder="Name (optional)" aria-label="Name for the text button">
+        <button type="button" id="keTextAdd" class="btn small">Add</button>
+      </div>
+    </fieldset>
+    <button type="button" id="keysReset" class="btn small quiet">Back to the usual keys</button>
+  </div>
+
+  <div id="remapEditor" class="menu keys-editor" role="dialog" aria-modal="false" aria-labelledby="remapTitle" hidden>
+    <div class="ke-head">
+      <h2 id="remapTitle">Remap keys</h2>
+      <button type="button" id="remapDone" class="btn small primary">Done</button>
+    </div>
+    <label class="check" id="swapWrap"><input type="checkbox" id="optSwap"> Ctrl acts as ⌘ (Command)</label>
+    <p class="fine" id="swapHelp">Ctrl+C copies, Ctrl+V pastes, as on this keyboard (and ⌘'s place, Search or the Windows key, is ⌃
+      Control). Turn off to send Ctrl itself.</p>
+    <p class="fine">Make any key on this keyboard press a different one on your Mac: Alt as ⌃ Control, say. A key
+      chosen here wins over the setting above.</p>
+    <div id="remapList" class="remap-list"></div>
+    <p class="fine" id="remapEmpty">No keys remapped yet.</p>
+    <button type="button" id="remapAdd" class="btn small" aria-live="polite">Add a key: press it on this keyboard</button>
+    <button type="button" id="remapReset" class="btn small quiet">Remove all remaps</button>
+  </div>
+
+  <!-- Phones and tablets: a keyboard button that is always on screen. The invisible text box lies right on top of it,
+       so a tap lands on a real text field, which is what iPhones need before they open their keyboard; tapping it
+       again closes the keyboard. What's typed goes to the Mac (viewer/keyboard.js). -->
+  <div id="kbdFab" class="kbd-fab" hidden>
+    <span class="kbd-fab-icon" data-icon="keyboard" aria-hidden="true"></span>
+    <span class="kbd-fab-label" id="kbdFabLabel" aria-live="polite"></span>
+    <textarea id="softkbd" class="softkbd" aria-label="Type on your Mac" autocapitalize="off" autocomplete="off"
+      autocorrect="off" spellcheck="false" enterkeyhint="enter" rows="1"></textarea>
+  </div>
+
+  <!-- Text to or from the Mac's clipboard, when the browser won't read or write this device's clipboard itself. -->
+  <div id="clipSheet" class="ended" role="dialog" aria-modal="true" aria-labelledby="clipTitle" hidden>
+    <div class="ended-card">
+      <h2 id="clipTitle" tabindex="-1">Send text to your Mac</h2>
+      <p id="clipHelp">Paste or type it here.</p>
+      <textarea id="clipText" class="clip-text" rows="5" spellcheck="false" autocapitalize="off"
+        aria-labelledby="clipTitle" aria-describedby="clipHelp"></textarea>
+      <p id="clipStatus" class="msg bad" role="alert" hidden></p>
+      <div class="stack">
+        <button type="button" id="clipGo" class="btn primary big">Paste on the Mac</button>
+        <button type="button" id="clipOnly" class="btn">Only put it on the Mac's clipboard</button>
+        <button type="button" id="clipClose" class="btn quiet">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ended" class="ended" role="dialog" aria-modal="true" aria-labelledby="endedTitle" hidden>
+    <div class="ended-card">
+      <h2 id="endedTitle" tabindex="-1">Disconnected</h2>
+      <p id="endedBody"></p>
+      <p id="endedAuto" class="fine" role="status" hidden><span id="endedAutoText"></span>
+        <button type="button" id="endedAutoStop" class="btn small quiet">Don't</button></p>
+      <div class="stack">
+        <button type="button" id="btnReconnect" class="btn primary big" data-icon="refresh">Reconnect</button>
+        <button type="button" id="btnEndHome" class="btn quiet">Back to start</button>
+      </div>
+    </div>
+  </div>
+
+  <aside id="demoLog" class="demolog" aria-label="Input messages (demo)" hidden>
+    <h2>Demo · messages to the Mac</h2>
+    <ol id="demoList"></ol>
+  </aside>
+</div>
+</body>
+</html>

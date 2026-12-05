@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- The background, icons and the Copy button are scripted on this page. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#FAF7F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0B0D12" media="(prefers-color-scheme: dark)">
+<title>Roost: set it up, step by step</title>
+<meta name="description" content="Set Roost up on your Windows PC in a few minutes, one step at a time, in plain words. No experience needed.">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<meta name="perch-platform" content="windows">
+<link rel="manifest" href="app.webmanifest">
+<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Perch">
+<link rel="stylesheet" href="css/roost.css">
+<link rel="stylesheet" href="css/platform.css">
+<script src="js/platform.js"></script>
+</head>
+<body class="doc">
+<canvas class="embers" id="embers" aria-hidden="true"></canvas>
+<a class="sr-only" href="#main">Skip to the content</a>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="img/icon.svg" alt="" width="34" height="34">Roost <span class="badge">BETA</span></a>
+    <nav class="site" aria-label="Main">
+      <a href="./">About Roost</a>
+      <a class="btn primary small" href="connect.html">Connect</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" class="wrap">
+  <div class="doc-hero">
+    <p class="kicker">Get started</p>
+    <h1>Set up Roost, step by step.</h1>
+    <p class="lead">No experience needed. It takes about 10 minutes, and you'll need your PC and your phone. Do these
+      steps on the PC you want to use from your phone.</p>
+    <div class="note warn guide-scam"><span class="icon" data-icon="warn" aria-hidden="true"></span><p><b>Only set
+      Roost up for yourself.</b> Roost gives whoever pairs a phone full control of this PC. If someone called,
+      messaged or emailed to tell you to install it, even someone who says they're from Microsoft, your bank or
+      tech support, stop: it's a scam.</p></div>
+  </div>
+
+  <div class="doc-layout">
+    <nav class="toc" aria-label="On this page">
+      <b>Steps</b>
+      <a href="#open">1. Open PowerShell</a>
+      <a href="#paste">2. Paste one line</a>
+      <a href="#wait">3. Wait a moment</a>
+      <a href="#guide">4. Follow the guide</a>
+      <a href="#phone">5. Use it from your phone</a>
+      <a href="#trouble">Having trouble?</a>
+    </nav>
+    <div class="doc-body">
+      <ol class="guide">
+        <li id="open">
+          <h2>Open PowerShell</h2>
+          <p>PowerShell is a window where you can type instructions for Windows. It comes with every PC; you'll only
+            need it for a moment.</p>
+          <ol class="list">
+            <li>Press the <kbd>Windows</kbd> key on your keyboard (it has the Windows logo), or click the Start
+              button.</li>
+            <li>Type <b>powershell</b>.</li>
+            <li>Press <kbd>Enter</kbd>. A window with a dark or blue background opens.</li>
+          </ol>
+          <div class="mock-search" aria-hidden="true">
+            <div class="ms-box"><span data-icon="search"></span>powershell</div>
+            <div class="ms-hit"><span class="ps">&gt;_</span><div><b>Windows PowerShell</b><span>App</span></div></div>
+          </div>
+          <p class="small">You don't need <b>Run as administrator</b>: Roost installs just for you.</p>
+        </li>
+
+        <li id="paste">
+          <h2>Paste one line, then press Enter</h2>
+          <p>This line downloads Roost and installs it. Press <b>Copy</b>, then click inside the PowerShell window and
+            paste: press <kbd>Ctrl</kbd>+<kbd>V</kbd>, or just right-click. Then press <kbd>Enter</kbd>.</p>
+          <div class="term">
+            <div class="term-bar"><span class="ps" aria-hidden="true">&gt;_</span>Windows PowerShell<span class="controls" aria-hidden="true">— ▢ ✕</span></div>
+            <div class="term-body">
+              <div class="term-line"><span class="prompt" aria-hidden="true">PS&gt;</span><code id="installCmd">irm https://just-rice.github.io/perch/windows/install.ps1 | iex</code></div>
+              <div class="term-actions">
+                <button type="button" class="btn primary small" id="copyCmd"><span data-icon="copy" aria-hidden="true"></span>Copy</button>
+                <span class="term-status" id="copyStatus" role="status"></span>
+              </div>
+            </div>
+          </div>
+          <p class="small">Typing it instead? Type it exactly, spaces included. The <code>|</code> is on the key above
+            <kbd>Enter</kbd>, with <kbd>Shift</kbd>.</p>
+        </li>
+
+        <li id="wait">
+          <h2>Wait a moment</h2>
+          <p>PowerShell shows a few lines while it works, usually for less than a minute:</p>
+          <div class="term small-term" aria-hidden="true"><div class="term-body">
+            <p class="term-out">Installing Roost for x64...<br>Roost is installed.<br><b>It's starting now and will open its Control Center in your browser.</b></p>
+          </div></div>
+          <p>Then your web browser opens Roost's <b>Control Center</b>. That's Roost's own page on this PC; nobody else
+            can open it. You can close PowerShell now.</p>
+          <p>A small Roost icon (a white bird on orange) also appears near the clock, at the bottom right of the screen. That's Roost running.
+            If you can't see it, click the <b>^</b> arrow next to the clock.</p>
+        </li>
+
+        <li id="guide">
+          <h2>Follow the guide in the Control Center</h2>
+          <p>The Control Center walks you through the rest, one step at a time. Keep your phone nearby:</p>
+          <ol class="list">
+            <li><b>Get an authenticator app</b> on your phone, like the free <b>Microsoft Authenticator</b> from the App
+              Store or Play Store. It makes the 6-digit codes that keep strangers out.</li>
+            <li><b>Add Roost to the app</b> by scanning a code on your PC's screen with it.</li>
+            <li><b>Pair your phone</b> by pointing its camera at one more code. Your phone asks for Face ID, a fingerprint
+              or its screen lock.</li>
+          </ol>
+        </li>
+
+        <li id="phone">
+          <h2>Use your PC from your phone</h2>
+          <p>On your phone, open <a href="connect.html">just-rice.github.io/perch/windows/connect.html</a> and sign
+            in. You'll see your PC's screen, and you can use its mouse and keyboard.</p>
+          <p>Tip: add the page to your home screen (in Safari, the Share button, then <b>Add to Home Screen</b>; in
+            Chrome, the <b>⋮</b> menu, then <b>Add to Home screen</b>). Next time it's one tap.</p>
+          <p>Your PC needs to be <b>on</b> for this to work. Roost keeps it from going to sleep and starts by itself
+            when you sign in to Windows.</p>
+        </li>
+      </ol>
+
+      <h2 id="trouble">Having trouble?</h2>
+      <details>
+        <summary>The Control Center didn't open, or I closed it</summary>
+        <p>Click the Roost icon (a white bird on orange) near the clock (you may need the <b>^</b> arrow), then choose <b>Open Control
+          Center</b>. If there's no icon, Roost isn't running: do <a href="#open">steps 1 and 2</a> again. That
+          starts it, and keeps your settings.</p>
+      </details>
+      <details>
+        <summary>PowerShell shows red text</summary>
+        <p>Check that the whole line was pasted, from <code>irm</code> to <code>iex</code>, then press <kbd>Enter</kbd>
+          again. If it still fails, check that the PC is online and try again in a minute.</p>
+        <p>If the red text says <b>'irm' is not recognized</b>, you're in Command Prompt rather than PowerShell. Close
+          it and go back to <a href="#open">step 1</a>.</p>
+      </details>
+      <details>
+        <summary>A blue screen says "Windows protected your PC"</summary>
+        <p>That only appears if you downloaded Roost yourself instead of using the line above. Roost is free and
+          isn't signed with a paid certificate, so Windows doesn't know it yet. Choose <b>More info</b>, then
+          <b>Run anyway</b>.</p>
+      </details>
+      <details>
+        <summary>My phone can't connect</summary>
+        <ul class="list">
+          <li>Check the PC is on, awake and signed in, and that the Roost icon is near the clock.</li>
+          <li>On school, work or hotel Wi-Fi, try your phone's mobile data. If that works, open the Control Center,
+            go to <b>Network</b> and turn on a relay.</li>
+          <li>Sign-in asks for a code: open your authenticator app and type the 6 digits shown under Roost.</li>
+        </ul>
+      </details>
+      <details>
+        <summary>How do I remove Roost?</summary>
+        <p>In PowerShell, paste this line and press <kbd>Enter</kbd>:</p>
+        <p><code>irm https://just-rice.github.io/perch/windows/uninstall.ps1 | iex</code></p>
+        <p>It asks before deleting your settings.</p>
+      </details>
+      <p class="guide-more">Want the details first? <a href="./#install">What the install line does</a> ·
+        <a href="privacy.html">Privacy</a></p>
+    </div>
+  </div>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="img/icon.svg" alt="" width="26" height="26">Roost</a>
+    <span>Free and open source (Apache 2.0). Built on <a href="https://github.com/Just-Rice/perch">Perch</a> by Just-Rice.</span>
+    <a href="./">Home</a>
+    <a href="connect.html">Connect</a>
+    <a href="https://github.com/Just-Rice/perch">Source code</a>
+    <a href="https://github.com/Just-Rice/perch/issues">Report a problem</a>
+  </div>
+</footer>
+<script type="module" src="js/guide.js"></script>
+</body>
+</html>

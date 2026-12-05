@@ -1,0 +1,109 @@
+# Roost, the Windows version (windows/): checks every push and pull request that touches it. The app on Windows
+# (x64 and ARM64), the host's and the website's tests, and everything together end to end.
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+    paths: ['windows/**', 'core/**', '.github/workflows/windows-ci.yml']
+  pull_request:
+    paths: ['windows/**', 'core/**', '.github/workflows/windows-ci.yml']
+
+defaults:
+  run:
+    working-directory: windows
+
+jobs:
+  app:
+    name: roost.exe (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-latest, target: x86_64-pc-windows-msvc }
+          - { arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/app
+      - name: Unit tests
+        working-directory: windows/app
+        run: cargo test --target ${{ matrix.target }}
+      - name: Build
+        working-directory: windows/app
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Self-test (screen and sound checks are reported only; CI machines have neither)
+        working-directory: windows/app
+        env:
+          ROOST_SELFTEST_LENIENT: '1'
+        run: target/${{ matrix.target }}/release/roost.exe --selftest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roost-${{ matrix.arch }}
+          path: windows/app/target/${{ matrix.target }}/release/roost.exe
+
+  host-and-website:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: The shared code (core/) is the same in Perch and Roost
+        run: node ../core/sync.mjs --check
+      - name: Install the host's packages
+        working-directory: windows/host
+        run: npm ci
+      - name: Host tests
+        working-directory: windows/host
+        shell: bash
+        run: node --test --test-concurrency=1 --test-timeout=180000 $(ls test/*.test.mjs | grep -v -e browser -e chrome-smoke)
+      - name: Website tests
+        shell: bash
+        run: node --test --test-concurrency=1 --test-timeout=180000 $(ls tests/site/*.test.mjs | grep -v browser)
+      - name: Website and host end to end
+        shell: bash
+        run: |
+          run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/full.test.mjs; }
+          run || { echo "::warning::end-to-end tests failed once; retrying"; run; }
+
+  end-to-end:
+    needs: app
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: roost-x64
+          path: windows/app/target/release
+      - run: npm ci
+        working-directory: windows/host
+      - name: Website, host and the real roost.exe end to end
+        shell: bash
+        run: |
+          run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/app.test.mjs; }
+          run || { echo "::warning::app end-to-end test failed once; retrying"; run; }
+      - name: Worker relay end to end (the real relay Worker, under wrangler dev)
+        shell: bash
+        run: |
+          (cd ../core/relay && npm ci)
+          run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/relay.test.mjs; }
+          run || { echo "::warning::relay end-to-end tests failed once; retrying"; run; }
+      # Screen-by-screen browser tests are timing-sensitive on GitHub's GPU-less VMs: reported without blocking.
+      - name: Browser tests (Control Center, Chrome video, website screens)
+        continue-on-error: true
+        shell: bash
+        run: |
+          node --test --test-concurrency=1 --test-timeout=180000 host/test/setup-browser.test.mjs \
+            host/test/chrome-smoke.test.mjs tests/site/*.browser.test.mjs
