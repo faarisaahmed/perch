@@ -71,6 +71,8 @@ export function loadConfig(env = process.env, platform = process.platform) {
     site: t('ROOST_SITE') ?? CONNECT_URL,
     setupPort,
     setupKey: t('ROOST_SETUP_KEY') ?? toB64url(randomBytes(24)),
+    // Set by roost.exe when it was started by hand rather than at sign-in: open the Control Center once it is up.
+    openSetup: env.ROOST_OPEN_SETUP === '1',
     // ROOST_ICE=none: host candidates only, plus loopback so tests work on a PC with no network.
     iceServers: iceNone ? [] : ICE_SERVERS,
     iceLoopback: iceNone,

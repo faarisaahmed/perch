@@ -87,6 +87,29 @@ export function applyWeriftPatches() {
   return { noDefaultStun: true, unorderedFlag: sctp.__roostUnorderedFlag };
 }
 
+// A third, per connection: werift 0.25.0 hands a picture-loss request (PLI, or FIR) to whatever it knows by the
+// browser's own SSRC first, and only then to the stream the request is about. Chrome sends its RTCP from the SSRC of
+// the microphone track it sends us, which werift has registered for the computer's audio receiver, so every PLI went to
+// the microphone and the video encoder never heard one. A keyframe lost on the way (0.5% packet loss is enough)
+// then left the picture frozen for good while the rest kept arriving: 0 frames decoded in 40 seconds on a lossy
+// 4 Mbit/s link, with Chrome asking for a keyframe five times a second (tests/e2e/latency.bench.mjs, December
+// 2026). This routes those requests by the stream they name, as RFC 4585 says.
+const PSFB = 206;
+const REMB_FMT = 15;
+export function fixFeedbackRouting(router) {
+  if (!router || typeof router.routeRtcp !== 'function' || !router.ssrcTable) throw new Error('werift changed: the RTP router is missing');
+  if (router.__perchFeedbackRouting) return;
+  const orig = router.routeRtcp;
+  router.routeRtcp = packet => {
+    if (packet?.type === PSFB && packet.feedback && packet.feedback.count !== REMB_FMT) {
+      const target = router.ssrcTable[packet.feedback.mediaSsrc];
+      if (target) return target.handleRtcpPacket(packet);
+    }
+    return orig(packet);
+  };
+  router.__perchFeedbackRouting = true;
+}
+
 const DATA_CHANNEL_OPEN = 3;
 const WEBRTC_DCEP = 50;
 
@@ -175,6 +198,7 @@ export class HostPeer {
     this.audioTransceiver = this.pc.addTransceiver('audio', { direction: 'sendrecv', streams: [{ id: 'roost-sound' }] });
     fixSenderClock(this.videoTransceiver.sender);
     fixSenderClock(this.audioTransceiver.sender);
+    fixFeedbackRouting(this.pc.router);
     /** Called with each RTP packet of the viewer's microphone (set by the session). */
     this.onMicRtp = null;
     this.audioTransceiver.onTrack.subscribe(track => {

@@ -136,6 +136,14 @@
           </ol>
           <p class="small muted">Already have Google Authenticator, 1Password or the Passwords app on an iPhone? Any of
             those works too.</p>
+          <details class="wiz-skip">
+            <summary>I don't want an authenticator app</summary>
+            <p class="small">You can skip it. Then your phone's Face ID, fingerprint or screen lock is all it takes to
+              connect, with no 6-digit code. That's quicker, but anyone who can unlock your phone can use this PC. You
+              can add the app later under <b>Sign-in</b>.</p>
+            <button type="button" class="btn quiet small" id="wizSkipCodes">Skip it: no 6-digit codes</button>
+            <p class="msg bad" id="wizSkipError" role="alert" hidden></p>
+          </details>
         </div>
 
         <div class="wiz-step" data-step="totp" data-title="Add Roost to the app" hidden>

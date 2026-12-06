@@ -192,6 +192,9 @@ impl App {
             ("ROOST_INSTALL_DIR".into(), paths::install_dir().display().to_string()),
         ];
         if std::env::var("ROOST_HOME").is_err() { env.push(("ROOST_HOME".into(), paths::home().display().to_string())); }
+        // Started by hand (the installer, the Start menu, roost.exe), not at sign-in: open the Control Center, so
+        // nobody has to find the tray icon, which Windows 11 often hides. Only for the first host of this launch.
+        if self.generation == 0 && !self.o.startup && !self.o.relaunched && !self.o.no_ui { env.push(("ROOST_OPEN_SETUP".into(), "1".into())); }
         self.generation += 1;
         let gen = self.generation;
         let tx = self.tx.clone();

@@ -16,8 +16,11 @@ pub struct Options {
     pub exit_with_host: bool,
     /// Let a test or development run really change start-with-Windows, the clipboard, windows and the curtain.
     pub allow_system_changes: bool,
-    /// Started by Windows at sign-in (the Run key): don't open the Control Center on first run.
+    /// Started by Windows at sign-in (the Run key): don't open the Control Center, as a launch by hand does.
     pub startup: bool,
+    /// Not a flag: this copy was started by Roost itself to replace the last one (an update, leaving administrator
+    /// mode), so it doesn't open the Control Center as a launch by hand does.
+    pub relaunched: bool,
     pub selftest: bool,
     /// `--secrets read|write --home <dir>`: the host's DPAPI helper.
     pub secrets: Option<String>,

@@ -588,6 +588,9 @@ pre.code {
 .wiz-more summary { cursor: pointer; font-weight: 600; }
 .wiz-more .how { margin-top: 8px; }
 .wiz-leave { text-align: center; }
+.wiz-skip { margin-top: 1rem; }
+.wiz-skip summary { cursor: pointer; color: var(--muted, inherit); }
+.wiz-skip .btn { margin-top: .5rem; }
 @media (max-width: 640px) {
   .wiz-progress li span:last-child { display: none; }
   .wiz h2 { font-size: 21px; }

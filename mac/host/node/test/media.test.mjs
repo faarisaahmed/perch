@@ -375,6 +375,48 @@ test('bitrate: jitter is not a full link, a queue building up is, and the cut go
   assert.equal(b.target, Math.round(2600 * 0.85 / 2), "followed down, by at most half at a time");
 });
 
+test('bitrate: after a cut, an estimate that only echoes what is sent is not followed down again and again', () => {
+  const clock = fakeClock();
+  let sent = 3900;
+  const b = new BitrateController({ preset: P.smooth, now: clock.now, sentKbps: () => sent });
+  clock.tick(5000);
+  b.target = 4000;
+  // A 4 Mbit/s link fills: the round trip climbs 70, then 120 ms above its usual 50 ms. Cut once.
+  b.noteRtt(0.05);
+  clock.tick(500);
+  b.onReport({ fractionLost: 0, rtt: 0.12 });
+  clock.tick(500);
+  b.onReport({ fractionLost: 0, rtt: 0.17 });
+  const cut = b.target;
+  assert.ok(cut < 3900 && cut >= 2500, `cut once: ${cut}`);
+  // The queue drains (the round trip shrinking back) while Chrome's estimate is 85% of what it receives each second.
+  const rtts = [0.14, 0.11, 0.08, 0.06, 0.05, 0.05];
+  for (const rtt of rtts) {
+    clock.tick(1000);
+    sent = b.target * 0.95;
+    b.onReport({ fractionLost: 0, rtt });
+    b.onRemb(Math.round(sent * 0.85) * 1000);
+  }
+  assert.ok(b.target >= cut, `not followed down while the queue drains: ${cut} → ${b.target}`);
+  // Fresh loss after that: the estimate counts again.
+  clock.tick(1000);
+  sent = b.target * 0.95;
+  b.onReport({ fractionLost: 0.05, rtt: 0.05 });
+  const before = b.target;
+  clock.tick(1100);
+  b.onRemb(Math.round(sent * 0.85) * 1000);
+  assert.ok(b.target < before, `followed once the link says it is full again: ${before} → ${b.target}`);
+  // An estimate far below what is sent is news about the link, and is followed even without fresh evidence.
+  const c = new BitrateController({ preset: P.smooth, now: clock.now, sentKbps: () => 3800 });
+  clock.tick(5000);
+  c.target = 4000;
+  c.onReport({ fractionLost: 0.2, rtt: 0.05 });
+  const afterLoss = c.target;
+  clock.tick(1100);
+  c.onRemb(1_000_000);
+  assert.ok(c.target < afterLoss, `a much lower estimate is followed: ${afterLoss} → ${c.target}`);
+});
+
 test('round trips come from each receiver report\'s echo of the last sender report', () => {
   const sentAt = ntpNow(Date.UTC(2026, 10, 29, 5, 0, 0));
   const lsr = Number((sentAt >> 16n) & 0xffffffffn);

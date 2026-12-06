@@ -135,3 +135,10 @@ test('a log file that cannot be written does not stop logging to stderr', () => 
   log('still here');
   assert.equal(stderr.lines.length, 1);
 });
+
+test('ROOST_OPEN_SETUP=1 (roost.exe started by hand) asks for the Control Center to open, in and out of test mode', () => {
+  assert.equal(loadConfig({}).openSetup, false);
+  assert.equal(loadConfig({ ROOST_OPEN_SETUP: '0' }).openSetup, false);
+  assert.equal(loadConfig({ ROOST_OPEN_SETUP: '1' }).openSetup, true);
+  assert.equal(loadConfig({ ROOST_OPEN_SETUP: '1', ROOST_TEST: '1' }).openSetup, true);
+});

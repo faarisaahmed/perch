@@ -37,6 +37,7 @@ const WM_CURTAIN: u32 = WM_APP + 6;
 const WM_REMOVE_TRAY: u32 = WM_APP + 7;
 const WM_SHOW_PANEL: u32 = WM_APP + 8;
 const WM_QUIT_APP: u32 = WM_APP + 9;
+const WM_OPEN_SETUP: u32 = WM_APP + 11;
 const TRAY_ID: u32 = 1;
 /// NIN_SELECT | NINF_KEY: the tray icon chosen with the keyboard.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -86,15 +87,17 @@ fn relaunch_flag() -> std::path::PathBuf { paths::home().join("relaunch.flag") }
 /// Marks that a new copy of Roost is being started on purpose, so it waits for this one to quit.
 pub fn mark_relaunch() { let _ = std::fs::write(relaunch_flag(), b"1"); }
 
-pub fn run(o: Options) -> i32 {
+pub fn run(mut o: Options) -> i32 {
     unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }
-    // One Roost per Windows user. A second launch (the Start menu shortcut while running) opens the panel of the
-    // first; a relaunch (elevation, updates) waits for the old copy to go.
+    // One Roost per Windows user. A second launch (the Start menu shortcut while running) opens the first one's
+    // Control Center; a relaunch (elevation, updates) waits for the old copy to go.
     let name = HSTRING::from(format!("Local\\RoostApp-{}", std::env::var("USERNAME").unwrap_or_default()));
+    // Read before CreateMutexW, whose "already exists" answer GetLastError must give straight after it.
+    let fresh = std::fs::metadata(relaunch_flag()).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 60);
+    o.relaunched = fresh;
     let mutex = unsafe { CreateMutexW(None, true, &name) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && !o.no_ui {
-        let fresh = std::fs::metadata(relaunch_flag()).and_then(|m| m.modified()).ok()
-            .and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 60);
         let mut got = false;
         if fresh {
             for _ in 0..150 {
@@ -106,7 +109,9 @@ pub fn run(o: Options) -> i32 {
         }
         if !got {
             if let Ok(other) = unsafe { FindWindowW(w!("RoostTray"), PCWSTR::null()) } {
-                unsafe { let _ = PostMessageW(Some(other), WM_SHOW_PANEL, WPARAM(0), LPARAM(0)); }
+                // Opened by hand: straight to the Control Center, as a first launch does.
+                let ask = if o.startup { WM_SHOW_PANEL } else { WM_OPEN_SETUP };
+                unsafe { let _ = PostMessageW(Some(other), ask, WPARAM(0), LPARAM(0)); }
             }
             return 0;
         }
@@ -194,6 +199,10 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         WM_SHOW_PANEL => { show_panel(); LRESULT(0) }
+        WM_OPEN_SETUP => {
+            match Model::now().setup { Some(url) => super::open_url(&url), None => show_panel() }
+            LRESULT(0)
+        }
         WM_CURTAIN_LIFT => { handle_lift(); LRESULT(0) }
         WM_QUIT_APP => { send(AppMsg::Quit); LRESULT(0) }
         WM_WTSSESSION_CHANGE => {

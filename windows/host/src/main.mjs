@@ -153,7 +153,7 @@ async function main() {
       });
       controller.setSetupUrl(setup.url);
       log.info(`Control Center (Setup page) on port ${setup.port}`);
-      if (firstRun) ipc.command('open-url', { url: setup.url });
+      if (firstRun || config.openSetup) ipc.command('open-url', { url: setup.url });
     } catch (e) {
       log.error('could not start the Control Center (Setup page):', e);
     }

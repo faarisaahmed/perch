@@ -50,6 +50,8 @@ export const QUEUE_HINT_MS = 25;
 const LOSS_HINT = 0.03;
 // How long a hint counts for.
 const HINT_MS = 3000;
+// An estimate at least this share of what is going out may just be the browser's own back-off echoing our rate.
+const REMB_ECHO = 0.75;
 
 const randomU32 = () => Math.floor(Math.random() * U32);
 const randomU16 = () => Math.floor(Math.random() * 65536);
@@ -83,6 +85,7 @@ export class BitrateController {
     this.rtts = [];         // [time, rtt] over the last RTT_WINDOW_MS, for the shortest round trip
     this.queues = [];       // the queueing delay (ms) in the last two round trips
     this.hintAt = -Infinity;
+    this.evidenceAt = -Infinity; // the last loss or growing queue (what a cut of our own can't cause)
     this.linkSlow = false;  // what `link` says
     this.rawSlow = false;   // what the numbers say right now, and since when
     this.rawSince = now();
@@ -144,7 +147,12 @@ export class BitrateController {
     for (const [, r] of this.rtts) min = Math.min(min, r);
     this.queues.push((rtt - min) * 1000);
     if (this.queues.length > 2) this.queues.shift();
-    if (this.queueMs > QUEUE_HINT_MS) this.hintAt = t;
+    if (this.queueMs > QUEUE_HINT_MS) {
+      this.hintAt = t;
+      // A queue still growing (or holding) is the link saying it is full; one shrinking is our last cut draining it.
+      const [prev, last] = this.queues.length === 2 ? this.queues : [0, this.queues[0]];
+      if (last >= prev - 5) this.evidenceAt = t;
+    }
   }
 
   // The queueing delay in ms that the last two round trips agree on (one slow one is jitter, not a queue).
@@ -165,7 +173,7 @@ export class BitrateController {
     const t = this.now();
     this.noteRtt(rtt);
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
-    if (fractionLost > LOSS_HINT) this.hintAt = t;
+    if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
     this._trackLink(t);
     const queued = this._queueFull();
     if (fractionLost > 0.1 || queued) {
@@ -232,6 +240,14 @@ export class BitrateController {
     if (!this._hinted(t)) return;
     // Busy and the browser says it's getting too much: follow it down, but by at most half, once a second.
     if (t - this.lastDecrease < 1000) return;
+    // After a cut, Chrome's estimate is 85% of what it now receives for as long as its detector still sees the
+    // queue draining, so following it is a loop: each cut makes the next estimate. On a 4 Mbit/s link one full queue
+    // took the target 3.9 → 2.5 → 1.9 → 1.5 → 1.1 Mbit/s a second apart, and with the link remembered as running out
+    // there, it took 40 seconds to creep back (tests/e2e/latency.bench.mjs, December 2026). So once cut, an estimate
+    // that only echoes what we send counts again only after fresh loss or a queue growing again; one far below it is
+    // news about the link and is still followed.
+    const sent = this.sentKbps();
+    if (this.evidenceAt <= this.lastDecrease && sent !== null && this.remb >= sent * REMB_ECHO) return;
     this._cut(t, Math.max(this.remb * 0.9, this.target * 0.5), `browser estimates ${Math.round(this.remb)} kbit/s`);
   }
 

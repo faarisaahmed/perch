@@ -1388,3 +1388,34 @@ test('Control Center: the setup guide, one step at a time', { skip: !existsSync(
   assert.equal(await view(page), 'home');
   await checkCleanConsole(page, tab, `http://127.0.0.1:${srv.port}`, []);
 });
+
+test('Control Center: the setup guide can skip the authenticator app', { skip: !existsSync(CHROME) && 'Google Chrome is not installed', timeout: 120_000 }, async (t) => {
+  const { controller, mock } = await createMockController({ test: true });
+  const srv = await startSetupServer({ controller });
+  const chrome = await launchChrome();
+  t.after(async () => {
+    await chrome.close().catch(() => {});
+    await srv.close().catch(() => {});
+  });
+  const tab = await openPage(chrome, `http://127.0.0.1:${srv.port}`);
+  const { page } = tab;
+  const step = () => evaluate(page, `document.querySelector('#setup .wiz-step:not([hidden])').dataset.step`);
+
+  await page.navigate(srv.url);
+  await waitFor(page, `document.querySelector('.view:not([hidden])').id === 'setup'`, 'the guide opens by itself');
+  await click(page, '#wizNext');
+  assert.equal(await step(), 'app');
+  await click(page, '#setup .wiz-skip summary');
+  await click(page, '#wizSkipCodes');
+
+  // Every code off, and straight on to pairing, which starts by itself as usual.
+  await waitFor(page, `document.querySelector('#setup .wiz-step:not([hidden])').dataset.step === 'pair'`, 'pairing, after skipping');
+  assert.deepEqual(mock.callsOf('updateSettings').at(-1)[1], { codeWithPasskey: false, codeWithBackup: false, codeWithPairing: false });
+  await waitFor(page, `!!document.querySelector('#setup #pairCard #pairQr svg')`, 'the pairing code, in the guide');
+  assert.equal(mock.callsOf('totpStart').length, 0, 'no authenticator code was made');
+
+  // Back skips the authenticator step while the codes are off.
+  await click(page, '#wizBack');
+  assert.equal(await step(), 'app');
+  await checkCleanConsole(page, tab, `http://127.0.0.1:${srv.port}`, []);
+});

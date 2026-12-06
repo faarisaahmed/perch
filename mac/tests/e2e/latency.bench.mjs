@@ -101,6 +101,8 @@ const STATS = `(async () => {
       proc: r.totalProcessingDelay, asm: r.totalAssemblyTime, asmn: r.framesAssembledFromMultiplePackets,
       bytes: r.bytesReceived, dropped: r.framesDropped, lost: r.packetsLost, nacks: r.nackCount, plis: r.pliCount,
       decoder: r.decoderImplementation, power: r.powerEfficientDecoder,
+      freezes: r.freezeCount, freezeS: r.totalFreezesDuration, fdec: r.framesDecoded, kf: r.keyFramesDecoded,
+      qpSum: r.qpSum,
     });
     if (r.type === 'candidate-pair' && r.nominated) out.rtt = r.currentRoundTripTime;
   });
@@ -123,7 +125,7 @@ async function measure(page, preset) {
     if (process.env.PERCH_BENCH_KEYFRAMES) await page.eval(`window.__perch.conn.send({ t: 'keyframe' })`);
     await sleep(1000);
     const now = await page.eval(STATS + `.then(o => Object.assign(o, { h: document.getElementById('video').videoHeight }))`);
-    series.push(`${Math.round((now.bytes - prev.bytes) * 8 / 1000)}@${now.h}`);
+    series.push(`${Math.round((now.bytes - prev.bytes) * 8 / 1000)}@${now.h}/${now.fdec - prev.fdec}f`);
     prev = now;
   }
   const st = await page.eval(`(() => { const s = window.__bench; window.__bench = null; return s; })()`);
@@ -145,6 +147,8 @@ async function measure(page, preset) {
     decodeMs: d('decn') ? d('dec') / d('decn') * 1000 : NaN,
     procMs: d('jbn') ? d('proc') / d('jbn') * 1000 : NaN,
     dropped: d('dropped'), lost: d('lost'), nacks: d('nacks'), plis: d('plis'),
+    freezes: d('freezes'), freezeS: d('freezeS'), decodedFps: d('fdec') / secs, keyframes: d('kf'),
+    qp: d('fdec') ? d('qpSum') / d('fdec') : NaN,
     decoder: s1.decoder, rttMs: (s1.rtt ?? NaN) * 1000, series,
   };
 }
@@ -217,7 +221,8 @@ try {
       `${r.toDisplay.toFixed(0)} ms to the screen · ` +
       `${r.fps.toFixed(1)} fps shown (${r.missed} skipped) · ${size} · ${r.kbps.toFixed(0)} kbit/s · ` +
       `jitter buffer ${r.jitterMs.toFixed(1)} ms, decode ${r.decodeMs.toFixed(1)} ms, receive→decoded ${r.procMs.toFixed(1)} ms · ` +
-      `dropped ${r.dropped}, lost ${r.lost}, nacks ${r.nacks}, plis ${r.plis}`);
+      `dropped ${r.dropped}, lost ${r.lost}, nacks ${r.nacks}, plis ${r.plis} · ` +
+      `decoded ${r.decodedFps.toFixed(1)} fps, ${r.freezes} freezes (${r.freezeS.toFixed(1)} s), ${r.keyframes} keyframes, QP ${r.qp.toFixed(1)}`);
     if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) console.log(`          each second (kbit/s@height): ${r.series.join(' ')}`);
   }
   if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) {

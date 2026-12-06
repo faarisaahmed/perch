@@ -2,8 +2,8 @@
 // only, no STUN). A changed DTLS fingerprint must stop the connection.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RTCSctpTransport } from 'werift';
-import { HostPeer, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
+import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
+import { HostPeer, peerConfig, applyWeriftPatches, fixFeedbackRouting, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
 import { ICE_SERVERS } from '../../../site/js/shared/proto.js';
 
@@ -98,5 +98,35 @@ test('a werift viewer connects; channels have the right labels and reliability; 
   } finally {
     await host.close();
     await pc.close();
+  }
+});
+
+test('a picture-loss request reaches the video sender it names, even when the browser\'s own SSRC is the microphone\'s', () => {
+  const peer = new HostPeer({ iceServers: [], iceLoopback: true });
+  try {
+    const router = peer.pc.router;
+    const got = [];
+    const video = peer.videoSender;
+    const mic = { handleRtcpPacket: p => got.push(['mic', p.feedback.count]) };
+    const orig = video.handleRtcpPacket.bind(video);
+    video.handleRtcpPacket = p => { got.push(['video', p.feedback.count]); return orig(p); };
+    // What Chrome does: its RTCP comes from the SSRC of the microphone track it sends, which werift registers for
+    // the Mac's audio receiver.
+    const chromeSsrc = 4055112271;
+    router.ssrcTable[chromeSsrc] = mic;
+    let plis = 0;
+    video.onPictureLossIndication.subscribe(() => plis++);
+    router.routeRtcp(new RtcpPayloadSpecificFeedback({ feedback: new PictureLossIndication({ senderSsrc: chromeSsrc, mediaSsrc: video.ssrc }) }));
+    assert.deepEqual(got, [['video', 1]]);
+    assert.equal(plis, 1);
+    // REMB still goes where werift sends it (by the SSRCs listed inside it).
+    router.routeRtcp(new RtcpPayloadSpecificFeedback({ feedback: new ReceiverEstimatedMaxBitrate({ senderSsrc: chromeSsrc, mediaSsrc: 0, brExp: 0, brMantissa: 1000, ssrcNum: 1, ssrcFeedbacks: [video.ssrc] }) }));
+    assert.deepEqual(got.at(-1), ['video', 15]);
+    // Applying it twice changes nothing.
+    fixFeedbackRouting(router);
+    router.routeRtcp(new RtcpPayloadSpecificFeedback({ feedback: new PictureLossIndication({ senderSsrc: chromeSsrc, mediaSsrc: video.ssrc }) }));
+    assert.equal(plis, 2);
+  } finally {
+    peer.close();
   }
 });

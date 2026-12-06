@@ -12,7 +12,7 @@
 #      until the new one is in place, and put back if anything goes wrong);
 #   6. makes Roost start with Windows (the HKCU Run key), unless "Control admin apps" is on, in which case Roost's
 #      own scheduled task \Roost\Roost starts it and the Run key is left alone;
-#   7. starts Roost. The first time, it opens its Control Center in your browser.
+#   7. starts Roost, which opens its Control Center in your browser (not for -Update, which starts it quietly).
 #
 # Files fetched by PowerShell aren't marked "downloaded from the internet" (no Mark-of-the-Web), which is why
 # Windows SmartScreen doesn't stop roost.exe with "Windows protected your PC" even though Roost isn't signed with

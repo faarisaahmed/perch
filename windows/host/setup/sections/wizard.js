@@ -3,7 +3,7 @@
 // "Guided setup" brings it back. The steps that need doing are the real cards (authenticator app, pairing, startup
 // and power), moved into the guide while their step shows and put back where they live when it moves on, so each
 // has one implementation and the rest of the Control Center finds them as usual.
-import { $, setText, show } from '../lib/dom.js';
+import { $, setText, show, say } from '../lib/dom.js';
 import { qrSvg } from '../lib/qr.js';
 import { setupSteps } from './home.js';
 
@@ -63,7 +63,27 @@ export function wizard(ctx) {
     if (step === 'pair' && !paired && visible('pairStartBtn') && !$('pairStartBtn').disabled && !st.pairing) $('pairStartBtn').click();
   }
 
-  $('wizBack').addEventListener('click', () => go(STEPS[Math.max(0, STEPS.indexOf(step) - 1)]));
+  // No authenticator app: every 6-digit code off (the same switches as Sign-in's "When to ask for the 6-digit code"),
+  // then on to pairing. Back from pairing skips the app's steps while the codes stay off.
+  $('wizSkipCodes').addEventListener('click', async () => {
+    const btn = $('wizSkipCodes');
+    btn.disabled = true;
+    say($('wizSkipError'), '');
+    try {
+      await ctx.post('updateSettings', { patch: { codeWithPasskey: false, codeWithBackup: false, codeWithPairing: false } });
+      go('pair');
+    } catch (e) {
+      say($('wizSkipError'), e?.message ?? String(e));
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('wizBack').addEventListener('click', () => {
+    let back = STEPS[Math.max(0, STEPS.indexOf(step) - 1)];
+    if (back === 'totp' && setupSteps(ctx.state)[0].skipped) back = 'app';
+    go(back);
+  });
   $('wizNext').addEventListener('click', () => {
     if (step === 'ready') { ctx.go('home', { focus: true }); history.replaceState(null, '', '#home'); return; }
     go(STEPS[STEPS.indexOf(step) + 1]);
