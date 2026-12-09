@@ -97,6 +97,7 @@ export class BitrateController {
     this.startHint = startAt; // kbit/s to start at, at most: the viewer's link as it was last time (startFrom), or
                               // the way of sending's own (WsMediaSender)
     this.ceilingHinted = false; // the ceiling is the viewer's memory of its link, not found in this session
+    this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
     this.setPreset(preset);
   }
 
@@ -143,6 +144,23 @@ export class BitrateController {
     if (this.startHint >= this.target) return;
     this.why = 'the link as it was last time';
     this._set(this.startHint);
+  }
+
+  // Twice the frames a second are about to go out (30 to 60): more than this link has been seen to carry. Until it
+  // has, no more than a quarter above what goes out now (but at least `keep`, what 60 frames a second need), then up
+  // as on any clean link, a quarter a second, so a full link shows as a queue a step at a time. Switching at once took
+  // a busy screen from 4.1 to 6.6 Mbit/s on a 5 Mbit/s link: 38% of packets lost and the picture stood still for three
+  // seconds (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=5000,delay=60, December 2026). A quiet screen says
+  // nothing either way, and is left alone.
+  rampUp(keep = 0) {
+    const sent = this.sentKbps();
+    if (!(sent > this.target * 0.3)) return;
+    const to = Math.max(keep, sent * 1.25);
+    if (to >= this.target * 0.9) return;
+    this.why = 'more frames a second, trying the link';
+    this._set(to);
+    this.lastIncrease = this.now();
+    this.trying = true;
   }
 
   // The rate the link last ran out at, while it is remembered (kbit/s), or 0.
@@ -245,7 +263,10 @@ export class BitrateController {
     // A quiet screen proves nothing about the link, so it only ever gets back to the preset's bitrate: probing above
     // that on a still screen was how the target climbed out of reach of the link, ready to crash at the next movement.
     if (quiet && this.target >= this.preset.kbps) return this.target;
-    let next = this.target * (this.target < this.preset.kbps ? 1.25 : 1.08);
+    // (After rampUp, the link has not carried this much yet: a tenth a second, until it runs out or the preset's own
+    // bitrate is reached.)
+    if (this.trying && (this.lastDecrease > this.lastIncrease || this.target >= this.preset.kbps)) this.trying = false;
+    let next = this.target * (this.trying ? 1.1 : this.target < this.preset.kbps ? 1.25 : 1.08);
     if (quiet) next = Math.min(next, this.preset.kbps);
     // Near where the link last ran out: back quickly to 85% of that, then only 3% a second.
     if (this._knowsCeiling(t)) {

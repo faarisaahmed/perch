@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'efbe6c7a214909bb',
+    'version': '4ce255fbc5f26199',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -38,7 +38,7 @@ const PAGES = {
       'js/ui/messages.js': '57441a97efa81f32',
       'js/ui/icons.js': '56100b5ee9e5faac',
       'js/blank.js': '5e5a8efe7b050cea',
-      'js/viewer/viewer.js': '070334e585d975fe',
+      'js/viewer/viewer.js': 'f79bfae700a157df',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'adfe0b50fc3333cd',
       'js/shared/wsrelay.js': 'c6c7329b255a6ea3',
@@ -53,6 +53,7 @@ const PAGES = {
       'js/viewer/banners.js': '852ee82b1337fb7d',
       'js/viewer/stats.js': '968558226d4c2234',
       'js/viewer/coords.js': '4c2aadbad932c463',
+      'js/viewer/stall.js': '0b1b28b37f90b9f3',
       'js/viewer/displays.js': '0c81eed60cfe0cf3',
       'js/viewer/keys.js': '9cbad713c2cfcc0d',
       'js/viewer/shortcuts.js': '923f8413f0b06210',
@@ -66,7 +67,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '794e4b3211909174',
+    'version': '6840ea69fde399d9',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -91,7 +92,7 @@ const PAGES = {
       'windows/js/ui/messages.js': '871758b0038b2628',
       'windows/js/ui/icons.js': '728f654cdf4d8202',
       'windows/js/blank.js': 'd3315722cb82dee3',
-      'windows/js/viewer/viewer.js': '7e23f27a2970e07c',
+      'windows/js/viewer/viewer.js': '09bad9b2af60e7f4',
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'adfe0b50fc3333cd',
       'windows/js/shared/wsrelay.js': 'c6c7329b255a6ea3',
@@ -108,6 +109,7 @@ const PAGES = {
       'windows/js/viewer/palette.js': 'd9cf1982da2bfa6b',
       'windows/js/viewer/stats.js': 'e672814e54d96bac',
       'windows/js/viewer/coords.js': '8646f841a78e722b',
+      'windows/js/viewer/stall.js': '0b1b28b37f90b9f3',
       'windows/js/viewer/displays.js': 'd6b25e22b768cd8b',
       'windows/js/viewer/keys.js': 'ea5f8678c6232363',
       'windows/js/viewer/shortcuts.js': 'cc7651ed61986c91',

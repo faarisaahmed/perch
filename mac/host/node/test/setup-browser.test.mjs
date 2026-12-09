@@ -80,7 +80,27 @@ const focusedText = (page) => evaluate(page, 'document.activeElement?.textConten
 
 // A real mouse click in the middle of the element, after checking nothing covers it.
 async function click(page, selector) {
-  const box = await evaluate(page, `(() => {
+  // Where it is once it stays put for two frames: a section opening or the page re-rendering after the last step
+  // moved it between measuring and clicking, and the click went to the wrong place (on a busy machine, now and then).
+  let box, last = null;
+  for (let i = 0; i < 20; i++) {
+    box = await measure(page, selector);
+    if (box.missing || box.hidden) break;
+    if (last && last.x === box.x && last.y === box.y) break;
+    last = box;
+    await evaluate(page, 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+  }
+  if (box.missing) throw new Error(`no element ${selector}`);
+  if (box.hidden) throw new Error(`${selector} isn't visible`);
+  if (!box.hit) throw new Error(`${selector} is covered by ${box.top}`);
+  if (box.disabled) throw new Error(`${selector} is disabled`);
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
+  }
+}
+
+function measure(page, selector) {
+  return evaluate(page, `(() => {
     const el = document.querySelector(${q(selector)});
     if (!el) return { missing: true };
     // As an in-page link would: choose the tab it's in, or open the folded setup steps.
@@ -93,13 +113,6 @@ async function click(page, selector) {
     const hit = top === el || el.contains(top) || [...(el.labels ?? [])].some(l => l.contains(top));
     return { x, y, hit, disabled: !!el.disabled, top: top?.outerHTML.slice(0, 80) };
   })()`);
-  if (box.missing) throw new Error(`no element ${selector}`);
-  if (box.hidden) throw new Error(`${selector} isn't visible`);
-  if (!box.hit) throw new Error(`${selector} is covered by ${box.top}`);
-  if (box.disabled) throw new Error(`${selector} is disabled`);
-  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
-    await page.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
-  }
 }
 
 // Focuses a field, selects what's in it and types over it.
@@ -434,6 +447,8 @@ test('Setup page: every step in a real browser', { skip: !existsSync(CHROME) && 
     await waitFor(page, `document.querySelector('${row(ipad)} .device-label').textContent === 'Kitchen iPad'`);
     mock.raw.session = null;
     mock.changed();
+    // The list is drawn again when that arrives, and its rows move: wait for it, or a click lands on the wrong row.
+    await waitFor(page, `document.getElementById('sessionActive').hidden`, 'the session over');
 
     // Remove: Escape backs out, then confirm for real.
     await click(page, `${row(work)} .device-buttons button:last-child`);
@@ -600,6 +615,7 @@ test('Setup page: every step in a real browser', { skip: !existsSync(CHROME) && 
     await waitFor(page, `document.getElementById('setSpeakers').disabled && /14\\.2/.test(document.getElementById('soundHint').textContent)`);
     mock.raw.soundTap = true;
     mock.changed();
+    await waitFor(page, `!document.getElementById('setSpeakers').disabled`);
     await click(page, 'label.choice:has(input[value=sharp])');
     await until(() => lastPatch()?.quality === 'sharp', 'quality sharp');
     assert.equal(await evaluate(page, `document.querySelector('#setQuality input[value=sharp]').checked`), true);

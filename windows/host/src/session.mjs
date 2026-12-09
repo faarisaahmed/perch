@@ -462,7 +462,9 @@ export class Session {
       if (!this.guest) {
         const target = this.media.bitrate.target;
         const sized = !this._preset().holdSize && this.governor.update(target, this.wantedEdge()) !== undefined;
-        const timed = this.fpsGovernor.update(target, this.governor.need(this.captureEdge())) !== undefined;
+        const fps = this.fpsGovernor.fps, need30 = this.governor.need(this.captureEdge());
+        const timed = this.fpsGovernor.update(target, need30) !== undefined;
+        if (this.fpsGovernor.fps > fps) this.media.bitrate.rampUp(FpsGovernor.need60(need30) * 1.3);
         if (sized || timed) this.hub.captureChanged(this);
       }
       this.sendStatus();

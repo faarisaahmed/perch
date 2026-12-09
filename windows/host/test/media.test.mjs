@@ -448,6 +448,40 @@ test('bitrate: the viewer\'s memory of its link sets the start, below where it r
   assert.equal(d.target, 5000, 'a link that carried the preset\'s own rate changes nothing');
 });
 
+test('bitrate: going to 60 frames a second tries the link a step at a time, and a quiet screen is left alone', () => {
+  const clock = fakeClock();
+  let sent = 3000;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent });
+  clock.tick(5000);
+  assert.equal(b.target, 5000);
+  b.rampUp(1950);
+  assert.equal(b.target, 3750, 'a quarter above what went out at 30 frames a second');
+  // Then up a tenth a second while the link stays clean, not a quarter.
+  const ups = [b.target];
+  for (let i = 0; i < 4; i++) {
+    clock.tick(1100);
+    sent = b.target;
+    b.onReport({ fractionLost: 0, rtt: 0.05 });
+    ups.push(b.target);
+  }
+  for (let i = 1; i < ups.length; i++) assert.ok(ups[i] > ups[i - 1] && ups[i] <= Math.ceil(ups[i - 1] * 1.1) + 1, `${ups}`);
+  // At the preset's own rate it climbs as usual again.
+  b.target = 5000;
+  clock.tick(1100);
+  b.onReport({ fractionLost: 0, rtt: 0.05 });
+  assert.equal(b.trying, false);
+  // Never below what 60 frames a second need, nor for a screen sending almost nothing, nor upwards.
+  const c = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => 1600 });
+  c.rampUp(2500);
+  assert.equal(c.target, 2500);
+  const d = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => 200 });
+  d.rampUp(1950);
+  assert.equal(d.target, 5000, 'a quiet screen says nothing about the link');
+  const e = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => 4500 });
+  e.rampUp(1950);
+  assert.equal(e.target, 5000);
+});
+
 test('round trips come from each receiver report\'s echo of the last sender report', () => {
   const sentAt = ntpNow(Date.UTC(2026, 10, 29, 5, 0, 0));
   const lsr = Number((sentAt >> 16n) & 0xffffffffn);

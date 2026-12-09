@@ -9,6 +9,7 @@ import { Banners } from './banners.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
+import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
 import { errorMessage } from '../ui/messages.js';
 import { fillIcons, setIcon } from '../ui/icons.js';
@@ -140,6 +141,9 @@ export class Viewer {
 
     this._every(PING_MS, () => this._ping());
     this._every(1000, () => this._stats());
+    // A picture stuck on a lost packet asks for a keyframe sooner than the browser itself would (stall.js).
+    this.stall = new StallWatch();
+    this._every(STALL_CHECK_MS, () => this._checkStall());
     this._ping();
     // Keep this device's screen on while the Mac is on it (phones dim and lock after a minute or so).
     this._keepAwake();
@@ -707,6 +711,15 @@ export class Viewer {
 
   _ping() {
     this.session.send({ t: 'ping', n: ++this.pingN, ts: Math.round(performance.now() * 10) / 10 });
+  }
+
+  async _checkStall() {
+    // Over the relay Worker, RelayMedia does its own asking; a hidden page's timers run too seldom to judge by.
+    if (this.session.via === 'relay' || document.hidden) { this.stall.last = null; return; }
+    let report;
+    try { report = await this.session.getStats(); } catch { return; }
+    const c = videoCounts(report);
+    if (c && this.stall.check(c.packets, c.frames)) this.session.send({ t: 'keyframe' });
   }
 
   async _stats() {
