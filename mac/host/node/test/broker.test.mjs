@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { startBroker } from '../../../tests/e2e/broker.mjs';
 import { Rendezvous, hostTopic, hostEnvelopeKey } from '../../../site/js/shared/rendezvous.js';
 import { randomBytes } from '../../../site/js/shared/bytes.js';
+import { WarmRendezvous } from '../../../site/js/ui/warm.js';
 
 test('local broker carries rendezvous messages between two clients', async () => {
   const broker = await startBroker();
@@ -66,4 +67,53 @@ test('a broker added while running (the owner’s relay) carries messages to top
   viewer.close();
   await first.close();
   await second.close();
+});
+
+test('brokers connected ahead of a sign-in (warm.js): the sign-in takes them over, unused ones go, and start() resolves at once', async () => {
+  const a = await startBroker(), b = await startBroker(), c = await startBroker();
+  const warm = new WarmRendezvous();
+  warm.warm([a.url, b.url]);
+  warm.warm([b.url, c.url]); // the list grows (a remembered computer's relay, learned later)
+  for (let i = 0; i < 200 && warm.rdv.connectedCount < 3; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(warm.rdv.connectedCount, 3);
+  const rdv = warm.take([c.url, a.url]);
+  assert.deepEqual([...rdv.brokers].sort(), [a.url, c.url].sort(), 'a broker the sign-in doesn\'t use is let go');
+  const t0 = Date.now();
+  await rdv.start(5000);
+  assert.ok(Date.now() - t0 < 20, 'already connected: no waiting');
+  assert.equal(warm.take([a.url]), null, 'taken once');
+
+  // It carries messages like a fresh one.
+  const other = new Rendezvous({ brokers: [c.url] });
+  await other.start();
+  const topic = await hostTopic(randomBytes(16)), key = await hostEnvelopeKey(randomBytes(32));
+  const got = [];
+  await rdv.listen(topic, key, m => got.push(m));
+  await other.send(topic, key, { t: 'hello', sid: 'x' });
+  for (let i = 0; i < 100 && !got.length; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(got.length, 1);
+  rdv.close(); other.close();
+
+  // Nothing got through (offline): no warm connections, the sign-in starts afresh as before.
+  const dead = new WarmRendezvous();
+  dead.warm(['ws://127.0.0.1:1/mqtt']);
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(dead.take(['ws://127.0.0.1:1/mqtt']), null);
+  dead.close();
+  await Promise.all([a.close(), b.close(), c.close()]);
+});
+
+test('start() again before any broker is in waits for the first, and still fails in time when none comes', async () => {
+  const late = await startBroker();
+  const r = new Rendezvous({ brokers: [late.url] });
+  const first = r.start(5000);
+  const second = r.start(5000);
+  await Promise.all([first, second]);
+  assert.equal(r.connectedCount, 1);
+  r.close();
+  await late.close();
+  const none = new Rendezvous({ brokers: ['ws://127.0.0.1:1/mqtt'] });
+  none.start(200).catch(() => {});
+  await assert.rejects(none.start(200), /could not reach/);
+  none.close();
 });

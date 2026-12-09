@@ -298,6 +298,22 @@ try {
     console.log(d ? `input     mouse move to the Mac: ${pct(d, 0.5)} ms median, ${pct(d, 0.95)} p95, ${d.at(-1)} worst (${d.length} moves)`
       : 'input     not measured (this terminal has no Accessibility permission, so the session is view only)');
   }
+  if (process.env.PERCH_BENCH_AGAIN) {
+    // Signing in again from the home screen (a remembered Mac), as people mostly do, with the meeting point that far
+    // away (ms each way): how long from the tap to the next screen, after looking at the home screen for 1.5 s.
+    const bt = await startThrottle({ target: { port: Number(new URL(stack.broker.url).port) }, kbps: 0, delayMs: Number(process.env.PERCH_BENCH_AGAIN) });
+    await page.click('#tbBye');
+    for (let i = 0; i < 100 && (await api('state')).result?.session; i++) await sleep(50);
+    const again = await openPage(stack, `${stack.base}connect.html?test=1${RELAY ? '&transport=relay' : ''}&brokers=${encodeURIComponent(stack.broker.url.replace(/:\d+/, `:${bt.port}`))}`, { name: 'again' });
+    await again.waitScreen('home');
+    await again.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered Mac' });
+    await sleep(1500);
+    const t0 = Date.now();
+    await again.click('#macList button');
+    await again.waitScreen(['code', 'passkey'], { timeoutMs: 20000 });
+    console.log(`again     signing in again from the home screen, tap to the next screen: ${Date.now() - t0} ms`);
+    bt.close();
+  }
   if (process.env.PERCH_BENCH_JSON) writeFileSync(process.env.PERCH_BENCH_JSON, JSON.stringify(results, null, 2));
   if (process.env.PERCH_BENCH_LOG) writeFileSync(process.env.PERCH_BENCH_LOG, perch.log);
 } catch (e) {

@@ -100,6 +100,7 @@ export class Rendezvous {
     this.seen = new Map();    // envelope id -> expiry
     this.late = [];           // {topic, env, until, took}: sent, and still to go to brokers that connect (send lateMs)
     this.closed = false;
+    this.waiters = new Set();    // start() called again before any broker was connected
     this.onstatus = () => {};
   }
 
@@ -114,8 +115,17 @@ export class Rendezvous {
     return this.brokers.map(url => ({ url: brokerLogin(url)[0], connected: !!this.clients.get(url)?.client?.connected }));
   }
 
-  // Resolves once at least one broker is connected; keeps (re)connecting to the rest in the background.
+  // Resolves once at least one broker is connected; keeps (re)connecting to the rest in the background. Started
+  // already (connections made ahead of a sign-in, ui/warm.js): resolves as soon as one is connected.
   start(timeoutMs = 10000) {
+    if (this.started) {
+      if (this.connectedCount) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { this.waiters.delete(done); reject(new Error('could not reach any rendezvous server')); }, timeoutMs);
+        const done = () => { clearTimeout(timer); resolve(); };
+        this.waiters.add(done);
+      });
+    }
     this.started = true;
     this._watchForSleep();
     return new Promise((resolve, reject) => {
@@ -262,6 +272,7 @@ export class Rendezvous {
         try { client.publish(l.topic, l.env); l.took.add(url); } catch {}
       }
       this.onstatus(this.status());
+      for (const w of [...this.waiters]) { this.waiters.delete(w); w(); }
       onFirstConnect?.();
     }, (err) => {
       this.log(`rendezvous: ${err.message}`);

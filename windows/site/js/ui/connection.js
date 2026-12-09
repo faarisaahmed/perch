@@ -111,11 +111,12 @@ export class Connection {
   constructor({ route, hostId, sigKey, macName, pairId, guestId = null, guestSecret = null, label, brokers, iceServers, pin = null,
     certificate = null, log = () => {}, onStage = () => {}, PeerConnection = globalThis.RTCPeerConnection,
     transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null,
-    blockedBefore = false, onNetwork = () => {} }) {
+    blockedBefore = false, onNetwork = () => {}, rendezvous = null }) {
     // early: {hello(), offer(first)} for a sign-in that starts at the meeting point (signin.js backupEarly): more for the
     // hello, and a look at the offer before connecting that may throw (a wrong password), which cancels with the PC.
     Object.assign(this, { route, hostId, sigKey, macName, pairId, guestId, guestSecret, label, brokers, iceServers, pin, certificate,
-      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork });
+      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork, rendezvous });
+    // rendezvous: broker connections already made for this sign-in (ui/warm.js), to use instead of connecting now.
     // blockedBefore: the last sign-in found this network blocking direct connections; onNetwork(blocked) is told what
     // this one found, for the next.
     this.sid = toB64url(randomBytes(16));
@@ -159,7 +160,8 @@ export class Connection {
     const key = route === 'backup' ? await nameEnvelopeKey(this.macName) : route === 'guest' ? await guestEnvelopeKey(this.guestSecret)
       : await hostEnvelopeKey(this.sigKey);
     this._check();
-    this.rdv = new Rendezvous({ brokers: this.brokers, log: this.log });
+    this.rdv = this.rendezvous ?? new Rendezvous({ brokers: this.brokers, log: this.log });
+    this.rendezvous = null;
     try {
       await this.rdv.start(10000);
     } catch {

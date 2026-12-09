@@ -17,6 +17,7 @@ import { Viewer } from '../viewer/viewer.js';
 import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { normalizeMacName, isMacName } from '../shared/rendezvous.js';
 import { relayBase, relayBroker } from '../shared/wsrelay.js';
+import { WarmRendezvous } from './warm.js';
 import { startCipher } from '../shared/cipher.js';
 
 const $ = id => document.getElementById(id);
@@ -49,13 +50,14 @@ export function start() {
     : platformAuthenticatorAvailable().then(platformAuthenticator => passkeyFriendly(ua, { platformAuthenticator }));
   // Asked once, straight away: is this copy of the site served by a Mac owner's own relay (core/relay/)?
   app.ownBroker = ownRelayBroker(env);
+  app.warm = new WarmRendezvous({ log: app.log });
   // Tests and the demo look inside through this; the real site never sets it.
   if (env.test || env.demo) window.__perch = app;
 
   fillIcons(document);
   wireHome(app);
   app.ui.onCancel = () => cancel(app);
-  addEventListener('pagehide', () => { app.conn?.close({ bye: true }); });
+  addEventListener('pagehide', () => { app.conn?.close({ bye: true }); app.warm.close(); });
 
   // A pairing link carries secrets in the address: take it out of the address bar (and history) straight away.
   const pair = parsePairHash(location.hash);
@@ -138,6 +140,7 @@ function showHome(app, { status } = {}) {
   $('homeLead').hidden = list.length > 0;
   app.ui.showError('homeStatus', status || '');
   app.ui.show('home');
+  warmUp(app);
 }
 
 function macItem(app, mac) {
@@ -220,6 +223,7 @@ function showBackup(app, { error, name } = {}) {
   app.ui.showError('backupError', error || '');
   app.ui.show('backup', { focus: field.value ? 'password' : 'macName' });
   loadOpaque().catch(() => {}); // fetch the password library while they type
+  warmUp(app);
 }
 
 function submitBackup(app) {
@@ -241,6 +245,16 @@ function submitBackup(app) {
 }
 
 // --- connecting and signing in ---
+
+// The brokers a sign-in from here would use (runSession): this page's own relay, the relays the remembered computers
+// and the last backup sign-in named, and the public ones. Connected now, while the sign-in screens are up (warm.js).
+async function warmUp(app) {
+  const { env } = app;
+  const own = await app.ownBroker;
+  const relay = url => (url && relayBase(url, { allowLocal: env.allowLocalRelay }) === url ? relayBroker(url) : null);
+  const named = [...app.macs.list().map(m => m.relay), app.prefs.get('backupRelay')?.relay];
+  app.warm.warm([...new Set([own, ...named.map(relay), ...env.brokers].filter(Boolean))]);
+}
 
 async function runSession(app, target) {
   closeCurrent(app);
@@ -266,6 +280,7 @@ async function runSession(app, target) {
   const named = mac?.relay ?? (lastBackup && lastBackup.name === target.macName ? lastBackup.relay : null);
   const known = named && relayBase(named, { allowLocal: env.allowLocalRelay }) === named ? relayBroker(named) : null;
   const brokers = [...new Set([own, known, ...env.brokers].filter(Boolean))];
+  const rendezvous = app.warm.take(brokers);
   // Backup sign-in: the password is checked at the meeting point, before connecting (signin.js backupEarly). If the
   // password library can't be had right now, it is checked over the connection instead, as before.
   const early = route === 'backup' && target.password
@@ -278,7 +293,7 @@ async function runSession(app, target) {
     certificate: target.quick?.cert ?? null,
     brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
     transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
-    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS,
+    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, rendezvous,
     onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
   });
   app.conn = conn;
