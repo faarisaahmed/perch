@@ -111,6 +111,19 @@ public final class H264Encoder {
         VTCompressionSessionInvalidate(s)
     }
 
+    /// The first encoder this process makes is slow to create (about 115 ms here: VideoToolbox loads and connects to
+    /// the hardware encoder); every later one, of any size and however long after, takes a millisecond or two
+    /// (measured with a separate VideoToolbox test, December 2026). Paying that once at launch keeps it off the first
+    /// viewer's first picture. Returns how long it took (ms), or nil when no encoder could be made.
+    @discardableResult
+    public static func prepareHardware() -> Int? {
+        let t0 = Date()
+        guard let e = try? H264Encoder(width: 320, height: 180, fps: 30, bitsPerSecond: 300_000) else { return nil }
+        e.warmUp(ptsMicros: 1)
+        e.invalidate()
+        return Int(Date().timeIntervalSince(t0) * 1000)
+    }
+
     /// Encodes one black frame and throws the result away, so the slow first encode of a new session happens now
     /// rather than on the frame a viewer is waiting for. Blocks until it is done. The caller must ask for a keyframe
     /// on the next real frame (the warm-up's own keyframe never reaches anyone).

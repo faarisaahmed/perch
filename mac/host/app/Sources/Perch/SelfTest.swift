@@ -170,6 +170,9 @@ enum SelfTest {
         check("h264 encoder makes Constrained High when asked", high?.profile == (kVTProfileLevel_H264_ConstrainedHigh_AutoLevel as String),
               high?.profile ?? "none")
         high?.invalidate()
+        // After the encoders above, VideoToolbox is loaded: preparing it again at launch is quick and harmless.
+        let prep = H264Encoder.prepareHardware()
+        check("h264 hardware prepared at launch, quickly once loaded", (prep ?? 999) < 100, prep.map { "\($0) ms" } ?? "no encoder")
         let lock = NSLock()
         var frames: [EncodedFrame] = []
         enc.onFrame = { f in lock.withLock { frames.append(f) } }

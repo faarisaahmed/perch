@@ -97,6 +97,10 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         watch.onDisplays = { [weak self] d in self?.sendEvent(["e": "displays", "displays": d.map(\.json)]) }
         watch.start()
         if !options.synthetic { AudioOutputs.watch { [weak self] in self?.sendAudioOutputs() } }
+        // The hardware encoder's one-time start, paid now rather than by the first viewer (H264Encoder.prepareHardware).
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+            if let ms = H264Encoder.prepareHardware() { Log.shared.info("video encoder ready (\(ms) ms)") }
+        }
 
         if !options.noUI {
             let m = StatusMenu()
