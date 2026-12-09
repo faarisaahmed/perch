@@ -211,6 +211,10 @@ export class Session {
     if (msg.t === 'bye') return this.end('bye', { sendBye: false });
     if (this.state === 'ready') return this._handleReady(msg);
     if (this.state !== 'auth') return this._protocol(`${msg.t} before hi`);
+    // The viewer's screen size (and link), as it was last time, carried by a sign-in message: the picture can start
+    // the moment the sign-in completes rather than a round trip later, when the viewer's own 'view' comes.
+    const v = msg.view;
+    if (v && typeof v === 'object' && Number.isFinite(v.edge)) this.earlyView = { edge: v.edge, ...(Number.isFinite(v.kbps) ? { kbps: v.kbps } : {}) };
     const expect = { assert: 'assert', opaque1: 'opaque1', opaque3: 'opaque3', pair1: 'pair1', 'pair-cred': 'pair-cred', code: 'code',
       guest1: 'guest1' }[this.step];
     if (msg.t !== expect && !(this.step === 'opaque3' && msg.t === 'opaque-fail')) return this._protocol(`${msg.t} during ${this.step}`);
@@ -448,6 +452,7 @@ export class Session {
       : new MediaSender({ video: this.peer.videoSender, audio: this.peer.audioSender, ...mediaOptions });
     this._send({ t: 'ready', name: this.store.macName, hv: this.hub.hv, ...info });
     this.media.start();
+    if (this.earlyView && !this.guest) this._handleReady({ t: 'view', ...this.earlyView });
     // Rates are measured over each status period. A status sent early because something changed (capture started,
     // a permission, the lock) repeats the last measurement: measuring over a few milliseconds would show nonsense.
     this._timer(() => {

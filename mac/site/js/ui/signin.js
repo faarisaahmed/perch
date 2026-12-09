@@ -11,6 +11,7 @@ import { getAssertion, createPasskey, webauthnErrorKind } from './passkey.js';
 import { deniedMessage } from './messages.js';
 import { bindProof } from '../shared/bind.js';
 import { toB64url, fromB64url, concat } from '../shared/bytes.js';
+import { earlyView } from '../viewer/lastview.js';
 
 const REPLY_MS = 30000; // how long the Mac may take to answer one sign-in message
 
@@ -28,16 +29,20 @@ const deniedError = m => new PerchError('denied', { reason: m.reason, retryAfter
 // Resolves to {hi, ready}.
 export async function signIn(conn, ctx, ui) {
   const hi = await conn.open();
+  // A message that may complete the sign-in also says how big the picture will be on this screen, as last time
+  // (lastview.js): the picture then starts at once. A Mac without 'view' would refuse nothing, but has no use for it.
+  const view = ctx.route !== 'guest' && conn.caps?.includes('view') ? earlyView(ctx.prefs, hi.name, conn.via) : null;
+  ctx.withView = msg => (view ? { ...msg, view } : msg);
   if (hi.route && hi.route !== ctx.route) throw new PerchError('protocol', { message: `Mac answered for ${hi.route}` });
   ctx.onHi?.(hi);
 
   if (ctx.route === 'passkey') {
     if (ctx.quick && conn.caps?.includes('quick') && conn.pin) {
       // One-tap: the passkey was already used before connecting, over this connection's own certificate.
-      conn.send({ t: 'assert', response: ctx.quick.response, quick: ctx.quick.proof });
+      conn.send(ctx.withView({ t: 'assert', response: ctx.quick.response, quick: ctx.quick.proof }));
     } else {
       const cred = await passkeyStep(conn, ctx, ui, hi);
-      conn.send({ t: 'assert', response: cred.json });
+      conn.send(ctx.withView({ t: 'assert', response: cred.json }));
     }
   } else if (ctx.route === 'backup') {
     await backupSteps(conn, ctx, ui);
@@ -71,7 +76,7 @@ export async function signIn(conn, ctx, ui) {
   let error = null;
   for (;;) {
     const code = await conn.guard(ui.askCode({ name: hi.name, error }));
-    conn.send({ t: 'code', code });
+    conn.send(ctx.withView({ t: 'code', code }));
     ui.stage('code-sent');
     m = await conn.next(['ready', 'paired', 'denied'], REPLY_MS);
     if (m.t === 'paired') {
@@ -145,7 +150,7 @@ async function backupSteps(conn, ctx, ui) {
   if (early) {
     // Already checked at the meeting point: only the proof is left, made over this connection.
     const proof = await bindProof(fromB64url(early.sessionKey), 'backup', conn.bind);
-    conn.send({ t: 'opaque3', fin: early.finishLoginRequest, proof: toB64url(proof) });
+    conn.send(ctx.withView({ t: 'opaque3', fin: early.finishLoginRequest, proof: toB64url(proof) }));
     return;
   }
   const opaque = await loadOpaque();
@@ -165,7 +170,7 @@ async function backupSteps(conn, ctx, ui) {
     throw new PerchError('wrong-password');
   }
   const proof = await bindProof(fromB64url(fin.sessionKey), 'backup', conn.bind);
-  conn.send({ t: 'opaque3', fin: fin.finishLoginRequest, proof: toB64url(proof) });
+  conn.send(ctx.withView({ t: 'opaque3', fin: fin.finishLoginRequest, proof: toB64url(proof) }));
 }
 
 async function pairSteps(conn, ctx, ui, hi) {

@@ -239,7 +239,7 @@ export class SoftViewer {
     if (m.t === 'denied') return m;
     await beforeCode?.();
     for (const c of Array.isArray(code) ? code : [code]) {
-      this.send({ t: 'code', code: typeof c === 'function' ? await c() : c });
+      this.send({ t: 'code', code: typeof c === 'function' ? await c() : c, ...(this.codeExtra ?? {}) });
       m = await this.next(['ready', 'paired', 'denied']);
       if (m.t === 'paired') {
         this.paired = m;

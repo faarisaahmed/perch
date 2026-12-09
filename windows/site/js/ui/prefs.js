@@ -16,6 +16,7 @@ export function defaultPrefs({ apple = false } = {}) {
     backupRelay: null,
     // What this device's link carried last time, {kbps, via, at} (viewer.js _rememberLink): where the picture starts.
     linkRoom: null,
+    lastView: null,
     captureOnClick: false, hideCursor: false, touchpad: false,
     // The Dock: where it sits (one of dock.js ANCHORS), what it does when not in use ('stay', 'orb' or 'hide'), whether
     // the picture keeps clear of it, and whether it was shrunk to the orb by hand. null: the device decides (a mouse:
@@ -41,6 +42,8 @@ export class Prefs {
         this.chosen = { ...saved };
         if (saved.quality in QUALITY) this.values.quality = saved.quality;
         if (typeof saved.backupName === 'string') this.values.backupName = saved.backupName.slice(0, 40);
+        const lv = saved.lastView;
+        if (lv && typeof lv.name === 'string' && typeof lv.geo === 'string' && Number.isFinite(lv.edge)) this.values.lastView = { name: lv.name.slice(0, 64), geo: lv.geo.slice(0, 64), edge: lv.edge };
         const lr = saved.linkRoom;
         if (lr && Number.isFinite(lr.kbps) && lr.kbps > 0 && typeof lr.via === 'string' && Number.isFinite(lr.at)) this.values.linkRoom = { kbps: lr.kbps, via: lr.via, at: lr.at };
         const br = saved.backupRelay;

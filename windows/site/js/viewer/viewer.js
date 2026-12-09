@@ -14,6 +14,7 @@ import { Palette } from './palette.js';
 import { ANCHORS, nearestAnchor, stepAnchor, isVertical, anchorEdge, onRight } from './dock.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
+import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
 import { errorMessage } from '../ui/messages.js';
 import { fillIcons, setIcon } from '../ui/icons.js';
@@ -23,7 +24,6 @@ import {
   GROUPS, CATALOG, DEFAULT_BAR, FUNCTION_KEYS, CUSTOM_KEYS, SWIPE_ACTIONS, makeCustom, cleanCustom, cleanBar, findShortcut, toggleOnBar,
 } from './shortcuts.js';
 
-const LINK_HINT_MS = 12 * 3600 * 1000; // a link remembered from longer ago than this says little about today's
 const IDLE_AFTER_MS = 3500;  // the Dock shrinks or tucks itself away after this long without being used (if chosen)
 const EDGE_ZONE_PX = 6;      // a tucked-away Dock comes back when the mouse touches its edge (this close to it), and only then
 const DRAG_PX = 5;           // a press on the Dock's grip that moves further than this is a drag
@@ -1413,6 +1413,7 @@ export class Viewer {
       // The first also says what this device's link carried last time (by the same way: WebRTC or the relay), so the
       // PC doesn't start the picture faster than that.
       const hint = this.lastViewEdge ? null : this._linkHint();
+      if (!this.lastViewEdge) rememberView(this.prefs, this.hi?.name, edge); // for the next sign-in (lastview.js)
       this.lastViewEdge = edge;
       this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}) });
     }, this.lastViewEdge ? 600 : 0);
@@ -1430,11 +1431,7 @@ export class Viewer {
   }
 
   // The rate to start no higher than, or null: only what was learned the same way in the last LINK_HINT_MS.
-  _linkHint() {
-    const r = this.prefs.get('linkRoom');
-    if (!r || r.via !== (this.session.via ?? 'webrtc') || !(Date.now() - r.at < LINK_HINT_MS)) return null;
-    return r.kbps;
-  }
+  _linkHint() { return linkHint(this.prefs, this.session.via ?? 'webrtc'); }
 
   _setQuality(preset) {
     if (!(preset in QUALITY)) return;

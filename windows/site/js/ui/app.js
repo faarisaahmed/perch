@@ -314,7 +314,7 @@ async function runSession(app, target) {
   if (env.test && env.params.get('tonemic') === '1') conn.micSource = toneMicrophone;
   let saved = mac || null;
   const ctx = {
-    route, rpId: env.rpId, label: app.label, credentialId: mac?.credentialId, password: target.password, pair, early,
+    route, rpId: env.rpId, label: app.label, credentialId: mac?.credentialId, password: target.password, pair, early, prefs: app.prefs,
     guest: target.guest ?? null,
     quick: target.quick ?? null,
     alwaysTap: env.params.get('tap') === '1',

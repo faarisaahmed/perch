@@ -84,8 +84,9 @@ async function pairedHost(t, opts = {}) {
 }
 
 // Opens a passkey session and signs in. Returns {v, end}.
-async function passkey(t, ctx, { label = 'Passkey viewer', code, overrides, beforeCode, authn = ctx.authn, high = false, answerExtra } = {}) {
+async function passkey(t, ctx, { label = 'Passkey viewer', code, overrides, beforeCode, authn = ctx.authn, high = false, answerExtra, codeExtra } = {}) {
   const v = viewer(t, { authenticator: authn, label, high });
+  v.codeExtra = codeExtra;
   await v.open({ route: 'passkey', hostId: ctx.hostId, sigKey: ctx.sigKey, answerExtra });
   const end = await v.signInPasskey({ credentialId: ctx.credentialId, code: code ?? (() => ctx.app.freshCode()), overrides, beforeCode });
   return { v, end };
@@ -1042,6 +1043,29 @@ test('a viewer that says it reports its screen size at once gets its first pictu
   assert.equal(first.maxEdge, 1280, 'no full-size picture first');
   await sleep(500);
   assert.equal(app.commands.slice(signIn).filter(c => c.c === 'capture' && c.on).length, 1, 'and no second start');
+});
+
+test('a screen size sent with the sign-in (as last time) starts the picture the moment it completes, at that size and link', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app } = ctx;
+  const signIn = app.commands.length;
+  const { v, end } = await passkey(t, ctx, { answerExtra: { view: 1 }, codeExtra: { view: { edge: 1170, kbps: 2000 } } });
+  assert.equal(end.t, 'ready');
+  // No waiting for the viewer's own 'view' (it would come a round trip later).
+  const first = await app.waitForCommand(c => c.c === 'capture' && c.on, { since: signIn, timeoutMs: 300 });
+  assert.equal(first.maxEdge, 1280, 'at the size it gave');
+  assert.equal(first.kbps, 1700, 'and below the link it remembers');
+  // The viewer's own first 'view', the same: nothing restarts.
+  v.send({ t: 'view', edge: 1170, kbps: 2000 });
+  await sleep(300);
+  assert.equal(app.commands.slice(signIn).filter(c => c.c === 'capture' && c.on).length, 1, 'no second start');
+  // Junk in that field is ignored (the PC waits for the real 'view' as before).
+  const ctx2 = await pairedHost(t);
+  const since2 = ctx2.app.commands.length;
+  const { end: end2 } = await passkey(t, ctx2, { answerExtra: { view: 1 }, codeExtra: { view: { edge: 'huge' } } });
+  assert.equal(end2.t, 'ready');
+  await sleep(150);
+  assert.equal(ctx2.app.commands.slice(since2).filter(c => c.c === 'capture' && c.on).length, 0, 'still waiting for the real one');
 });
 
 test('an added site: pairing and signing in there work; removing the site removes its devices', async (t) => {

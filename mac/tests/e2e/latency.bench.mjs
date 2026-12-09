@@ -16,7 +16,8 @@
 // in core/relay first), as on a network that blocks WebRTC, with a link that slow (0: unlimited) and that much delay
 // between the relay and both ends (tests/e2e/throttle.mjs), e.g. PERCH_BENCH_RELAY=4000,30.
 // PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
-// is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time.
+// is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
+// PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -234,10 +235,15 @@ try {
   secret = fromBase32(t.secret);
   await api('totpConfirm', { code: await freshCode() });
   const { result: pairing } = await api('pairStart', RELAY ? { site: new URL(stack.base).origin } : {});
-  if (process.env.PERCH_BENCH_HINT) {
+  if (process.env.PERCH_BENCH_HINT || process.env.PERCH_BENCH_VIEW) {
     // Remembered from "last time": set on the site's own origin before the connect page loads.
     const pre = await openPage(stack, `${stack.base}privacy.html`, { name: 'hint' });
-    await pre.eval(`localStorage.setItem('perch.prefs.v1', JSON.stringify({ linkRoom: { kbps: ${Number(process.env.PERCH_BENCH_HINT)}, via: '${RELAY ? 'relay' : 'webrtc'}', at: Date.now() } }))`);
+    const st = await api('state');
+    const prefs = {
+      ...(process.env.PERCH_BENCH_HINT ? { linkRoom: { kbps: Number(process.env.PERCH_BENCH_HINT), via: RELAY ? 'relay' : 'webrtc', at: Date.now() } } : {}),
+      ...(process.env.PERCH_BENCH_VIEW ? { lastView: { name: st.macName, geo: '@GEO@', edge: Number(process.env.PERCH_BENCH_VIEW) } } : {}),
+    };
+    await pre.eval(`localStorage.setItem('perch.prefs.v1', JSON.stringify(${JSON.stringify(prefs)}).replace('@GEO@', \`\${innerWidth}x\${innerHeight}@\${devicePixelRatio || 1}/fit\`))`);
     await pre.close();
   }
   const page = await openPage(stack,
