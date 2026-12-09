@@ -301,6 +301,70 @@ test('media over the relay: frames go whole, and a backed-up link drops frames, 
   peer.close();
 });
 
+test('acks from the viewer: the round trip and what got through slow it to the link, and a picture too far behind drops frames until it catches up', () => {
+  let t = 0;
+  const keyframes = [];
+  const sent = [];
+  const peer = { bufferedAmount: 0, _send: (type, p) => sent.push([type, t]) };
+  const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => keyframes.push(t), onBitrate: () => {} });
+  media.start();
+  assert.equal(media.deliveredKbps(), null, 'no acks yet: nothing known about what got through');
+  // 30 frames a second of 25 kB (6 Mbit/s) into a 2 Mbit/s link with a 60 ms round trip: each frame takes 100 ms to
+  // get through, so the viewer falls further behind, and acks (every 200 ms) say so.
+  const link = { busyUntil: 0, arrivals: [] };
+  const push = (keyframe) => {
+    const ptsUs = t * 1000;
+    const before = media.totals.videoFrames;
+    media.pushVideo({ keyframe, ptsUs, data: new Uint8Array(25000) });
+    if (media.totals.videoFrames > before) {
+      link.busyUntil = Math.max(link.busyUntil, t + 30) + 25000 * 8 / 2000;
+      link.arrivals.push([link.busyUntil, ptsUs]);
+    }
+  };
+  let lastAck = -Infinity;
+  const startTarget = media.bitrate.target;
+  for (let ms = 0; ms < 3000; ms += 33) {
+    t = ms;
+    push(ms === 0);
+    // Acks for what has arrived, every 200 ms, after 30 ms on the way back.
+    const arrived = link.arrivals.filter(([at]) => at + 30 <= t);
+    if (arrived.length && t - lastAck >= 200) {
+      lastAck = t;
+      const [at, pts] = arrived.at(-1);
+      link.arrivals = link.arrivals.filter(a => a[1] > pts);
+      media.onAck(pts, Math.max(0, t - 30 - at));
+    }
+    if (ms % 990 === 0 && ms) media._judge();
+  }
+  assert.ok(media.totals.dropped > 0, 'frames were dropped once the picture was too far behind');
+  assert.ok(keyframes.length >= 2, 'and a keyframe asked for to start again from');
+  assert.ok(media.deliveredKbps() > 1000 && media.deliveredKbps() < 2600, `what got through is the link's speed (${media.deliveredKbps()})`);
+  assert.ok(media.bitrate.target < startTarget * 0.6, `the target came down to the link (${startTarget} → ${media.bitrate.target})`);
+  assert.ok(media.bitrate.target < 2000, `below what the link carries (${media.bitrate.target})`);
+  media.stop();
+});
+
+test('acks: a frame acked after a wait counts only its time on the way, and acks never seen leave the old behaviour', () => {
+  let t = 0;
+  const peer = { bufferedAmount: 0, _send: () => {} };
+  const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  media.start();
+  media.pushVideo({ keyframe: true, ptsUs: 1000, data: new Uint8Array(100) });
+  t = 250;
+  media.onAck(1000, 190); // got there at 60 ms, acked 190 ms later
+  assert.equal(media.rtt, 60);
+  // A viewer that never acks: nothing is dropped for being "behind", however long ago frames went.
+  const old = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  old.start();
+  old.pushVideo({ keyframe: true, ptsUs: 1000, data: new Uint8Array(100) });
+  t = 60000;
+  old.pushVideo({ keyframe: false, ptsUs: 2000, data: new Uint8Array(100) });
+  assert.equal(old.totals.dropped, 0);
+  assert.equal(old.deliveredKbps(), null);
+  media.stop();
+  old.stop();
+});
+
 test('a keyframe asked for too soon after the last is delayed, not lost (the relay player asks only once)', async () => {
   let t = 0;
   const keyframes = [];

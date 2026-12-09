@@ -74,11 +74,14 @@ const randomU16 = () => Math.floor(Math.random() * 65536);
 // burst sent into a full link doesn't count as the link's speed. Without that it went straight back up into the same wall every few seconds,
 // and the picture went sharp, blurry, sharp again with it.
 export class BitrateController {
-  // sentKbps: what is actually going out right now (measured), or null when unknown.
-  constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null } = {}) {
+  // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
+  // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
+  constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
+    deliveredKbps = () => null } = {}) {
     this.now = now;
     this.onTarget = onTarget;
     this.sentKbps = sentKbps;
+    this.deliveredKbps = deliveredKbps;
     this.ceiling = 0;       // kbps the link last ran out at, 0 = none known
     this.ceilingAt = -Infinity;
     this.rtt = 0;           // seconds
@@ -116,8 +119,9 @@ export class BitrateController {
   _cut(t, kbps, why, lost = 0) {
     this.why = why;
     this.hintAt = t;
-    const sent = this.sentKbps();
-    this.ceiling = sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
+    const sent = this.sentKbps(), got = this.deliveredKbps();
+    this.ceiling = got !== null ? Math.min(got, this.target)
+      : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
     this.lastDecrease = t;
     this._set(kbps);
@@ -186,6 +190,9 @@ export class BitrateController {
       let to = fractionLost > 0.1 ? this.target * (1 - 0.5 * fractionLost) : this.target * 0.85;
       const sent = this.sentKbps();
       if (sent !== null && !this._appLimited()) to = Math.min(to, sent * (1 - fractionLost) * (queued ? 0.85 : 0.95));
+      // What the viewer got while packets queued is what the link carries, however much more went in.
+      const got = this.deliveredKbps();
+      if (queued && got !== null && got > 0) to = Math.min(to, got * 0.85);
       if (this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
       this._cut(t, Math.max(to, this.target * 0.25), why, fractionLost);

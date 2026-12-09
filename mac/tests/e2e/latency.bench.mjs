@@ -12,6 +12,9 @@
 // and the run then also prints, each second, what arrived (kbit/s) and the picture's height, and the host's bitrate
 // decisions. PERCH_SYNTHETIC_BUSY=1 makes the test picture as hard to compress as a scrolling page, so every frame is
 // as big as the bitrate allows.
+// PERCH_BENCH_RELAY=<kbit/s>[,<ms>] goes by the Worker relay instead (the real relay under `wrangler dev`; run `npm ci`
+// in core/relay first), as on a network that blocks WebRTC, with a link that slow (0: unlimited) and that much delay
+// between the relay and both ends (tests/e2e/throttle.mjs), e.g. PERCH_BENCH_RELAY=4000,30.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,6 +23,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { startStack, openPage, sleep } from '../site/lib/browser.mjs';
+import { startThrottle } from './throttle.mjs';
 import { fromBase32, totp } from '../../host/node/src/totp.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -27,10 +31,30 @@ const APP = process.env.PERCH_E2E_APP ? join(process.env.PERCH_E2E_APP, 'Content
 const HOST = join(ROOT, 'host/node/src/main.mjs');
 const SECONDS = Number(process.argv[2]) || 10;
 const PRESETS = process.argv.slice(3).length ? process.argv.slice(3) : ['smooth', 'balanced', 'sharp', 'fast'];
+const RELAY = process.env.PERCH_BENCH_RELAY ? process.env.PERCH_BENCH_RELAY.split(',').map(Number) : null;
+const WRANGLER = join(ROOT, '..', 'core', 'relay', 'node_modules/.bin/wrangler');
 
 const freePort = () => new Promise(r => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-let stack, perch, home;
+let stack, perch, home, relay, throttle;
+
+// `wrangler dev` with its own empty storage, so the relay starts unclaimed.
+async function startRelay() {
+  const port = await freePort();
+  const state = mkdtempSync(join(tmpdir(), 'perch-relay-'));
+  const proc = spawn(WRANGLER, ['dev', '--port', String(port), '--ip', '127.0.0.1', '--persist-to', state, '--log-level', 'warn'],
+    { cwd: join(ROOT, '..', 'core', 'relay'), stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } });
+  let output = '';
+  proc.stdout.on('data', d => { output += d; });
+  proc.stderr.on('data', d => { output += d; });
+  for (let i = 0; i < 120; i++) {
+    try { if ((await fetch(`http://127.0.0.1:${port}/v1/info`)).ok) return { port, proc, state }; } catch {}
+    if (proc.exitCode !== null) break;
+    await sleep(500);
+  }
+  proc.kill();
+  throw new Error(`wrangler dev didn't start:\n${output.slice(-2000)}`);
+}
 const setup = { port: await freePort(), key: randomBytes(32).toString('base64url') };
 let secret, used = new Set();
 
@@ -95,7 +119,12 @@ const PROBE = `(() => {
 
 const STATS = `(async () => {
   const out = {};
-  (await window.__perch.conn.pc.getStats()).forEach(r => {
+  const c = window.__perch.conn;
+  if (!c.pc) {
+    const m = c.media.stats;
+    return { bytes: m.bytes, fdec: m.decoded, dropped: m.skipped, lost: 0, nacks: 0, plis: m.asked ?? 0, freezes: 0, freezeS: 0, kf: 0 };
+  }
+  (await c.pc.getStats()).forEach(r => {
     if (r.type === 'inbound-rtp' && r.kind === 'video') Object.assign(out, {
       jb: r.jitterBufferDelay, jbn: r.jitterBufferEmittedCount, dec: r.totalDecodeTime, decn: r.framesDecoded,
       proc: r.totalProcessingDelay, asm: r.totalAssemblyTime, asmn: r.framesAssembledFromMultiplePackets,
@@ -194,12 +223,17 @@ try {
     if (i > 150) throw new Error(`Perch didn't come up:\n${perch.log.slice(-3000)}`);
     await sleep(200);
   }
+  if (RELAY) {
+    relay = await startRelay();
+    throttle = await startThrottle({ target: { port: relay.port }, kbps: RELAY[0] || 0, delayMs: RELAY[1] || 0 });
+    await api('workerRelaySet', { url: `http://127.0.0.1:${throttle.port}` });
+  }
   const { result: t } = await api('totpStart', {});
   secret = fromBase32(t.secret);
   await api('totpConfirm', { code: await freshCode() });
-  const { result: pairing } = await api('pairStart', {});
+  const { result: pairing } = await api('pairStart', RELAY ? { site: new URL(stack.base).origin } : {});
   const page = await openPage(stack,
-    pairing.link.replace('connect.html#', `connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'bench' });
+    pairing.link.replace('connect.html#', `connect.html?test=1${RELAY ? '&transport=relay' : ''}&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'bench' });
   await page.waitScreen('pair', { timeoutMs: 20000 });
   await page.click('#btnCreate');
   await page.waitScreen('code', { timeoutMs: 20000 });
@@ -247,6 +281,8 @@ try {
     if (perch.exitCode === null) perch.kill('SIGKILL');
   }
   await stack?.close().catch(() => {});
+  throttle?.close();
+  if (relay) { relay.proc.kill(); rmSync(relay.state, { recursive: true, force: true }); }
   if (home) rmSync(home, { recursive: true, force: true });
   process.exit(process.exitCode ?? 0);
 }

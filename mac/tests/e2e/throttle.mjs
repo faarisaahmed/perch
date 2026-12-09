@@ -1,0 +1,47 @@
+// A TCP proxy that makes what comes back from the server (to the browser, or the Mac) go no faster than `kbps`, after
+// `delayMs`: a slow link in front of the Worker relay, which runs over TCP, where host/node/src/netem.mjs can't reach.
+// What the client sends goes straight through. kbps 0: no limit, only the delay.
+import { createServer, connect } from 'node:net';
+
+export function startThrottle({ target, kbps = 0, delayMs = 0 }) {
+  const sockets = new Set();
+  const server = createServer(client => {
+    const upstream = connect(target.port, target.host ?? '127.0.0.1');
+    sockets.add(client).add(upstream);
+    client.setNoDelay(true);
+    upstream.setNoDelay(true);
+    client.on('data', d => upstream.write(d));
+    // Downstream: one queue for the whole connection, drained at the link's rate, each chunk held back `delayMs`.
+    const queue = [];
+    let busyUntil = 0, timer = null, held = 0;
+    const pump = () => {
+      timer = null;
+      const now = performance.now();
+      while (queue.length && queue[0].at <= now) {
+        const c = queue.shift();
+        held -= c.data.length;
+        client.write(c.data);
+      }
+      if (queue.length) timer = setTimeout(pump, Math.max(0, queue[0].at - now));
+    };
+    upstream.on('data', d => {
+      const now = performance.now();
+      const start = Math.max(now, busyUntil);
+      busyUntil = kbps ? start + d.length * 8 / kbps : start; // kbit/s = bits per ms
+      queue.push({ at: busyUntil + delayMs, data: d });
+      held += d.length;
+      // Like a real link, the server only learns it's full from TCP: pause reading while a lot is waiting here.
+      if (held > 256 * 1024) upstream.pause();
+      if (!timer) timer = setTimeout(pump, Math.max(0, queue[0].at - now));
+    });
+    client.on('drain', () => {});
+    const resume = setInterval(() => { if (held < 64 * 1024 && upstream.isPaused()) upstream.resume(); }, 5);
+    const end = () => { clearInterval(resume); clearTimeout(timer); client.destroy(); upstream.destroy(); sockets.delete(client); sockets.delete(upstream); };
+    client.on('close', end).on('error', end);
+    upstream.on('close', end).on('error', end);
+  });
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({
+    port: server.address().port,
+    close: () => { for (const s of sockets) s.destroy(); server.close(); },
+  })));
+}

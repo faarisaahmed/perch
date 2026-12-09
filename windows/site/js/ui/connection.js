@@ -16,7 +16,7 @@
 // turned into a MediaStream (ui/relaymedia.js), so the viewer can't tell the difference.
 import { cleanIceServers, hasRelay } from '../shared/relay.js';
 import { readOffer, makeAnswer, newEcdh, sessionKeys, roomUrl, Channel as RelayCipher, T as RELAY_T, readVideo, readAudio,
-  fromUtf8 } from '../shared/wsrelay.js';
+  fromUtf8, ackPayload } from '../shared/wsrelay.js';
 import { RelayMedia, relayMediaSupported } from './relaymedia.js';
 import { offerMatchesPin } from './quick.js';
 import {
@@ -73,6 +73,7 @@ export function looksBlocked(answerSdp, iceServers) {
 }
 
 const RELAY_PING_MS = 25000;
+const RELAY_ACK_GAP_MS = 200; // acks a few times a second: each is a message the relay's daily allowance counts
 const RELAY_PEER_TIMEOUT_MS = 20000;
 
 // What the viewer code expects of an RTCDataChannel (readyState, bufferedAmount, send, close, onmessage, onclose),
@@ -418,13 +419,35 @@ export class Connection {
       keys,
       out: bytes => { try { this.relaySocket?.send(bytes); } catch {} },
       deliver: (type, payload) => {
-        if (type === RELAY_T.VIDEO) { const v = readVideo(payload); if (v) this.media.video(v); return; }
+        if (type === RELAY_T.VIDEO) { const v = readVideo(payload); if (v) { this._ack(v.ptsUs); this.media.video(v); } return; }
         if (type === RELAY_T.AUDIO) { this.media.audioPackets(readAudio(payload)); return; }
         const ch = byType[type];
         if (ch?.readyState === 'open') ch.onmessage?.({ data: fromUtf8(payload) });
       },
       onError: e => { this.log(`relay: ${e.message}`); this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc')); },
     });
+  }
+
+  // Tells the PC the newest frame that got here, a few times a second (PCs that ask for it: cap 'ack'), so it can
+  // see a backlog building in the relay and the network and send less (host wsrelay.mjs, WsMediaSender).
+  // The newest frame always gets acked in the end (a moment later, if one was acked just now): a last frame never acked
+  // would look to the PC like a picture falling further and further behind.
+  _ack(ptsUs) {
+    if (!this.caps.includes('ack')) return;
+    this.ackAt = performance.now(); // when the newest frame came
+    this.ackPts = ptsUs;
+    if (this.ackTimer) return;
+    const wait = RELAY_ACK_GAP_MS - (performance.now() - (this.lastAck ?? -Infinity));
+    if (wait > 0) { this.ackTimer = setTimeout(() => { this.ackTimer = null; this._sendAck(); }, wait); return; }
+    this._sendAck();
+  }
+
+  _sendAck() {
+    if (this.closed || this.ackPts == null) return;
+    this.lastAck = performance.now();
+    // (How long the newest frame waited for this ack: not part of the round trip the Mac works out.)
+    try { this.relayCipher.send(RELAY_T.ACK, ackPayload(this.ackPts, this.lastAck - this.ackAt)); } catch { /* closing */ }
+    this.ackPts = null;
   }
 
   _openRelaySocket() {
@@ -545,6 +568,7 @@ export class Connection {
   _shutdown(err, byeMsg) {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.ackTimer);
     this._closedError = err;
     clearTimeout(this._lostTimer);
     for (const w of this.waiters.splice(0)) { clearTimeout(w.timer); w.reject(err); }

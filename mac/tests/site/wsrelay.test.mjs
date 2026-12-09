@@ -233,6 +233,13 @@ test('gathering: a network that blocks STUN goes by the relay after a second, no
   assert.ok(r.ms >= 2900, `${r.ms} ms`);
 });
 
+test('acks: the newest frame and how long it waited, and an older 8-byte ack read as no wait', () => {
+  assert.deepEqual(W.readAck(W.ackPayload(123456789, 42)), { ptsUs: 123456789, heldMs: 42 });
+  assert.deepEqual(W.readAck(W.ackPayload(5, 1e9)), { ptsUs: 5, heldMs: 65535 });
+  assert.deepEqual(W.readAck(W.ackPayload(5).subarray(0, 8)), { ptsUs: 5, heldMs: 0 });
+  assert.equal(W.readAck(new Uint8Array(3)), null);
+});
+
 test('the H.264 codec string comes from the SPS', () => {
   const au = Uint8Array.from([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x28, 0xff, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x65, 0x88]);
   assert.equal(codecFromAnnexB(au), 'avc1.42e028');

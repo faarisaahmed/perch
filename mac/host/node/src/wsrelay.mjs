@@ -8,16 +8,21 @@
 import { X509Certificate, sign, randomBytes } from 'node:crypto';
 import {
   relayBase, roomUrl, roomAuth, checkAuth, newEcdh, offerSignedBytes, makeOffer, Channel, T, videoPayload, audioPayload,
-  fromUtf8,
+  fromUtf8, readAck,
 } from '../../../site/js/shared/wsrelay.js';
 import { toB64url } from '../../../site/js/shared/bytes.js';
 import { QUALITY, DEFAULT_QUALITY } from '../../../site/js/shared/proto.js';
-import { BitrateController } from './media.mjs';
+import { BitrateController, RTT_WINDOW_MS } from './media.mjs';
 
 const PEER_TIMEOUT_MS = 20000;       // from opening the relay WebSocket to the viewer being there
 const PING_EVERY_MS = 25000;
 const AUDIO_BATCH = 3;               // Opus packets per message: fewer messages, 40 ms more sound delay at most
 const KEYFRAME_MIN_GAP_MS = 500;
+// With acks from the viewer (cap 'ack'): frames are dropped once the oldest one not yet acked was sent this long ago,
+// beyond the shortest round trip and the viewer's gap between acks: the picture is that far behind. TCP never loses
+// anything, so without this a link slower than the bitrate kept everything, and the picture fell seconds behind.
+const MAX_BEHIND_MS = 350;
+const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
 const PICK_FOR_MS = 30000;           // how long one look at which relay is up is trusted
 const PICK_TIMEOUT_MS = 3000;        // per relay, when looking
 
@@ -270,6 +275,7 @@ export class WsPeer {
       keys,
       out: bytes => { try { this.ws?.send(bytes); } catch {} },
       deliver: (type, payload) => {
+        if (type === T.ACK) { const a = readAck(payload); if (a) this.mediaSender?.onAck(a.ptsUs, a.heldMs); return; }
         const ch = this.byType[type];
         if (!ch || ch.readyState !== 'open') return; // the viewer sends no media; anything else is ignored
         ch.onMessage.emit(fromUtf8(payload));
@@ -346,7 +352,7 @@ export class WsPeer {
     return () => sub.unSubscribe();
   }
 
-  createMediaSender(opts) { return new WsMediaSender({ peer: this, ...opts }); }
+  createMediaSender(opts) { return (this.mediaSender = new WsMediaSender({ peer: this, ...opts })); }
 
   dtlsInfo() { return null; }
 
@@ -363,6 +369,12 @@ export class WsPeer {
 // WebSocket, so the link is judged by what can't leave: when the socket's send queue backs up, frames are dropped
 // (and a keyframe asked for, since what follows a dropped frame can't be decoded) and the bitrate target comes down,
 // through the same BitrateController the WebRTC sender uses.
+//
+// A newer viewer also acks the frames it receives (T.ACK, a few times a second). The socket's own queue hardly ever
+// backs up: the backlog builds in the relay and the network, out of sight, and on a 4 Mbit/s link the picture was
+// three to five seconds behind at 8 frames a second (tests/e2e/latency.bench.mjs, PERCH_BENCH_RELAY, December 2026).
+// The acks give what WebRTC's reports do: the round trip (and so the queue building up) and what really got through,
+// and a picture too far behind has frames dropped until it catches up.
 export class WsMediaSender {
   constructor({ peer, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {}, now = () => Date.now() }) {
     Object.assign(this, { peer, log, onKeyframe, now });
@@ -374,10 +386,21 @@ export class WsMediaSender {
     this.recent = [];
     this.recentBytes = 0;
     this.window = { sent: 0, dropped: 0 };
+    this.inflight = [];     // [pts, sent at, bytes] of the frames not yet acked, oldest first
+    this.acked = [];        // [time, bytes] acked in the last second
+    this.ackedBytes = 0;
+    this.acks = false;      // this viewer acks
+    this.rtt = null;        // ms, the newest round trip from an ack
+    this.rtts = [];         // [time, ms] over the last RTT window, for the shortest
     this.counters = { since: now(), bytes: 0, frames: 0 };
     this.totals = { videoFrames: 0, dropped: 0, keyframes: 0, audioPackets: 0 };
     this.bitrate = new BitrateController({
-      preset: QUALITY[this.quality], now, onTarget: kbps => onBitrate(kbps), sentKbps: () => this.sentKbps(),
+      preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
+      onTarget: kbps => {
+        // As MediaSender does: why the picture got sharper or blurrier, in host.log.
+        this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
+        onBitrate(kbps);
+      },
     });
     this.tick = null;
   }
@@ -422,9 +445,22 @@ export class WsMediaSender {
   // How much may wait to be sent before frames are dropped: about half a second of the target bitrate.
   get _maxQueued() { return Math.max(256 * 1024, this.bitrate.target * 1000 / 8 / 2); }
 
+  // How far behind the viewer is: how long ago the oldest frame it hasn't acked was sent, less what any frame takes.
+  _behindMs(t) {
+    if (!this.acks || !this.inflight.length) return 0;
+    return t - this.inflight[0][1] - this._minRtt() - ACK_GAP_MS;
+  }
+
+  _minRtt() {
+    let min = Infinity;
+    for (const [, r] of this.rtts) min = Math.min(min, r);
+    return Number.isFinite(min) ? min : 0;
+  }
+
   pushVideo({ keyframe, ptsUs, data }) {
     if (!this.enabled) return;
-    if (this.peer.bufferedAmount > this._maxQueued) {
+    const t = this.now();
+    if (this.peer.bufferedAmount > this._maxQueued || this._behindMs(t) > MAX_BEHIND_MS) {
       // The link can't keep up: drop this frame, and start again from a keyframe once the queue has drained.
       this.window.dropped++;
       this.totals.dropped++;
@@ -439,6 +475,8 @@ export class WsMediaSender {
     this._flushAudio();
     const bytes = data.length;
     this.peer._send(T.VIDEO, videoPayload({ keyframe, ptsUs, data }));
+    this.inflight.push([ptsUs, t, bytes]);
+    if (this.inflight.length > 600) this.inflight.shift(); // a viewer that stopped acking
     this.window.sent++;
     this.counters.bytes += bytes;
     this.counters.frames++;
@@ -446,6 +484,26 @@ export class WsMediaSender {
     if (keyframe) this.totals.keyframes++;
     this.recent.push([this.now(), bytes]);
     this.recentBytes += bytes;
+  }
+
+  // The viewer has every frame up to `ptsUs`; it got that one `heldMs` before saying so.
+  onAck(ptsUs, heldMs = 0) {
+    const t = this.now();
+    let i = 0, bytes = 0, sentAt = null;
+    while (i < this.inflight.length && this.inflight[i][0] <= ptsUs) {
+      if (this.inflight[i][0] === ptsUs) sentAt = this.inflight[i][1];
+      bytes += this.inflight[i++][2];
+    }
+    if (!i) return;
+    this.inflight.splice(0, i);
+    this.acks = true;
+    this.acked.push([t, bytes]);
+    this.ackedBytes += bytes;
+    if (sentAt !== null) {
+      this.rtt = Math.max(0, t - sentAt - heldMs);
+      this.rtts.push([t, this.rtt]);
+      while (this.rtts.length > 1 && t - this.rtts[0][0] > RTT_WINDOW_MS) this.rtts.shift();
+    }
   }
 
   pushAudio({ ptsUs, data }) {
@@ -467,10 +525,25 @@ export class WsMediaSender {
     const { sent, dropped } = this.window;
     this.window = { sent: 0, dropped: 0 };
     const total = sent + dropped;
-    let fractionLost = total ? dropped / total : 0;
+    // Frames dropped to catch up are no news about the link when acks say how far behind the viewer is (they made
+    // the cut a deep one: 6 Mbit/s to 375 kbit/s on a 4 Mbit/s link): the round trip below says it instead.
+    let fractionLost = total && !this.acks ? dropped / total : 0;
     // A queue that is growing but hasn't overflowed yet is the early sign: ease off before frames have to go.
     if (!fractionLost && this.peer.bufferedAmount > this._maxQueued / 2) fractionLost = 0.12;
-    this.bitrate.onReport({ fractionLost, rtt: undefined });
+    // With acks: the round trip, with the time the oldest frame still out has waited (a stalled link sends no acks
+    // at all, and the last round trip would say all is well).
+    const rtt = this.acks && this.rtt !== null ? Math.max(this.rtt, this.inflight.length ? this.now() - this.inflight[0][1] - ACK_GAP_MS : 0) / 1000 : undefined;
+    this.bitrate.onReport({ fractionLost, rtt });
+  }
+
+  // With acks, what the viewer got over the last second (what is sent only says what went into the relay's backlog).
+  deliveredKbps() {
+    if (!this.enabled || !this.acks) return null;
+    const cutoff = this.now() - 1000;
+    let j = 0;
+    while (j < this.acked.length && this.acked[j][0] < cutoff) this.ackedBytes -= this.acked[j++][1];
+    if (j) this.acked.splice(0, j);
+    return this.ackedBytes * 8 / 1000;
   }
 
   sentKbps() {

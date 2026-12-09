@@ -25,6 +25,8 @@ export const MAX_TEXT = 8 * 1024;               // offer and answer texts
 // Message types (the byte after the flags).
 export const T = Object.freeze({
   CONTROL: 1, INPUT: 2, POINTER: 3,   // UTF-8 JSON, like the WebRTC data channels of the same names
+  ACK: 4,                             // viewer → Mac (cap 'ack'): u64 pts µs of the newest video frame received · u16 ms
+                                      // it was held before this ack went
   VIDEO: 16,                          // u8 flags (bit 0 keyframe) · u64 pts µs · H.264 Annex-B access unit
   AUDIO: 17,                          // u8 count · count × (u64 pts µs · u16 length · Opus packet)
 });
@@ -236,6 +238,23 @@ export function videoPayload({ keyframe, ptsUs, data }) {
   v.setBigUint64(1, BigInt(Math.max(0, Math.round(ptsUs))));
   b.set(data, 9);
   return b;
+}
+
+// An ack: the newest video frame the viewer has received, by its pts. Over the relay the Mac's own send queue says
+// little (the backlog builds up in the relay and the network), so it learns how far behind the viewer is from these.
+export function ackPayload(ptsUs, heldMs = 0) {
+  const b = new Uint8Array(10);
+  const v = new DataView(b.buffer);
+  v.setBigUint64(0, BigInt(Math.max(0, Math.round(ptsUs))));
+  v.setUint16(8, Math.max(0, Math.min(65535, Math.round(heldMs))));
+  return b;
+}
+
+// {ptsUs, heldMs}, or null.
+export function readAck(b) {
+  if (b.length < 8) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.length);
+  return { ptsUs: Number(v.getBigUint64(0)), heldMs: b.length >= 10 ? v.getUint16(8) : 0 };
 }
 
 export function readVideo(b) {
