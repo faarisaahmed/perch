@@ -101,6 +101,8 @@ test('desktop: capturing the mouse, as games do: the Mac\u2019s pointer moves by
   await page.waitFor(`document.getElementById('viewer').classList.contains('captured')`, { what: 'the page noticing the capture' });
   assert.equal(await page.eval(`document.getElementById('tbCapture').getAttribute('aria-pressed')`), 'true');
   assert.ok(await page.eval(`!!document.querySelector('#banners [data-id="capture"]')`), 'the "Press Esc to let go" note');
+  assert.match(await page.eval(`document.querySelector('#banners [data-id="capture"]').textContent`), /full screen/,
+    'out of full screen it says the browser keeps shortcuts like Ctrl+W');
   const n = await count(page);
   // Movement only: the page's pointer stays put while the Mac's moves. A tenth of the picture to the right, then a
   // long way up past the top edge, where the position stops but the movement still counts.

@@ -899,7 +899,7 @@ export class Viewer {
         if (this.captureNoted) return;
         this.captureNoted = true;
         this.banners.show('capture', { kind: 'info', icon: 'pointer', title: 'The mouse is captured.', body: this._captureHint(), dismissible: true });
-        this.captureNoteTimer = setTimeout(() => this.banners.hide('capture'), 5000);
+        this.captureNoteTimer = setTimeout(() => this.banners.hide('capture'), this.keysLocked ? 5000 : 9000);
         return;
       }
       this.banners.hide('capture');
@@ -1300,7 +1300,8 @@ export class Viewer {
     // Full screen in Chrome and Edge: the keyboard is locked, so Esc reaches the Mac and the mouse stays captured.
     if (this.keysLocked) return 'It moves only your Mac\u2019s pointer. Esc goes to your Mac; hold Esc to let go.';
     const esc = this.prefs.get('escToMac') ? 'Esc lets go (and goes to your Mac too)' : 'Press Esc to let go';
-    return `It moves only your Mac\u2019s pointer. ${esc}${this.prefs.get('captureOnClick') ? '; a click captures it again.' : '.'}`;
+    return `It moves only your Mac\u2019s pointer. ${esc}${this.prefs.get('captureOnClick') ? '; a click captures it again.' : '.'}` +
+      ` ${browserKeysNote(this.apple, 'your Mac')}`;
   }
 
   // A click on the picture captures the mouse ("Capture the mouse automatically"). That click is only for that, as
@@ -2023,4 +2024,12 @@ function blobToBase64(blob) {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(blob);
   });
+}
+
+// Outside full screen (and in Safari and Firefox even there) the browser keeps shortcuts like ⌘W, Ctrl+W and Ctrl+Tab
+// for itself: no page can have them. Chrome and Edge pass them on in full screen (Keyboard Lock API).
+function browserKeysNote(apple, there) {
+  const keys = apple ? '⌘W, ⌃Tab and the like' : 'Ctrl+W, Ctrl+Tab and the like';
+  if (!navigator.keyboard?.lock) return `This browser keeps ${keys} for itself; in Chrome or Edge, full screen sends them to ${there}.`;
+  return `Outside full screen the browser keeps ${keys} for itself; in full screen they go to ${there}.`;
 }

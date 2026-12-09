@@ -808,10 +808,13 @@ export class Viewer {
       this.root.classList.toggle('captured', locked);
       if (locked) {
         this._closeOverlays();
+        // In full screen Chrome and Edge lock the keyboard: Esc goes to the PC, and holding it lets go. Otherwise the
+        // browser keeps its own shortcuts (Ctrl+W, Ctrl+Tab), which is worth saying.
         this.banners.show('capture', { kind: 'info', icon: 'pointer', title: 'The mouse is captured.',
-          body: 'It moves only your PC’s pointer. Press Esc to let go.', dismissible: true });
+          body: this.keysLocked ? 'It moves only your PC’s pointer. Esc goes to your PC; hold Esc to let go.'
+            : `It moves only your PC’s pointer. Press Esc to let go. ${browserKeysNote(this.apple, 'your PC')}`, dismissible: true });
         clearTimeout(this.captureNoteTimer);
-        this.captureNoteTimer = setTimeout(() => this.banners.hide('capture'), 4000);
+        this.captureNoteTimer = setTimeout(() => this.banners.hide('capture'), this.keysLocked ? 4000 : 8000);
       } else {
         this.banners.hide('capture');
       }
@@ -2048,7 +2051,9 @@ export class Viewer {
     const req = el.requestFullscreen || el.webkitRequestFullscreen;
     Promise.resolve(req?.call(el, { navigationUI: 'hide' })).then(() => {
       // In full screen Chrome and Edge can pass every key to the page, even Ctrl+W and Esc (Keyboard Lock API).
-      navigator.keyboard?.lock?.().catch(() => {});
+      navigator.keyboard?.lock?.().then(() => {
+        this.keysLocked = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      }, () => {});
     }, () => {});
   }
 
@@ -2058,7 +2063,10 @@ export class Viewer {
     setIcon(b, full ? 'fullscreen-exit' : 'fullscreen');
     b.setAttribute('aria-label', full ? 'Leave full screen' : 'Full screen');
     b.title = full ? 'Leave full screen' : 'Full screen';
-    if (!full) navigator.keyboard?.unlock?.();
+    if (!full) {
+      navigator.keyboard?.unlock?.();
+      this.keysLocked = false;
+    }
     this.setView(this.view);
   }
 
@@ -2098,4 +2106,12 @@ function blobToBase64(blob) {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(blob);
   });
+}
+
+// Outside full screen (and in Safari and Firefox even there) the browser keeps shortcuts like ⌘W, Ctrl+W and Ctrl+Tab
+// for itself: no page can have them. Chrome and Edge pass them on in full screen (Keyboard Lock API).
+function browserKeysNote(apple, there) {
+  const keys = apple ? '⌘W, ⌃Tab and the like' : 'Ctrl+W, Ctrl+Tab and the like';
+  if (!navigator.keyboard?.lock) return `This browser keeps ${keys} for itself; in Chrome or Edge, full screen sends them to ${there}.`;
+  return `Outside full screen the browser keeps ${keys} for itself; in full screen they go to ${there}.`;
 }
