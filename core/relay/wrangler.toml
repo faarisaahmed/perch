@@ -35,3 +35,6 @@ command = "node build-site.mjs"
 [assets]
 directory = ".site"
 binding = "ASSETS"
+# connect.html is served as it is: the default redirect to /connect cost every visit a round trip (300 ms at a
+# 150 ms round trip, on top of everything else). Folders and /connect are still served, by src/index.js.
+html_handling = "none"

@@ -320,8 +320,20 @@ export default {
       return stub.fetch(new Request(`https://room/?role=${role}`, request));
     }
 
-    // The the project website, served from this relay too (wrangler.toml, [assets]).
-    if (env.ASSETS && !path.startsWith('/v1/')) return env.ASSETS.fetch(request);
+    // The project website, served from this relay too (wrangler.toml, [assets]). A file that exists never gets here;
+    // a folder is its index.html, and an address without .html (as the relay once redirected to) is that page.
+    if (env.ASSETS && !path.startsWith('/v1/')) {
+      const page = path.endsWith('/') ? `${path}index.html` : /\/[^/.]+$/.test(path) ? `${path}.html` : null;
+      if (page && (request.method === 'GET' || request.method === 'HEAD')) {
+        const res = await env.ASSETS.fetch(new Request(new URL(page + url.search, url), request));
+        if (res.status !== 404) return res;
+        // A folder named without its slash (/windows): to the folder, so its relative links work.
+        if (!path.endsWith('/') && (await env.ASSETS.fetch(new Request(new URL(`${path}/index.html`, url), request))).status !== 404) {
+          return Response.redirect(new URL(`${path}/${url.search}`, url).href, 307);
+        }
+      }
+      return env.ASSETS.fetch(request);
+    }
     return new Response('Not found', { status: 404 });
   },
 };

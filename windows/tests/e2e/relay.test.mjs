@@ -239,6 +239,11 @@ test('the relay is a rendezvous broker: Roost’s own MQTT client meets there, o
 });
 
 test('where only the relay gets through: a page it serves pairs and signs in, finding the PC through it alone', { skip }, async () => {
+  // Its pages are served as named, without a redirect (each cost a round trip), and the old addresses still work.
+  for (const [path, status] of [['/connect.html', 200], ['/connect', 200], ['/windows/connect.html', 200], ['/windows/connect', 200],
+    ['/', 200], ['/windows/', 200], ['/windows', 307], ['/nope', 404]]) {
+    assert.equal((await fetch(`${relayUrl}${path}`, { redirect: 'manual' })).status, status, path);
+  }
   // The Mac listens on the relay's broker as soon as the relay is set up (it was, in the first test).
   await app.waitFor(async () => (await app.call('state')).rendezvous.some(r => r.url.endsWith('/v1/mqtt') && r.connected),
     { what: 'the Mac on the relay’s broker' });
