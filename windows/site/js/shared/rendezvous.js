@@ -108,6 +108,15 @@ export class Rendezvous {
     return n;
   }
 
+  // Brokers whose first try is over, connected or not: waiting longer for one that failed gains nothing.
+  get settledCount() {
+    let n = 0;
+    for (const c of this.clients.values()) if (c.settled || c.client?.connected) n++;
+    return n;
+  }
+
+  isConnected(url) { return !!this.clients.get(url)?.client?.connected; }
+
   status() {
     return this.brokers.map(url => ({ url: brokerLogin(url)[0], connected: !!this.clients.get(url)?.client?.connected }));
   }
@@ -246,6 +255,7 @@ export class Rendezvous {
       onFirstConnect?.();
     }, (err) => {
       this.log(`rendezvous: ${err.message}`);
+      slot.settled = true;
       onFirstFail?.();
       this._retry(url);
     });

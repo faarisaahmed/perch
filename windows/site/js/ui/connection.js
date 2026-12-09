@@ -29,6 +29,11 @@ import { PROTO, MIN_PEER_PROTO, CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL 
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
 const BROKER_GRACE_MS = 2500;          // wait this long for the other message services before saying hello
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
+// ...but no sooner than this when no public address has turned up and the PC has a Worker relay to fall back on. Where
+// STUN gets through it answers in 15–55 ms; where a network blocks it (school and office networks) the browser keeps
+// asking for 10 s and more, and the answer waited all of GATHER_MAX_MS before going by the relay anyway (host.log:
+// three and a half seconds from offer to answer on every such sign-in, December 2026).
+const NO_PUBLIC_ADDRESS_MS = 1000;
 const GATHER_RELAY_MAX_MS = 6000;      // ...longer when the Mac sent a relay: reaching it over port 443 can be slow
 // Gathering "complete" waits for the slowest server's answer, but the answer only needs a way in from the internet:
 // sent this long after the first one turns up (a relay address when the Mac sent a relay, else this device's public
@@ -98,11 +103,12 @@ export class Connection {
   // the PC has one). allowLocalRelay: accept a loopback relay address (tests on this computer only).
   constructor({ route, hostId, sigKey, macName, pairId, guestId = null, guestSecret = null, label, brokers, iceServers, pin = null,
     certificate = null, log = () => {}, onStage = () => {}, PeerConnection = globalThis.RTCPeerConnection,
-    transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null }) {
+    transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null, macBroker = null }) {
     // early: {hello(), offer(first)} for a sign-in that starts at the meeting point (signin.js backupEarly): more for the
     // hello, and a look at the offer before connecting that may throw (a wrong password), which cancels with the PC.
+    // macBroker: the broker of the PC's own relay, as it named it last time; the PC is always there.
     Object.assign(this, { route, hostId, sigKey, macName, pairId, guestId, guestSecret, label, brokers, iceServers, pin, certificate,
-      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early });
+      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, macBroker });
     this.sid = toB64url(randomBytes(16));
     this.rdv = null;
     this.pc = null;
@@ -151,8 +157,12 @@ export class Connection {
       throw this._fail(new RoostError('brokers'));
     }
     this._check();
-    // A hello only reaches the PC through services both sides are connected to. Give the slower ones a moment.
-    for (let t = 0; t < BROKER_GRACE_MS && this.rdv.connectedCount < this.brokers.length; t += 100) await sleep(100);
+    // A hello only reaches the PC through services both sides are connected to. Give the slower ones a moment, but
+    // not one whose first try already failed, and none at all once the PC's own relay is reached: the PC is always
+    // there. On a network that blocks the public ones (their connections just hang) this was two and a half seconds
+    // of every sign-in.
+    for (let t = 0; t < BROKER_GRACE_MS && this.rdv.settledCount < this.brokers.length
+      && !(this.macBroker && this.rdv.isConnected(this.macBroker)); t += 100) await sleep(100);
     this._check();
 
     let gotReply;
@@ -360,8 +370,10 @@ export class Connection {
       const relayed = hasRelay(this.relayServers);
       await new Promise(resolve => {
         let grace = null;
-        const done = () => { clearTimeout(t); clearTimeout(grace); resolve(); };
+        const done = () => { clearTimeout(t); clearTimeout(grace); clearTimeout(guess); resolve(); };
         const t = setTimeout(done, relayed ? GATHER_RELAY_MAX_MS : GATHER_MAX_MS);
+        const fallback = this.relayOffer && this.transport === 'auto' && this.iceServers?.length;
+        const guess = !relayed && fallback ? setTimeout(() => { if (grace === null) done(); }, NO_PUBLIC_ADDRESS_MS) : null;
         pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') done(); });
         pc.addEventListener('icecandidate', ev => {
           const type = ev.candidate?.type ?? /typ (\w+)/.exec(ev.candidate?.candidate ?? '')?.[1];

@@ -291,7 +291,10 @@ async function runSession(app, target) {
   const run = app.run = {};
   const own = await app.ownBroker;
   if (app.run !== run) return; // cancelled, or another session started, while we waited
-  const known = mac?.relay && relayBase(mac.relay, { allowLocal: env.allowLocalRelay }) === mac.relay ? relayBroker(mac.relay) : null;
+  // (For the backup sign-in, the relay the PC of that name named last time.)
+  const lastBackup = route === 'backup' ? app.prefs.get('backupRelay') : null;
+  const named = mac?.relay ?? (lastBackup && lastBackup.name === target.macName ? lastBackup.relay : null);
+  const known = named && relayBase(named, { allowLocal: env.allowLocalRelay }) === named ? relayBroker(named) : null;
   const brokers = [...new Set([own, known, ...env.brokers].filter(Boolean))];
   // Backup sign-in: the password is checked at the meeting point, before connecting (signin.js backupEarly). If the
   // password library can't be had right now, it is checked over the connection instead, as before.
@@ -304,7 +307,7 @@ async function runSession(app, target) {
     guestId: target.guest?.guestId, guestSecret: target.guest?.guestSecret,
     certificate: target.quick?.cert ?? null,
     brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
-    transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
+    transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early, macBroker: known,
   });
   app.conn = conn;
   // Tests on this computer can't answer a microphone prompt, so they may ask for a generated tone instead.
@@ -333,6 +336,7 @@ async function runSession(app, target) {
     const relay = typeof ready.relay === 'string' && relayBase(ready.relay, { allowLocal: env.allowLocalRelay }) === ready.relay
       ? ready.relay : undefined;
     if (saved) saved = app.macs.update(saved.hostId, { name, lastUsed: Date.now(), relay }) || saved;
+    if (route === 'backup') app.prefs.set('backupRelay', relay ? { name: target.macName, relay } : null);
     // What "Reconnect" does later: a paired or known PC signs in with its passkey; backup asks for the password again.
     const again = route === 'guest' ? { route: 'guest', guest: target.guest }
       : saved ? { route: 'passkey', mac: saved } : { route: 'backup-form', macName: target.macName };

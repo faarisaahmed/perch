@@ -268,6 +268,58 @@ test('where only the relay gets through: a page it serves pairs and signs in, fi
   await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
 });
 
+// What school and office networks do (and why most real sessions go by the relay, host.log, December 2026): a STUN
+// server that never answers (one at a documentation address, 203.0.113.1, where nothing does), so no public address,
+// and public brokers whose connections hang (dropped, not refused).
+// The page has to see that quickly and go by the relay, not wait for things that will never come.
+test('a network that blocks WebRTC: signing in goes by the relay without waiting for what never comes', { skip: skip || !!DEPLOYED }, async (t) => {
+  const hang = createServer(() => {}); // accepts, never answers
+  await new Promise(r => hang.listen(0, '127.0.0.1', r));
+  try {
+    const origin = relayUrl.replace('127.0.0.1', 'localhost');
+    const q = `test=1&relaysite=1&stun=203.0.113.1:3478&brokers=${encodeURIComponent(`ws://127.0.0.1:${hang.address().port}/mqtt`)}`;
+    // The backup sign-in (PC name and password), as on a school Chromebook, without the 6-digit code: what is
+    // measured is the connection alone.
+    const opaque = await import('../../site/js/vendor/opaque/index.js');
+    await opaque.ready;
+    const password = 'amber-otter-quietly-sings-loud';
+    const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({ password });
+    const { registrationResponse } = await app.call('backupRegisterStart', registrationRequest);
+    const { registrationRecord } = opaque.client.finishRegistration({ clientRegistrationState, registrationResponse, password });
+    await app.call('backupRegisterFinish', registrationRecord);
+    await app.call('updateSettings', { codeWithBackup: false });
+    const { macName } = await app.call('state');
+    // Twice: the first sign-in learns the relay the PC names; from the second on the page knows the PC is there.
+    const times = [];
+    for (let i = 0; i < 2; i++) {
+      const page = await openPage(stack, `${origin}/windows/connect.html?${q}`, { name: `blocked-${i}` });
+      await page.waitScreen('home');
+      await page.click('#btnBackup');
+      await page.waitScreen('backup');
+      await page.eval(`document.getElementById('macName').value = ''`);
+      await page.click('#macName');
+      await page.type(macName);
+      await page.click('#password');
+      await page.type(password);
+      await sleep(500); // the page has looked for its own relay
+      const t0 = Date.now();
+      await page.click('#btnBackupGo');
+      await page.waitScreen('viewer', { timeoutMs: 20000 });
+      await page.waitFor(`document.getElementById('video').videoWidth > 16`, { timeoutMs: 15000, what: 'the picture' });
+      times.push(Date.now() - t0);
+      assert.equal(await page.eval(`window.__roost.conn.via`), 'relay', 'the viewer went by the relay');
+      assert.equal(await page.eval(`window.__roost.conn.relayWhy?.reason`), 'blocked', 'because the network looked blocked');
+      await page.click('#dkBye');
+      await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
+    }
+    t.diagnostic(`blocked network: ${times.join(' ms, then ')} ms from the password to the picture`);
+    assert.ok(times[1] < 2000, `${times[1]} ms to the picture the second time`);
+    await app.call('updateSettings', { codeWithBackup: true });
+  } finally {
+    hang.close();
+  }
+});
+
 test('saving the relay made its address one of this PC\u2019s sign-in sites, and the default for new pairing links', { skip }, async () => {
   const st = await app.call('state');
   const own = st.sites.find(x => x.origin === relayUrl);

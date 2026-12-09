@@ -20,7 +20,7 @@ export function pageEnv(loc = globalThis.location) {
     demo: local && q.get('demo') === '1',
     brokers,
     // In tests the PC and the browser are on the same computer; no public STUN server is needed (or wanted).
-    iceServers: test ? [] : ICE_SERVERS,
+    iceServers: test ? testStun(q) : ICE_SERVERS,
     // Tests: always use the PC's Worker relay (when it has one), and accept a relay on this computer.
     transport: test && q.get('transport') === 'relay' ? 'relay' : 'auto',
     allowLocalRelay: test,
@@ -28,4 +28,11 @@ export function pageEnv(loc = globalThis.location) {
     rpId: loc.hostname === RP_ID ? RP_ID : loc.hostname,
     params: q,
   };
+}
+
+// Tests: ?stun=<ip>:<port> asks a STUN server that never answers, as on a network that blocks what WebRTC needs (school
+// and office networks).
+function testStun(q) {
+  const m = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(q.get('stun') ?? '');
+  return m ? [{ urls: `stun:${m[1]}:${m[2]}` }] : [];
 }

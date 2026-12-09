@@ -16,6 +16,8 @@ export const MOUSE_SPEED = [0.2, 2], SCROLL_SPEED = [0.25, 3];
 export function defaultPrefs({ apple = false } = {}) {
   return {
     quality: DEFAULT_QUALITY, swapCtrlCmd: !apple, backupName: '', volume: 1, muted: false, stats: false,
+    // The relay the Mac named at the last backup sign-in, {name, relay}: where to find that Mac first next time.
+    backupRelay: null,
     captureOnClick: false, hideCursor: false,
     escToMac: true, // the Esc that lets go of a captured mouse goes on to the Mac too
     autoReconnect: true, // a session whose connection dropped connects again by itself
@@ -40,6 +42,7 @@ const CHECKS = {
   quality: v => (typeof v === 'string' && v in QUALITY ? v : undefined),
   swapCtrlCmd: bool,
   backupName: v => (typeof v === 'string' ? v.slice(0, 40) : undefined),
+  backupRelay: v => (v && typeof v === 'object' && typeof v.name === 'string' && typeof v.relay === 'string' ? { name: v.name.slice(0, 40), relay: v.relay.slice(0, 200) } : undefined),
   volume: range(0, 1),
   muted: bool, stats: bool, captureOnClick: bool, escToMac: bool, autoReconnect: bool, hideCursor: bool, tbAutoHide: bool,
   clipSync: bool, tbHideNoted: bool,

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { X509Certificate, sign, createHash } from 'node:crypto';
 import * as W from '../../site/js/shared/wsrelay.js';
-import { looksBlocked } from '../../site/js/ui/connection.js';
+import { looksBlocked, Connection } from '../../site/js/ui/connection.js';
 import { codecFromAnnexB } from '../../site/js/ui/relaymedia.js';
 import { bindingHash } from '../../site/js/shared/bind.js';
 
@@ -186,6 +186,51 @@ test('a network that blocks WebRTC: no public or relay candidate though STUN was
   assert.equal(looksBlocked(`v=0\r\n${host}${srflx}`, stun), false);
   assert.equal(looksBlocked(`v=0\r\n${host}${relay}`, stun), false);
   assert.equal(looksBlocked(`v=0\r\n${host}`, []), false, 'without STUN servers (tests) nothing is concluded');
+});
+
+// A stand-in RTCPeerConnection whose gathering never completes, offering the candidates it is given at those times.
+function gatheringPc(cands) {
+  return class extends EventTarget {
+    constructor() { super(); this.iceGatheringState = 'new'; this.localDescription = null; }
+    async setRemoteDescription() {}
+    getTransceivers() { return []; }
+    async createAnswer() { return { type: 'answer', sdp: 'v=0\r\n' }; }
+    async setLocalDescription(d) {
+      this.localDescription = { ...d };
+      this.iceGatheringState = 'gathering';
+      for (const [ms, line] of cands) setTimeout(() => {
+        this.localDescription.sdp += `a=${line}\r\n`;
+        this.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { candidate: line } }));
+      }, ms);
+    }
+    close() {}
+  };
+}
+
+test('gathering: a network that blocks STUN goes by the relay after a second, not three; elsewhere the public address is waited for', async () => {
+  const host = 'candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host generation 0';
+  const srflx = 'candidate:2 1 udp 1686052607 203.0.113.9 54321 typ srflx raddr 192.168.1.5 rport 54321';
+  const answer = async (cands, { relayOffer = 'offer', transport = 'auto' } = {}) => {
+    const conn = new Connection({ route: 'backup', brokers: [], iceServers: [{ urls: 'stun:stun.example.com' }], transport,
+      PeerConnection: gatheringPc(cands) });
+    conn.relayOffer = relayOffer;
+    conn.offerSdp = 'v=0\r\n';
+    const t0 = Date.now();
+    await conn._answer();
+    conn.pc.close();
+    return { ms: Date.now() - t0, blocked: looksBlocked(conn.answerSdp, conn.iceServers) };
+  };
+  // Blocked, with the PC's relay to fall back on: a second.
+  let r = await answer([[5, host]]);
+  assert.ok(r.ms >= 950 && r.ms < 1500, `${r.ms} ms`);
+  assert.equal(r.blocked, true);
+  // A public address after 600 ms (a slow STUN server): still in time, and a direct connection.
+  r = await answer([[5, host], [600, srflx]]);
+  assert.ok(r.ms >= 600 && r.ms < 900, `${r.ms} ms`);
+  assert.equal(r.blocked, false);
+  // No relay to fall back on: waiting longer is all there is (three seconds, as before).
+  r = await answer([[5, host]], { relayOffer: null });
+  assert.ok(r.ms >= 2900, `${r.ms} ms`);
 });
 
 test('the H.264 codec string comes from the SPS', () => {
