@@ -207,7 +207,9 @@ try {
   stack = await startStack();
   home = mkdtempSync(join(tmpdir(), 'perch-bench-'));
   const node = execFileSync('/bin/sh', ['-c', 'command -v node']).toString().trim();
-  perch = spawn(APP, ['--synthetic', '--echo-input', '--no-ui', ...(process.env.PERCH_E2E_APP ? [] : ['--node', node, '--host', HOST])], {
+  // PERCH_BENCH_SCREEN=1: this Mac's real screen (and sound) instead of the synthetic one: needs Screen Recording
+  // permission for whatever started this (the terminal).
+  perch = spawn(APP, [...(process.env.PERCH_BENCH_SCREEN ? [] : ['--synthetic']), '--echo-input', '--no-ui', ...(process.env.PERCH_E2E_APP ? [] : ['--node', node, '--host', HOST])], {
     env: {
       PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
       PERCH_TEST: '1', PERCH_HOME: home, PERCH_SECRETS: 'file', PERCH_BROKERS: stack.broker.url, PERCH_ICE: 'none',

@@ -26,6 +26,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The stream ended by itself (permission revoked, display gone...).
     public var onStop: ((Error) -> Void)?
     public var log: (String) -> Void = { _ in }
+    /// How long the parts of the last start() took, for the log.
+    public private(set) var startSteps = ""
 
     private var stream: SCStream?
     private var config: SCStreamConfiguration?
@@ -62,10 +64,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `sourceRect` (the display's own points, top-left origin) shows just that part of the display.
     public func start(displayID: UInt32, width: Int, height: Int, fps: Int, audio: Bool, excluding: [CGWindowID] = [],
                       sourceRect: CGRect? = nil) async throws {
+        let t0 = Date()
         let display = try await capturableDisplay(displayID)
         self.displayID = displayID
         let plain = SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
         let filter = excluding.isEmpty ? plain : (try await Self.filter(displayID: displayID, excluding: excluding)) ?? plain
+        let t1 = Date()
         let c = SCStreamConfiguration()
         c.width = width
         c.height = height
@@ -90,6 +94,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         try await s.startCapture()
         stream = s
         config = c
+        startSteps = "display \(Int(t1.timeIntervalSince(t0) * 1000))\(excluding.isEmpty ? "" : " less \(excluding.count) windows"), startCapture \(Int(Date().timeIntervalSince(t1) * 1000))"
         displayPointSize = CGSize(width: display.width, height: display.height)
     }
 

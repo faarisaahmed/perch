@@ -267,7 +267,11 @@ final class CaptureSession: @unchecked Sendable {
         catch { log("could not follow the window: \(error)") }
     }
 
+    /// How long the parts of start() took, for the log.
+    private(set) var startSteps = ""
+
     func start() async throws {
+        let t0 = Date()
         if request.audio {
             let pipeline = try AudioPipeline()
             pipeline.onPacket = { [weak self] pts, packet in self?.onAudio?(pts, packet) }
@@ -282,9 +286,11 @@ final class CaptureSession: @unchecked Sendable {
             cap.onAudio = { [weak self] sb in self?.audioArrived(sb) }
             cap.onStop = { [weak self] error in self?.onFailure?(error) }
             cap.log = log
+            let t1 = Date()
             try await cap.start(displayID: display.id, width: width, height: height, fps: request.fps, audio: request.audio,
                                 excluding: excluded, sourceRect: region)
             capturer = cap
+            startSteps = "sound \(Int(t1.timeIntervalSince(t0) * 1000)), \(cap.startSteps)"
         }
         videoQueue.sync { startRepeats() }
     }
@@ -653,9 +659,15 @@ public final class CaptureController: @unchecked Sendable {
                       "message": "Perch needs Screen Recording permission to show this Mac's screen."])
             return
         }
+        // How long each step of starting takes, for the log (a sign-in's first picture waits for all of them).
+        var took: [String] = []
+        var mark = Date()
+        func step(_ name: String) { let now = Date(); took.append("\(name) \(Int(now.timeIntervalSince(mark) * 1000))"); mark = now }
+        let began = mark
         await teardown()
+        step("stop")
         // Speakers to be kept quiet: the tap first, so not a moment of the Mac's sound reaches them.
-        if request.audio { ensureTap() }
+        if request.audio { ensureTap(); step("tap") }
         var session: CaptureSession?
         do {
             let s = try CaptureSession(request: request, display: display, region: region, windowID: request.window,
@@ -669,14 +681,18 @@ public final class CaptureController: @unchecked Sendable {
             s.onFailure = { [weak self, weak s] error in
                 DispatchQueue.main.async { if let self, let s { self.failed(s, error) } }
             }
+            step("encoder")
             try await s.start()
+            step("stream")
+            if !s.startSteps.isEmpty { took.append("(\(s.startSteps))") }
             let (kbps, sound, tapped) = lock.withLock { () -> (Int?, AudioLevels, Bool) in
                 current = s; startedAt = Date(); return (pendingKbps, levels, tapper != nil)
             }
             s.setLevels(sound)
             s.setTapFed(tapped)
             if let kbps { s.setBitrate(kbps: kbps) }
-            log("capture started: display \(display.id) at \(s.width)x\(s.height), \(request.fps) fps, \(request.kbps) kbit/s\(Self.capNote(request)), audio \(request.audio)")
+            log("capture started: display \(display.id) at \(s.width)x\(s.height), \(request.fps) fps, \(request.kbps) kbit/s\(Self.capNote(request)), audio \(request.audio) "
+                + "(\(Int(Date().timeIntervalSince(began) * 1000)) ms: \(took.joined(separator: ", ")))")
             emitStarted(s)
         } catch {
             await session?.stop()
