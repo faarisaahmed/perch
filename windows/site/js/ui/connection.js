@@ -33,6 +33,13 @@ const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE
 // asking for 10 s and more, and the answer waited all of GATHER_MAX_MS before going by the relay anyway (host.log:
 // three and a half seconds from offer to answer on every such sign-in, December 2026).
 const NO_PUBLIC_ADDRESS_MS = 1000;
+// Where the last sign-in from this browser found the network blocking direct connections (most often the same school
+// or office network again), only this long: where STUN gets through, its answer comes in 15–55 ms. On such a network
+// every sign-in waited the whole NO_PUBLIC_ADDRESS_MS before going by the relay (host.log, December 2026).
+const NO_PUBLIC_ADDRESS_AGAIN_MS = 200;
+// A public address that turns up after the answer went by the relay anyway: the network wasn't blocked, only slow,
+// and the next sign-in waits for it as usual. Listened for this long.
+const LATE_ADDRESS_MS = 3000;
 const GATHER_RELAY_MAX_MS = 6000;      // ...longer when the Mac sent a relay: reaching it over port 443 can be slow
 // Gathering "complete" waits for the slowest server's answer, but the answer only needs a way in from the internet:
 // sent this long after the first one turns up (a relay address when the Mac sent a relay, else this device's public
@@ -103,11 +110,14 @@ export class Connection {
   // the PC has one). allowLocalRelay: accept a loopback relay address (tests on this computer only).
   constructor({ route, hostId, sigKey, macName, pairId, guestId = null, guestSecret = null, label, brokers, iceServers, pin = null,
     certificate = null, log = () => {}, onStage = () => {}, PeerConnection = globalThis.RTCPeerConnection,
-    transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null }) {
+    transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null,
+    blockedBefore = false, onNetwork = () => {} }) {
     // early: {hello(), offer(first)} for a sign-in that starts at the meeting point (signin.js backupEarly): more for the
     // hello, and a look at the offer before connecting that may throw (a wrong password), which cancels with the PC.
     Object.assign(this, { route, hostId, sigKey, macName, pairId, guestId, guestSecret, label, brokers, iceServers, pin, certificate,
-      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early });
+      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork });
+    // blockedBefore: the last sign-in found this network blocking direct connections; onNetwork(blocked) is told what
+    // this one found, for the next.
     this.sid = toB64url(randomBytes(16));
     this.rdv = null;
     this.pc = null;
@@ -184,34 +194,41 @@ export class Connection {
       throw this._fail(new RoostError('refuse', { reason: first.reason, retryAfter: first.retryAfter, hv: first.hv }));
     }
     if (!(Number(first.pv) >= MIN_PEER_PROTO) || typeof first.sdp !== 'string') throw this._fail(new RoostError('old-mac'));
-    if (this.early) {
+    this.hv = first.hv;
+    this.caps = Array.isArray(first.caps) ? first.caps.filter(c => typeof c === 'string') : [];
+    this.offerSdp = first.sdp;
+    // The Mac's own relay (if its owner set one up), for networks that block direct connections.
+    this.relayServers = cleanIceServers(first.iceServers);
+    this.relayOffer = typeof first.ws === 'string' && relayMediaSupported() ? first.ws : null;
+    // A sign-in started at the meeting point (the backup password) has its slow step here: finishing the password
+    // check, about 140 ms on a recent Mac and several times that on a school Chromebook. It runs while this device's
+    // addresses are being gathered, which is waiting on the network, rather than before it (_answer).
+    const early = this.early ? async () => {
       try {
         await this.early.offer(first);
       } catch (e) {
-        // Wrong (the password): say so to the PC, which frees the place this sign-in held, and stop before connecting.
+        // Wrong (the password): say so to the Mac, which frees the place this sign-in held, and stop before connecting.
         await this.rdv.send(topic, key, { t: 'cancel', sid: this.sid, reason: e?.kind ?? 'cancelled' }).catch(() => {});
-        throw this._fail(e instanceof RoostError ? e : new RoostError('unexpected', { message: e?.message }));
+        throw this._fail(e instanceof PerchError ? e : new PerchError('unexpected', { message: e?.message }));
       }
-    }
-    this.hv = first.hv;
-    this.caps = Array.isArray(first.caps) ? first.caps.filter(c => typeof c === 'string') : [];
+    } : null;
 
     this.onStage('connecting');
-    this.offerSdp = first.sdp;
-    // The PC's own relay (if its owner set one up), for networks that block direct connections.
-    this.relayServers = cleanIceServers(first.iceServers);
-    this.relayOffer = typeof first.ws === 'string' && relayMediaSupported() ? first.ws : null;
     if (this.relayOffer && this.transport === 'relay') {
       this.relayWhy = { reason: 'asked' };
+      await early?.();
       await this._answerRelay();
     } else {
-      await this._answer();
+      await this._answer({ whileGathering: early });
       if (this.relayOffer && this.transport === 'auto' && looksBlocked(this.answerSdp, this.iceServers)) {
         // Not even a STUN server answered: this network blocks what WebRTC needs. Don't wait for it to fail.
         this.log('this network seems to block direct connections: using the PC’s Worker relay');
         this.relayWhy = { reason: 'blocked', cands: candidateCounts(this.answerSdp) };
-        this._dropPeerConnection();
+        this.onNetwork(true);
+        this._dropPeerConnection({ listen: true });
         await this._answerRelay();
+      } else if (/ typ srflx\b/.test(this.answerSdp)) {
+        this.onNetwork(false);
       }
     }
     // view: 1 says this page reports its screen size the moment it is signed in, so the first picture may wait for it.
@@ -326,7 +343,7 @@ export class Connection {
 
   // --- internals ---
 
-  async _answer() {
+  async _answer({ whileGathering = null } = {}) {
     let pc;
     try {
       pc = this.pc = new this.PeerConnection({
@@ -363,14 +380,16 @@ export class Connection {
     }
     this._check();
     // No trickle ICE: the answer has to carry every candidate, so wait for gathering (but never too long).
+    let gathered = null;
     if (pc.iceGatheringState !== 'complete') {
       const relayed = hasRelay(this.relayServers);
-      await new Promise(resolve => {
+      gathered = new Promise(resolve => {
         let grace = null;
         const done = () => { clearTimeout(t); clearTimeout(grace); clearTimeout(guess); resolve(); };
         const t = setTimeout(done, relayed ? GATHER_RELAY_MAX_MS : GATHER_MAX_MS);
         const fallback = this.relayOffer && this.transport === 'auto' && this.iceServers?.length;
-        const guess = !relayed && fallback ? setTimeout(() => { if (grace === null) done(); }, NO_PUBLIC_ADDRESS_MS) : null;
+        const guess = !relayed && fallback ? setTimeout(() => { if (grace === null) done(); },
+          this.blockedBefore ? NO_PUBLIC_ADDRESS_AGAIN_MS : NO_PUBLIC_ADDRESS_MS) : null;
         pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') done(); });
         pc.addEventListener('icecandidate', ev => {
           const type = ev.candidate?.type ?? /typ (\w+)/.exec(ev.candidate?.candidate ?? '')?.[1];
@@ -378,6 +397,10 @@ export class Connection {
         });
       });
     }
+    if (whileGathering) {
+      try { await whileGathering(); } catch (e) { this._dropPeerConnection(); throw e; }
+    }
+    await gathered;
     this._check();
     this.answerSdp = pc.localDescription.sdp;
   }
@@ -479,15 +502,23 @@ export class Connection {
   }
 
   // The WebRTC answer was made but won't be used (the relay was chosen instead).
-  _dropPeerConnection() {
+  // listen: keep gathering a moment longer, for a public address that was only slow to come (LATE_ADDRESS_MS).
+  _dropPeerConnection({ listen = false } = {}) {
     const pc = this.pc;
     this.pc = null;
     if (!pc) return;
     pc.ontrack = pc.ondatachannel = pc.onconnectionstatechange = null;
-    try { pc.close(); } catch {}
     this.stream = null;
     this.audioLine = null;
     this.channels = {};
+    const close = () => { clearTimeout(timer); try { pc.close(); } catch {} };
+    const timer = listen ? setTimeout(close, LATE_ADDRESS_MS) : null;
+    if (!listen) return close();
+    pc.addEventListener('icecandidate', ev => {
+      const type = ev.candidate?.type ?? /typ (\w+)/.exec(ev.candidate?.candidate ?? '')?.[1];
+      if (type === 'srflx') { this.log('a public address turned up after all: next time, waiting for it as usual'); this.onNetwork(false); close(); }
+    });
+    pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') close(); });
   }
 
   _adoptChannel(ch) {

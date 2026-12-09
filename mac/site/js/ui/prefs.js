@@ -21,6 +21,8 @@ export function defaultPrefs({ apple = false } = {}) {
     // What this device's link carried last time, {kbps, via, at} (viewer.js _rememberLink): where the picture starts.
     linkRoom: null,
     lastView: null,
+    // When this browser's network last looked blocked to direct connections (ms since 1970), or 0 (connection.js).
+    netBlocked: 0,
     captureOnClick: false, hideCursor: false,
     escToMac: true, // the Esc that lets go of a captured mouse goes on to the Mac too
     autoReconnect: true, // a session whose connection dropped connects again by itself
@@ -47,6 +49,7 @@ const CHECKS = {
   backupName: v => (typeof v === 'string' ? v.slice(0, 40) : undefined),
   lastView: v => (v && typeof v.name === 'string' && typeof v.geo === 'string' && Number.isFinite(v.edge) ? { name: v.name.slice(0, 64), geo: v.geo.slice(0, 64), edge: v.edge } : undefined),
   linkRoom: v => (v && Number.isFinite(v.kbps) && v.kbps > 0 && typeof v.via === 'string' && Number.isFinite(v.at) ? { kbps: v.kbps, via: v.via, at: v.at } : undefined),
+  netBlocked: v => (Number.isFinite(v) && v >= 0 ? v : undefined),
   backupRelay: v => (v && typeof v === 'object' && typeof v.name === 'string' && typeof v.relay === 'string' ? { name: v.name.slice(0, 40), relay: v.relay.slice(0, 200) } : undefined),
   volume: range(0, 1),
   muted: bool, stats: bool, captureOnClick: bool, escToMac: bool, autoReconnect: bool, hideCursor: bool, tbAutoHide: bool,

@@ -233,6 +233,53 @@ test('gathering: a network that blocks STUN goes by the relay after a second, no
   assert.ok(r.ms >= 2900, `${r.ms} ms`);
 });
 
+test('gathering: a network found blocked last time is given 200 ms, not a second; the password\'s slow step runs meanwhile', async () => {
+  const host = 'candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host generation 0';
+  const srflx = 'candidate:2 1 udp 1686052607 203.0.113.9 54321 typ srflx raddr 192.168.1.5 rport 54321';
+  const answer = async (cands, { blockedBefore = false, slowMs = 0 } = {}) => {
+    const seen = [];
+    const conn = new Connection({ route: 'backup', brokers: [], iceServers: [{ urls: 'stun:stun.example.com' }],
+      PeerConnection: gatheringPc(cands), blockedBefore, onNetwork: b => seen.push(b) });
+    conn.relayOffer = 'offer';
+    conn.offerSdp = 'v=0\r\n';
+    const t0 = Date.now();
+    // The password check, as on a slow computer: it holds the page that long, and doesn't wait on the network.
+    await conn._answer({ whileGathering: slowMs ? async () => { const end = Date.now() + slowMs; while (Date.now() < end); } : null });
+    const ms = Date.now() - t0;
+    conn.pc.close();
+    return { ms, blocked: looksBlocked(conn.answerSdp, conn.iceServers), seen };
+  };
+  let r = await answer([[5, host]], { blockedBefore: true });
+  assert.ok(r.ms >= 190 && r.ms < 450, `${r.ms} ms`);
+  assert.equal(r.blocked, true);
+  // Where STUN gets through after all, its address is in time even so.
+  r = await answer([[5, host], [40, srflx]], { blockedBefore: true });
+  assert.ok(r.ms < 300, `${r.ms} ms`);
+  assert.equal(r.blocked, false);
+  // A 600 ms password check and a blocked network: a second in all, not 1.6 s.
+  r = await answer([[5, host]], { slowMs: 600 });
+  assert.ok(r.ms >= 950 && r.ms < 1400, `${r.ms} ms`);
+  // ...and with the network remembered: the password check is all that's waited for.
+  r = await answer([[5, host]], { slowMs: 600, blockedBefore: true });
+  assert.ok(r.ms >= 600 && r.ms < 900, `${r.ms} ms`);
+});
+
+test('a network that looked blocked is remembered, and forgotten when a public address turns up late or next time', async () => {
+  const host = 'candidate:1 1 udp 2122260223 192.168.1.5 54321 typ host generation 0';
+  const srflx = 'candidate:2 1 udp 1686052607 203.0.113.9 54321 typ srflx raddr 192.168.1.5 rport 54321';
+  const seen = [];
+  const conn = new Connection({ route: 'backup', brokers: [], iceServers: [{ urls: 'stun:stun.example.com' }],
+    PeerConnection: gatheringPc([[5, host], [1200, srflx]]), onNetwork: b => seen.push(b), log: () => {} });
+  conn.relayOffer = 'offer';
+  conn.offerSdp = 'v=0\r\n';
+  await conn._answer();
+  assert.equal(looksBlocked(conn.answerSdp, conn.iceServers), true, 'nothing public after a second');
+  conn.onNetwork(true);
+  conn._dropPeerConnection({ listen: true });
+  await new Promise(r => setTimeout(r, 400));
+  assert.deepEqual(seen, [true, false], 'the public address that came late says the network is not blocked');
+});
+
 test('acks: the newest frame and how long it waited, and an older 8-byte ack read as no wait', () => {
   assert.deepEqual(W.readAck(W.ackPayload(123456789, 42)), { ptsUs: 123456789, heldMs: 42 });
   assert.deepEqual(W.readAck(W.ackPayload(5, 1e9)), { ptsUs: 5, heldMs: 65535 });

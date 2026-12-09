@@ -308,6 +308,7 @@ test('a network that blocks WebRTC: signing in goes by the relay without waiting
       times.push(Date.now() - t0);
       assert.equal(await page.eval(`window.__perch.conn.via`), 'relay', 'the viewer went by the relay');
       assert.equal(await page.eval(`window.__perch.conn.relayWhy?.reason`), 'blocked', 'because the network looked blocked');
+      assert.ok(await page.eval(`Date.now() - window.__perch.prefs.get('netBlocked') < 60000`), 'and remembers it for the next sign-in');
       await page.click('#tbBye');
       await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
     }

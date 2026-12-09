@@ -19,6 +19,9 @@ import { normalizeMacName, isMacName } from '../shared/rendezvous.js';
 import { relayBase, relayBroker } from '../shared/wsrelay.js';
 import { startEmbers } from '../shared/ember.js';
 
+// A network found blocking direct connections is remembered this long (connection.js NO_PUBLIC_ADDRESS_AGAIN_MS).
+const NET_BLOCKED_MS = 7 * 24 * 3600 * 1000;
+
 const $ = id => document.getElementById(id);
 
 export function start() {
@@ -308,6 +311,8 @@ async function runSession(app, target) {
     certificate: target.quick?.cert ?? null,
     brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
     transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
+    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS,
+    onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
   });
   app.conn = conn;
   // Tests on this computer can't answer a microphone prompt, so they may ask for a generated tone instead.

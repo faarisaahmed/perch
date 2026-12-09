@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'cc0b305a2f185b21',
+    'version': 'baecf6deb2a5ef41',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -24,13 +24,13 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
       'js/connect.js': '90ff2068fd7a412e',
-      'js/ui/app.js': 'ea90351791aa3659',
+      'js/ui/app.js': '827481845bc996a9',
       'js/ui/env.js': '1d181bcf8ad24ce3',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
-      'js/ui/prefs.js': '2727d9d2aec2d5cb',
+      'js/ui/prefs.js': 'b6a2edab6607529e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '96c396551c7b1374',
-      'js/ui/connection.js': 'e42f4f0f80a8f1f4',
+      'js/ui/connection.js': '04fee105e703dc91',
       'js/ui/signin.js': '135db4dc45a0ab86',
       'js/ui/screens.js': 'be74215157d4ecd9',
       'js/ui/passkey.js': '542a1e96312b18e7',
@@ -67,7 +67,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'b827b94554072302',
+    'version': '73c19cf8fb747974',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -78,13 +78,13 @@ const PAGES = {
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
       'windows/js/connect.js': '379c1c8f6cedcb4d',
-      'windows/js/ui/app.js': '4f3bfb43380e31d2',
+      'windows/js/ui/app.js': '26c853e8513a264d',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
-      'windows/js/ui/prefs.js': 'd6c105828be6f2fc',
+      'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '9aad8da10f03e2af',
-      'windows/js/ui/connection.js': '0e6b8e5032f85bd2',
+      'windows/js/ui/connection.js': '2f502833f0f2b19d',
       'windows/js/ui/signin.js': '5a9bf865c44673a4',
       'windows/js/ui/screens.js': '6660e2fdbf3f6408',
       'windows/js/ui/passkey.js': 'd9f5eb50957f1069',

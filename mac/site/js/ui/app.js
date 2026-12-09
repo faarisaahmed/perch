@@ -278,6 +278,8 @@ async function runSession(app, target) {
     certificate: target.quick?.cert ?? null,
     brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
     transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
+    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS,
+    onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
   });
   app.conn = conn;
   // Tests on this computer can't answer a microphone prompt, so they may ask for a generated tone instead.
@@ -389,6 +391,8 @@ function showMessage(app, m, target) {
 // Reconnecting by itself after the connection dropped: the Mac may not be reachable yet (this device's network just
 // came back, the Mac's is still waking up), so a few more tries, further apart, before saying so.
 const AUTO_RETRY_KINDS = new Set(['timeout', 'brokers', 'webrtc', 'lost']);
+// A network found blocking direct connections is remembered this long (connection.js NO_PUBLIC_ADDRESS_AGAIN_MS).
+const NET_BLOCKED_MS = 7 * 24 * 3600 * 1000;
 const AUTO_RETRY_MS = [3000, 8000, 15000];
 
 function retryLater(app, target, e) {

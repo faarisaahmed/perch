@@ -17,6 +17,8 @@ export function defaultPrefs({ apple = false } = {}) {
     // What this device's link carried last time, {kbps, via, at} (viewer.js _rememberLink): where the picture starts.
     linkRoom: null,
     lastView: null,
+    // When this browser's network last looked blocked to direct connections (ms since 1970), or 0 (connection.js).
+    netBlocked: 0,
     captureOnClick: false, hideCursor: false, touchpad: false,
     // The Dock: where it sits (one of dock.js ANCHORS), what it does when not in use ('stay', 'orb' or 'hide'), whether
     // the picture keeps clear of it, and whether it was shrunk to the orb by hand. null: the device decides (a mouse:
@@ -46,6 +48,7 @@ export class Prefs {
         if (lv && typeof lv.name === 'string' && typeof lv.geo === 'string' && Number.isFinite(lv.edge)) this.values.lastView = { name: lv.name.slice(0, 64), geo: lv.geo.slice(0, 64), edge: lv.edge };
         const lr = saved.linkRoom;
         if (lr && Number.isFinite(lr.kbps) && lr.kbps > 0 && typeof lr.via === 'string' && Number.isFinite(lr.at)) this.values.linkRoom = { kbps: lr.kbps, via: lr.via, at: lr.at };
+        if (Number.isFinite(saved.netBlocked) && saved.netBlocked >= 0) this.values.netBlocked = saved.netBlocked;
         const br = saved.backupRelay;
         if (br && typeof br.name === 'string' && typeof br.relay === 'string') this.values.backupRelay = { name: br.name.slice(0, 40), relay: br.relay.slice(0, 200) };
         if (Number.isFinite(saved.volume)) this.values.volume = Math.min(1, Math.max(0, saved.volume));
