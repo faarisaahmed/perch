@@ -26,9 +26,9 @@ export const UA = {
 };
 
 // Everything one test file needs. close() stops all of it (Chrome, server, broker) and deletes the profile.
-export async function startStack({ broker = true } = {}) {
+export async function startStack({ broker = true, site } = {}) {
   mkdirSync(OUT, { recursive: true });
-  const server = await serveSite();
+  const server = await serveSite({ site });
   const brk = broker ? await startBroker() : null;
   const profile = mkdtempSync(path.join(tmpdir(), 'perch-site-chrome-'));
   const launch = () => launchChrome({

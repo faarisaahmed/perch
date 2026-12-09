@@ -1,0 +1,61 @@
+// The service worker's copy of the connect page's files (site/sw.js, written by core/preload.mjs): later visits take
+// them from the copy, and a new version of the website is used at once, never held back by the copy. On a copy of
+// the website that this test changes as a release would. Headless Chrome; ?sw=1 because this is http://127.0.0.1.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { startStack, openPage, sleep } from './lib/browser.mjs';
+import { SITE } from './lib/server.mjs';
+import { build, withStamp, serviceWorker } from '../../../core/preload.mjs';
+
+const site = mkdtempSync(path.join(tmpdir(), 'perch-sw-site-'));
+cpSync(SITE, site, { recursive: true });
+let stack;
+test.before(async () => { stack = await startStack({ broker: false, site }); });
+test.after(async () => { await stack?.close(); rmSync(site, { recursive: true, force: true }); });
+
+const HOME = `(() => { const h = document.getElementById('s-home'); return !!h && !h.hidden && !!document.querySelector('#s-home button'); })()`;
+
+// Opens the connect page; resolves to the website requests it made (not counting those the copy answered).
+async function visit(page) {
+  const from = stack.server.requests.length;
+  await page.goto(`${stack.base}connect.html?sw=1`);
+  await page.waitFor(HOME, { what: 'the home screen' });
+  await sleep(1500); // the worker settles: a new one installs, fills its copy
+  return stack.server.requests.slice(from).filter(r => r.startsWith('GET '));
+}
+
+test('later visits come from the copy; a new version of the website is used at once, then copied', async () => {
+  const page = await openPage(stack, 'about:blank', { name: 'sw' });
+  const first = await visit(page);
+  assert.ok(first.some(r => r.endsWith('/js/ui/app.js')), 'the first visit fetches the files');
+  assert.equal(await page.eval(`String(!!navigator.serviceWorker.controller)`), 'true', 'the worker took over');
+
+  const again = await visit(page);
+  assert.ok(again.includes('GET /connect.html'), 'the page itself still comes from the website');
+  const scripts = again.filter(r => r.endsWith('.js') && !r.endsWith('/sw.js'));
+  assert.deepEqual(scripts, [], 'its scripts come from the copy');
+
+  // A new version: one module changes, and the page's stamp and the worker with it (node core/preload.mjs).
+  appendFileSync(path.join(site, 'js/ui/messages.js'), '\nexport const RELEASED = 2;\n');
+  const b = build(site);
+  writeFileSync(path.join(site, 'connect.html'), withStamp(readFileSync(path.join(site, 'connect.html'), 'utf8'), b.version));
+  writeFileSync(path.join(site, 'sw.js'), serviceWorker({ mac: b }));
+  const update = await visit(page);
+  assert.ok(update.includes('GET /js/ui/messages.js'), 'the changed module comes from the website at once');
+  assert.ok(update.includes('GET /js/ui/app.js'), 'and so does the rest: never a mix of versions');
+  assert.equal(await page.eval(`import('./js/ui/messages.js').then(m => String(m.RELEASED))`), '2', 'the new version runs');
+
+  // Meanwhile the new worker came (asked for by the old one when it saw the new page), and copied the new version.
+  const copied = await page.waitFor(`caches.keys().then(async ks => {
+    const k = ks.find(k => k.endsWith('-${b.version}'));
+    return !!k && (await (await caches.open(k)).keys()).length >= ${Object.keys(b.files).length - 1};
+  })`, { timeoutMs: 10000, what: 'the new version copied' }).catch(() => false);
+  assert.ok(copied, 'the new version is copied without waiting for another visit');
+  const after = await visit(page);
+  assert.deepEqual(after.filter(r => r.endsWith('.js') && !r.endsWith('/sw.js')), [], 'then the new version comes from the copy');
+  assert.equal(await page.eval(`import('./js/ui/messages.js').then(m => String(m.RELEASED))`), '2');
+  assert.deepEqual(page.problems(), []);
+});

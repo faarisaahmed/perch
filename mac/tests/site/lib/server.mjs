@@ -16,12 +16,13 @@ const TYPES = {
   '.wasm': 'application/wasm', '.sh': 'text/plain; charset=utf-8', '.webp': 'image/webp',
 };
 
-export function serveSite({ port = 0 } = {}) {
+// site: another copy of the website to serve instead (tests/site/sw.browser.test.mjs changes one, as a new version would).
+export function serveSite({ port = 0, site = SITE } = {}) {
   const requests = [];
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     requests.push(`${req.method} ${url.pathname}`);
-    let root = SITE;
+    let root = site;
     let p = decodeURIComponent(url.pathname);
     if (p.startsWith('/__test/')) { root = FIXTURES; p = p.slice('/__test'.length); }
     if (p.endsWith('/')) p += 'index.html';

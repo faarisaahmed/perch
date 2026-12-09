@@ -1,7 +1,127 @@
-// The service worker that lets Perch be added to a phone's home screen and opened like an app (js/platform.js
-// registers it). It caches nothing: every page and file still comes fresh from the website, so an update is never
-// held back. It only answers when a page can't be loaded at all, with a short note instead of the browser's own
-// error page.
+// The service worker: lets Perch be added to a phone's home screen and opened like an app (js/platform.js registers
+// it), answers a page that can't be loaded at all with a short note instead of the browser's own error page, and
+// keeps a copy of the connect pages' files. Written by core/preload.mjs from core/sw.template.js: edit that, not
+// mac/site/sw.js. One worker for both websites: Roost's pages (windows/) register this one.
+//
+// The copy is never ahead of or behind the website, so an update is never held back. Each connect page is still
+// fetched from the website on every visit, and says which version of its files it needs (<meta name="perch-build">,
+// a hash of them all). Only when that is the version this worker was written for do that page's files come from the
+// copy; otherwise everything comes from the website as before (and the browser fetches the new worker meanwhile). A
+// file goes into the copy only if its hash is the one listed here.
+//
+// Without it, a repeat visit asked the website about each of the page's ~46 files before showing anything: 440 ms at
+// a 150 ms round trip on a relay's site (which says to check every time), and the same on GitHub Pages once its
+// 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
+const PAGES = {
+  'connect.html': {
+    'version': 'efbe6c7a214909bb',
+    'files': {
+      'img/icon.svg': '7c1bc6f40ab04584',
+      'app.webmanifest': 'f41b3b617a41d76a',
+      'img/apple-touch-icon.png': '0b462695cbc92f58',
+      'css/perch.css': '49922b95b60a6021',
+      'css/connect.css': 'a0fe868e4c0cdd0b',
+      'css/platform.css': 'a81024046cd583f3',
+      'js/platform.js': '0c5a35b6260841e4',
+      'js/connect.js': '90ff2068fd7a412e',
+      'js/ui/app.js': 'ea90351791aa3659',
+      'js/ui/env.js': '1d181bcf8ad24ce3',
+      'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
+      'js/ui/prefs.js': '2727d9d2aec2d5cb',
+      'js/ui/device.js': 'a12f18f9118a8f74',
+      'js/ui/pairlink.js': '96c396551c7b1374',
+      'js/ui/connection.js': 'e42f4f0f80a8f1f4',
+      'js/ui/signin.js': '135db4dc45a0ab86',
+      'js/ui/screens.js': 'be74215157d4ecd9',
+      'js/ui/passkey.js': '542a1e96312b18e7',
+      'js/ui/quick.js': '7c0c3918fa07a9b5',
+      'js/ui/messages.js': '57441a97efa81f32',
+      'js/ui/icons.js': '56100b5ee9e5faac',
+      'js/blank.js': '5e5a8efe7b050cea',
+      'js/viewer/viewer.js': '070334e585d975fe',
+      'js/shared/bytes.js': 'f0ce629981fbdbde',
+      'js/shared/rendezvous.js': 'adfe0b50fc3333cd',
+      'js/shared/wsrelay.js': 'c6c7329b255a6ea3',
+      'js/shared/cipher.js': 'fd8d8723d7950af1',
+      'js/shared/proto.js': 'ab48d9418b706c62',
+      'js/shared/relay.js': '96664e385e30aa91',
+      'js/ui/relaymedia.js': '8d6e46fae9b29eb9',
+      'js/shared/bind.js': '3fa2012930058b3f',
+      'js/viewer/lastview.js': '81317eb2f8bb8520',
+      'js/viewer/pointer.js': 'f016aea1d330da69',
+      'js/viewer/keyboard.js': '61fe5d8b72403dd5',
+      'js/viewer/banners.js': '852ee82b1337fb7d',
+      'js/viewer/stats.js': '968558226d4c2234',
+      'js/viewer/coords.js': '4c2aadbad932c463',
+      'js/viewer/displays.js': '0c81eed60cfe0cf3',
+      'js/viewer/keys.js': '9cbad713c2cfcc0d',
+      'js/viewer/shortcuts.js': '923f8413f0b06210',
+      'js/shared/mqtt.js': 'e483729ffdaff941',
+      'js/shared/crypto.js': 'bdd38da62623e647',
+      'js/shared/product.js': '31d36a0ec00a5e2d',
+      'js/viewer/wheel.js': 'f07de8581b23a5d1',
+      'js/viewer/touch.js': '15c1add990747463',
+      'js/viewer/clicks.js': 'fd48e60b52579f9b',
+      'js/shared/route.js': '3c44d5404f203e38'
+    }
+  },
+  'windows/connect.html': {
+    'version': '794e4b3211909174',
+    'files': {
+      'windows/img/icon.svg': '4b5e1119b2797e1a',
+      'windows/app.webmanifest': '8d76459d144faf50',
+      'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
+      'windows/css/roost.css': '792c9a5d162517e0',
+      'windows/css/connect.css': 'fe273501c95610ca',
+      'windows/css/viewer.css': 'a8e0813539ed9a8a',
+      'windows/css/platform.css': 'a81024046cd583f3',
+      'windows/js/platform.js': '0c5a35b6260841e4',
+      'windows/js/connect.js': '379c1c8f6cedcb4d',
+      'windows/js/ui/app.js': '4f3bfb43380e31d2',
+      'windows/js/ui/env.js': 'e7a45207aba6d25e',
+      'windows/js/ui/macs.js': 'e71731168e9c2759',
+      'windows/js/ui/prefs.js': 'd6c105828be6f2fc',
+      'windows/js/ui/device.js': 'a12f18f9118a8f74',
+      'windows/js/ui/pairlink.js': '9aad8da10f03e2af',
+      'windows/js/ui/connection.js': '0e6b8e5032f85bd2',
+      'windows/js/ui/signin.js': '5a9bf865c44673a4',
+      'windows/js/ui/screens.js': '6660e2fdbf3f6408',
+      'windows/js/ui/passkey.js': 'd9f5eb50957f1069',
+      'windows/js/ui/quick.js': 'f3b3088c8bcfca8f',
+      'windows/js/ui/messages.js': '871758b0038b2628',
+      'windows/js/ui/icons.js': '728f654cdf4d8202',
+      'windows/js/blank.js': 'd3315722cb82dee3',
+      'windows/js/viewer/viewer.js': '7e23f27a2970e07c',
+      'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
+      'windows/js/shared/rendezvous.js': 'adfe0b50fc3333cd',
+      'windows/js/shared/wsrelay.js': 'c6c7329b255a6ea3',
+      'windows/js/shared/ember.js': 'c90f2286f3e05cfe',
+      'windows/js/shared/proto.js': 'ab48d9418b706c62',
+      'windows/js/viewer/dock.js': '9231e381e3eb153c',
+      'windows/js/shared/relay.js': '96664e385e30aa91',
+      'windows/js/ui/relaymedia.js': '29f042896f3e4435',
+      'windows/js/shared/bind.js': '3fa2012930058b3f',
+      'windows/js/viewer/lastview.js': '81317eb2f8bb8520',
+      'windows/js/viewer/pointer.js': '9f09913769f8f149',
+      'windows/js/viewer/keyboard.js': '604be9808b0476e7',
+      'windows/js/viewer/banners.js': '8cbd6550cf89953c',
+      'windows/js/viewer/palette.js': 'd9cf1982da2bfa6b',
+      'windows/js/viewer/stats.js': 'e672814e54d96bac',
+      'windows/js/viewer/coords.js': '8646f841a78e722b',
+      'windows/js/viewer/displays.js': 'd6b25e22b768cd8b',
+      'windows/js/viewer/keys.js': 'ea5f8678c6232363',
+      'windows/js/viewer/shortcuts.js': 'cc7651ed61986c91',
+      'windows/js/shared/mqtt.js': 'e483729ffdaff941',
+      'windows/js/shared/crypto.js': 'bdd38da62623e647',
+      'windows/js/shared/product.js': '32dbef616aaf25a2',
+      'windows/js/viewer/wheel.js': '88df93ff33de3a40',
+      'windows/js/viewer/touch.js': 'a3a46146da3be524',
+      'windows/js/viewer/clicks.js': '3b221945700ec628',
+      'windows/js/shared/route.js': '3c44d5404f203e38'
+    }
+  }
+};
+
 const OFFLINE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Perch: offline</title>
 <style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;
@@ -9,10 +129,85 @@ background:#0d1015;color:#e8ebf0;text-align:center;padding:24px;box-sizing:borde
 <body><main><h1>You're offline</h1><p>Perch needs the internet to reach your computer.</p>
 <p><a href="">Try again</a></p></main></body></html>`;
 
+const base = new URL('./', self.location.href);
+const relative = url => (url.pathname.startsWith(base.pathname) ? url.pathname.slice(base.pathname.length) : null);
+// A Worker relay's site serves connect.html at /connect (and Roost's at /windows/connect).
+const pageOf = path => (path === null ? null : PAGES[path] ? path : PAGES[`${path}.html`] ? `${path}.html` : null);
+const cacheName = page => `copy-${page}-${PAGES[page].version}`;
+const viewing = new Map(); // client id -> the page whose copy its files come from
+
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', e => e.waitUntil((async () => {
+  const keep = new Set(Object.keys(PAGES).map(cacheName));
+  for (const k of await caches.keys()) if (k.startsWith('copy-') && !keep.has(k)) await caches.delete(k);
+  await self.clients.claim();
+  // A connect page open right now came from the website: copy its files meanwhile (mostly from the HTTP cache it has
+  // just filled), so that the very next visit is quick, not only the one after. Not waited for.
+  for (const c of await self.clients.matchAll({ type: 'window' })) {
+    const page = pageOf(relative(new URL(c.url)));
+    if (page) fill(page).catch(() => {});
+  }
+})()));
+
 self.addEventListener('fetch', e => {
-  if (e.request.mode !== 'navigate') return;
-  e.respondWith(fetch(e.request).catch(() =>
-    new Response(OFFLINE, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
+  const req = e.request;
+  if (req.mode === 'navigate') return e.respondWith(navigate(e));
+  if (req.method !== 'GET') return;
+  const page = viewing.get(e.clientId);
+  if (!page) return;
+  const url = new URL(req.url);
+  const path = url.origin === self.location.origin ? relative(url) : null;
+  const hash = path !== null && Object.hasOwn(PAGES[page].files, path) ? PAGES[page].files[path] : null;
+  if (hash) e.respondWith(fromCopy(e, page, path, hash));
 });
+
+async function navigate(e) {
+  let res;
+  try { res = await fetch(e.request); } catch {
+    return new Response(OFFLINE, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  }
+  const page = pageOf(relative(new URL(e.request.url)));
+  if (page && res.ok && e.resultingClientId) {
+    const build = /<meta name="perch-build" content="([0-9a-f]+)">/.exec(await res.clone().text())?.[1];
+    if (build === PAGES[page].version) viewing.set(e.resultingClientId, page);
+    // A newer website than this worker: fetch the new worker now (the browser's own check came a visit later).
+    else if (build) self.registration.update().catch(() => {});
+    // (Tabs long gone are forgotten by number, not looked up: asking about the tab being navigated away from waited
+    // for that navigation, which waited for this.)
+    if (viewing.size > 50) viewing.delete(viewing.keys().next().value);
+  }
+  return res;
+}
+
+async function fromCopy(e, page, path, hash) {
+  const cache = await caches.open(cacheName(page));
+  const url = new URL(path, base);
+  const hit = await cache.match(url);
+  if (hit) return hit;
+  // Not in the copy yet: from the website, checked for changes (not an HTTP cache that may hold another version's),
+  // and kept if it is this version's.
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (res.ok && !res.redirected) e.waitUntil(keep(cache, url, res.clone(), hash).catch(() => {}));
+  return res;
+}
+
+async function fill(page) {
+  const cache = await caches.open(cacheName(page));
+  await Promise.all(Object.entries(PAGES[page].files).map(async ([path, hash]) => {
+    const url = new URL(path, base);
+    if (await cache.match(url)) return;
+    const res = await fetch(url).catch(() => null);
+    if (res?.ok && !res.redirected) await keep(cache, url, res, hash);
+  }));
+}
+
+// Into the copy only if it is the file this version lists: anything else (an older one from an HTTP cache, a newer
+// one from the website) is left out.
+async function keep(cache, url, res, hash) {
+  const bytes = await res.arrayBuffer();
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const got = [...digest.slice(0, 8)].map(b => b.toString(16).padStart(2, '0')).join('');
+  if (got !== hash) return;
+  const type = res.headers.get('Content-Type');
+  await cache.put(url, new Response(bytes, { status: 200, headers: type ? { 'Content-Type': type } : {} }));
+}

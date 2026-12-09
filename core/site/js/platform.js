@@ -5,8 +5,8 @@
 //   - remembers which of the two you use, so /perch/ takes someone who uses Roost straight to it;
 //   - puts a "Mac · Windows" switch in the page's header, to change at any time;
 //   - offers to add the website to a phone's or tablet's home screen, where it opens full screen like an app
-//     (Android: an Install button; iPhone and iPad: Share › Add to Home Screen), and registers the small service
-//     worker (sw.js) that makes that possible.
+//     (Android: an Install button; iPhone and iPad: Share › Add to Home Screen), and registers the service worker
+//     (sw.js) that makes that possible, and keeps a copy of the connect page's files.
 // Each page says which site it belongs to: <meta name="perch-platform" content="mac"> or content="windows".
 (() => {
   'use strict';
@@ -53,7 +53,8 @@
   });
   window.addEventListener('appinstalled', () => { deferred = null; document.getElementById('perchInstall')?.remove(); });
 
-  if ('serviceWorker' in navigator && location.protocol === 'https:' && !embedded) {
+  // (Tests on this computer's own http://127.0.0.1 ask for it with ?sw=1.)
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || /[?&]sw=1(&|$)/.test(location.search)) && !embedded) {
     navigator.serviceWorker.register(root + 'sw.js', { scope: root || './' }).catch(() => { /* no app, still a website */ });
   }
 
