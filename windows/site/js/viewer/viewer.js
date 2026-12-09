@@ -23,6 +23,7 @@ import {
   GROUPS, CATALOG, DEFAULT_BAR, FUNCTION_KEYS, CUSTOM_KEYS, SWIPE_ACTIONS, makeCustom, cleanCustom, cleanBar, findShortcut, toggleOnBar,
 } from './shortcuts.js';
 
+const LINK_HINT_MS = 12 * 3600 * 1000; // a link remembered from longer ago than this says little about today's
 const IDLE_AFTER_MS = 3500;  // the Dock shrinks or tucks itself away after this long without being used (if chosen)
 const EDGE_ZONE_PX = 6;      // a tucked-away Dock comes back when the mouse touches its edge (this close to it), and only then
 const DRAG_PX = 5;           // a press on the Dock's grip that moves further than this is a drag
@@ -243,6 +244,7 @@ export class Viewer {
     if (m.t === 'pong') {
       if (typeof m.ts === 'number') this.pingMs = Math.max(0, performance.now() - m.ts);
     } else if (m.t === 'status') {
+      this._rememberLink(m);
       this._applyStatus(m);
     } else if (m.t === 'clip-part') {
       this._clipPartIn(m);
@@ -1408,9 +1410,30 @@ export class Viewer {
       const zoom = Math.min(2, Math.max(1, this.view.scale ?? 1));
       const edge = Math.round(Math.max(vw, vh) * shown * (window.devicePixelRatio || 1) * zoom);
       if (this.lastViewEdge && Math.abs(edge - this.lastViewEdge) < this.lastViewEdge * 0.08) return;
+      // The first also says what this device's link carried last time (by the same way: WebRTC or the relay), so the
+      // PC doesn't start the picture faster than that.
+      const hint = this.lastViewEdge ? null : this._linkHint();
       this.lastViewEdge = edge;
-      this.session.send({ t: 'view', edge });
+      this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}) });
     }, this.lastViewEdge ? 600 : 0);
+  }
+
+  // What the link carried, as the PC sees it: the rate it last ran out at ('room'), or else the bitrate it has
+  // reached without running out. Remembered in this browser for next time (_linkHint).
+  _rememberLink(m) {
+    if (this.guest || !Number.isFinite(m.room) || !Number.isFinite(m.target)) return;
+    // Only running out lowers it: a session that ended while still climbing from a low start would otherwise start
+    // the next one lower still.
+    const via = this.session.via ?? 'webrtc', was = this.prefs.get('linkRoom');
+    const kbps = m.room > 0 ? m.room : Math.max(m.target, was?.via === via && Date.now() - was.at < LINK_HINT_MS ? was.kbps : 0);
+    if (kbps > 0) this.prefs.set('linkRoom', { kbps: Math.round(kbps), via, at: Date.now() });
+  }
+
+  // The rate to start no higher than, or null: only what was learned the same way in the last LINK_HINT_MS.
+  _linkHint() {
+    const r = this.prefs.get('linkRoom');
+    if (!r || r.via !== (this.session.via ?? 'webrtc') || !(Date.now() - r.at < LINK_HINT_MS)) return null;
+    return r.kbps;
   }
 
   _setQuality(preset) {

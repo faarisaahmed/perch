@@ -35,6 +35,7 @@ const U32 = 2 ** 32;
 export const LOSS_MIN_PACKETS = 50;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
+const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
 // The viewer's "The connection is slow" note follows `link`, which only changes once the link has looked slow (or
 // fine again) for this long: one Wi-Fi hiccup is not a slow connection, and flashing the note for it was misleading.
 export const LINK_SLOW_AFTER_MS = 4000;
@@ -92,6 +93,9 @@ export class BitrateController {
     this.linkSlow = false;  // what `link` says
     this.rawSlow = false;   // what the numbers say right now, and since when
     this.rawSince = now();
+    this.bornAt = now();
+    this.startHint = 0;     // where the viewer's link as it was last time says to start (startFrom), kbit/s
+    this.ceilingHinted = false; // the ceiling is the viewer's memory of its link, not found in this session
     this.setPreset(preset);
   }
 
@@ -100,7 +104,9 @@ export class BitrateController {
   setPreset(preset) {
     const t = this.now();
     this.preset = preset;
-    const start = this._knowsCeiling(t) ? Math.min(preset.kbps, this.ceiling * 0.85) : preset.kbps;
+    let start = this._knowsCeiling(t) ? Math.min(preset.kbps, this.ceiling * 0.85) : preset.kbps;
+    // A preset chosen in the first moments (the viewer's own saved choice) still starts no faster than the link was.
+    if (this.startHint && t - this.bornAt < HINT_FOR_MS) start = Math.min(start, this.startHint);
     this.target = this._clamp(start);
     this.reported = this.target;
     this.startedAt = t;
@@ -114,6 +120,28 @@ export class BitrateController {
 
   _knowsCeiling(t) { return this.ceiling > 0 && t - this.ceilingAt < CEILING_MEMORY_MS; }
 
+  // What this link carried when it last ran out, as the viewer remembers it from its last session (its first 'view'
+  // says): start a little below that, as after running out, and go above it only gently. Starting at the preset's
+  // 6 Mbit/s on a 3 Mbit/s link lost a quarter of the packets and froze the picture for three seconds before the cuts
+  // caught up; climbing back at the usual quick pace ran into the same wall three seconds later (tests/e2e/
+  // latency.bench.mjs, PERCH_TEST_NETEM and PERCH_BENCH_HINT, December 2026). On a link that is better today it
+  // climbs 15% a second past it (not the 3% of a ceiling found in this session).
+  startFrom(kbps) {
+    const t = this.now();
+    // (A link that carried at least the preset's own starting rate says nothing to start below.)
+    if (!(kbps > 0) || this.lastDecrease || t - this.bornAt >= HINT_FOR_MS || kbps >= this.preset.kbps) return;
+    this.startHint = kbps * 0.85;
+    this.ceiling = kbps;
+    this.ceilingAt = t;
+    this.ceilingHinted = true;
+    if (this.startHint >= this.target) return;
+    this.why = 'the link as it was last time';
+    this._set(this.startHint);
+  }
+
+  // The rate the link last ran out at, while it is remembered (kbit/s), or 0.
+  get room() { return this._knowsCeiling(this.now()) ? Math.round(this.ceiling) : 0; }
+
   // The link ran out: remember where, then cut to `kbps`. Where is what was really going out, unless the screen was
   // quiet (then the trickle says nothing about the link, and all there is to go on is the target).
   _cut(t, kbps, why, lost = 0) {
@@ -123,6 +151,7 @@ export class BitrateController {
     this.ceiling = got !== null ? Math.min(got, this.target)
       : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
+    this.ceilingHinted = false;
     this.lastDecrease = t;
     this._set(kbps);
   }
@@ -214,7 +243,8 @@ export class BitrateController {
     if (quiet) next = Math.min(next, this.preset.kbps);
     // Near where the link last ran out: back quickly to 85% of that, then only 3% a second.
     if (this._knowsCeiling(t)) {
-      next = this.target < this.ceiling * 0.85 ? Math.min(next, this.ceiling * 0.85) : Math.min(next, this.target * 1.03);
+      next = this.target < this.ceiling * 0.85 ? Math.min(next, this.ceiling * 0.85)
+        : Math.min(next, this.target * (this.ceilingHinted ? 1.15 : 1.03));
     }
     // The browser's estimate is a ceiling only while we are really using the link and something backs it up (onRemb).
     if (this.remb && t - this.rembAt < 5000 && !quiet && this._hinted(t)) next = Math.min(next, Math.max(this.target, this.remb));

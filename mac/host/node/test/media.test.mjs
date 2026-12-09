@@ -417,6 +417,37 @@ test('bitrate: after a cut, an estimate that only echoes what is sent is not fol
   assert.ok(c.target < afterLoss, `a much lower estimate is followed: ${afterLoss} → ${c.target}`);
 });
 
+test('bitrate: the viewer\'s memory of its link sets the start, below where it ran out, and is climbed past only gently', () => {
+  const clock = fakeClock();
+  const targets = [];
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, onTarget: k => targets.push(k), sentKbps: () => b.target * 0.9 });
+  assert.equal(b.target, 5000);
+  b.startFrom(3000);
+  assert.equal(b.target, 2550, 'a little below where the link ran out');
+  assert.deepEqual(targets, [2550], 'the encoder is told');
+  // The viewer's saved preset, chosen a moment later, doesn't undo it.
+  clock.tick(500);
+  b.setPreset(P.balanced);
+  assert.equal(b.target, 2550);
+  // A clean link: past the remembered rate, but 15% a second rather than 25%.
+  const ups = [];
+  for (let i = 0; i < 6; i++) {
+    clock.tick(1100);
+    b.onReport({ fractionLost: 0, rtt: 0.05 });
+    ups.push(b.target);
+  }
+  assert.ok(ups.at(-1) > 3000, `still climbs on a better link: ${ups}`);
+  for (let i = 1; i < ups.length; i++) assert.ok(ups[i] <= Math.ceil(ups[i - 1] * 1.15) + 1, `gently: ${ups}`);
+  // Too late (or after the link has been judged in this session): ignored.
+  const c = new BitrateController({ preset: P.balanced, now: clock.now });
+  clock.tick(11000);
+  c.startFrom(1000);
+  assert.equal(c.target, 5000, 'only in the first moments');
+  const d = new BitrateController({ preset: P.balanced, now: clock.now });
+  d.startFrom(5000);
+  assert.equal(d.target, 5000, 'a link that carried the preset\'s own rate changes nothing');
+});
+
 test('round trips come from each receiver report\'s echo of the last sender report', () => {
   const sentAt = ntpNow(Date.UTC(2026, 10, 29, 5, 0, 0));
   const lsr = Number((sentAt >> 16n) & 0xffffffffn);

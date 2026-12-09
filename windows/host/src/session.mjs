@@ -9,7 +9,7 @@ import { bindingHash, bindProof, quickChallenge, sdpFingerprint } from '../../si
 import { toB64url, fromB64url, equalBytes } from '../../site/js/shared/bytes.js';
 import { PROTO, AUTH_TIMEOUT_MS, QUALITY, EDGE_NEEDS_KBPS } from '../../site/js/shared/proto.js';
 import { AuthError } from './auth.mjs';
-import { MediaSender, ResolutionGovernor, FpsGovernor, ladderAtLeast } from './media.mjs';
+import { MediaSender, ResolutionGovernor, FpsGovernor, ladderAtLeast, FLOOR_KBPS } from './media.mjs';
 import { readAnswer, sessionKeys } from '../../site/js/shared/wsrelay.js';
 import { validateInput, RateLimiter, POINTER_RATE, INPUT_RATE, CONTROL_RATE } from './input.mjs';
 import { ROUTE_WORDS } from '../../site/js/shared/route.js';
@@ -547,6 +547,11 @@ export class Session {
         const first = this.viewEdge == null;
         this.viewEdge = Math.min(8192, Math.max(320, Math.round(msg.edge)));
         this.log?.debug(`view: ${this.viewEdge} pixels${first ? ' (first)' : ''}`);
+        // With the first, what the viewer's link carried last time (it remembers 'room' from status messages).
+        if (first && Number.isFinite(msg.kbps) && this.media) {
+          this.media.bitrate.startFrom(Math.max(FLOOR_KBPS, Math.round(msg.kbps)));
+          this._presetRates(); // 60 frames a second only if the start has room for them
+        }
         // The first one is what the PC waits for before starting the picture (controller.mjs, FIRST_VIEW_WAIT_MS).
         if (first || this.captureEdge() !== before) this.hub.captureChanged(this);
         return;
@@ -655,6 +660,7 @@ export class Session {
     const cap = this.hub.capture ?? {};
     this._send({
       t: 'status', locked: !!this.hub.locked, link: this.media.bitrate.link, kbps: s.kbps, fps: s.fps,
+      room: this.media.bitrate.room ?? 0, target: Math.round(this.media.bitrate.target ?? 0),
       width: cap.width ?? 0, height: cap.height ?? 0, input: !this.guest && !!this.hub.permissions.accessibility,
       window: cap.window ?? null, ...extra,
     });

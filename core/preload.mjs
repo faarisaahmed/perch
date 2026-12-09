@@ -30,17 +30,20 @@ export function moduleGraph(site, entry = 'js/ui/app.js') {
   return [...depth].sort((a, b) => a[1] - b[1]).map(([f]) => relative(site, f).split('\\').join('/'));
 }
 
-export function preloadBlock(site) {
-  return [START, ...moduleGraph(site).map(f => `<link rel="modulepreload" href="${f}">`), END].join('\n');
+export function preloadBlock(site, eol = '\n') {
+  return [START, ...moduleGraph(site).map(f => `<link rel="modulepreload" href="${f}">`), END].join(eol);
 }
 
-function withBlock(html, block) {
+// (A checkout on Windows may have \r\n line endings: the list is written with the page's own.)
+function withBlock(html, site) {
+  const eol = html.includes('\r\n') ? '\r\n' : '\n';
+  const block = preloadBlock(site, eol);
   const at = html.indexOf(START);
   if (at >= 0) return html.slice(0, at) + block + html.slice(html.indexOf(END, at) + END.length);
   // First time: right after the connect script.
   const tag = '<script type="module" src="js/connect.js"></script>';
   if (!html.includes(tag)) throw new Error('connect.html has no connect.js script tag');
-  return html.replace(tag, `${tag}\n${block}`);
+  return html.replace(tag, `${tag}${eol}${block}`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -50,7 +53,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const site = join(ROOT, p, 'site');
     const file = join(site, 'connect.html');
     const html = readFileSync(file, 'utf8');
-    const next = withBlock(html, preloadBlock(site));
+    const next = withBlock(html, site);
     if (next === html) continue;
     if (check) { console.error(`${p}/site/connect.html: its modulepreload list is out of date (node core/preload.mjs)`); stale++; }
     else { writeFileSync(file, next); console.log(`${p}/site/connect.html: modulepreload list written`); }

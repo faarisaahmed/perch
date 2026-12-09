@@ -15,6 +15,8 @@
 // PERCH_BENCH_RELAY=<kbit/s>[,<ms>] goes by the Worker relay instead (the real relay under `wrangler dev`; run `npm ci`
 // in core/relay first), as on a network that blocks WebRTC, with a link that slow (0: unlimited) and that much delay
 // between the relay and both ends (tests/e2e/throttle.mjs), e.g. PERCH_BENCH_RELAY=4000,30.
+// PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
+// is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -232,6 +234,12 @@ try {
   secret = fromBase32(t.secret);
   await api('totpConfirm', { code: await freshCode() });
   const { result: pairing } = await api('pairStart', RELAY ? { site: new URL(stack.base).origin } : {});
+  if (process.env.PERCH_BENCH_HINT) {
+    // Remembered from "last time": set on the site's own origin before the connect page loads.
+    const pre = await openPage(stack, `${stack.base}privacy.html`, { name: 'hint' });
+    await pre.eval(`localStorage.setItem('perch.prefs.v1', JSON.stringify({ linkRoom: { kbps: ${Number(process.env.PERCH_BENCH_HINT)}, via: '${RELAY ? 'relay' : 'webrtc'}', at: Date.now() } }))`);
+    await pre.close();
+  }
   const page = await openPage(stack,
     pairing.link.replace('connect.html#', `connect.html?test=1${RELAY ? '&transport=relay' : ''}&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'bench' });
   await page.waitScreen('pair', { timeoutMs: 20000 });
@@ -244,6 +252,19 @@ try {
   await page.waitScreen('viewer', { timeoutMs: 20000 });
   await page.waitFor(`document.getElementById('video').videoWidth > 0`, { timeoutMs: 20000, what: 'video from the app' });
   console.log(`start     code typed to the first picture: ${Date.now() - typed} ms (no STUN here: this Mac's own network only)`);
+  if (process.env.PERCH_BENCH_START) {
+    const a = await page.eval(STATS);
+    const per = [];
+    let prev = a;
+    for (let i = 0; i < 8; i++) {
+      await sleep(1000);
+      const b = await page.eval(STATS);
+      per.push(`${Math.round((b.bytes - prev.bytes) * 8 / 1000)}/${b.fdec - prev.fdec}f`);
+      prev = b;
+    }
+    console.log(`first 8 s  lost ${prev.lost - a.lost}, nacks ${prev.nacks - a.nacks}, freezes ${prev.freezes - a.freezes} (${(prev.freezeS - a.freezeS).toFixed(1)} s), ` +
+      `${((prev.fdec - a.fdec) / 8).toFixed(1)} fps · each second (kbit/s/frames): ${per.join(' ')}`);
+  }
 
   const results = [];
   for (const preset of PRESETS) {

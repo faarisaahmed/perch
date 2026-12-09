@@ -14,6 +14,8 @@ export function defaultPrefs({ apple = false } = {}) {
     quality: DEFAULT_QUALITY, swapCtrlCmd: apple, backupName: '', volume: 1, muted: false, stats: false,
     // The relay the PC named at the last backup sign-in, {name, relay}: where to find that PC first next time.
     backupRelay: null,
+    // What this device's link carried last time, {kbps, via, at} (viewer.js _rememberLink): where the picture starts.
+    linkRoom: null,
     captureOnClick: false, hideCursor: false, touchpad: false,
     // The Dock: where it sits (one of dock.js ANCHORS), what it does when not in use ('stay', 'orb' or 'hide'), whether
     // the picture keeps clear of it, and whether it was shrunk to the orb by hand. null: the device decides (a mouse:
@@ -39,6 +41,8 @@ export class Prefs {
         this.chosen = { ...saved };
         if (saved.quality in QUALITY) this.values.quality = saved.quality;
         if (typeof saved.backupName === 'string') this.values.backupName = saved.backupName.slice(0, 40);
+        const lr = saved.linkRoom;
+        if (lr && Number.isFinite(lr.kbps) && lr.kbps > 0 && typeof lr.via === 'string' && Number.isFinite(lr.at)) this.values.linkRoom = { kbps: lr.kbps, via: lr.via, at: lr.at };
         const br = saved.backupRelay;
         if (br && typeof br.name === 'string' && typeof br.relay === 'string') this.values.backupRelay = { name: br.name.slice(0, 40), relay: br.relay.slice(0, 200) };
         if (Number.isFinite(saved.volume)) this.values.volume = Math.min(1, Math.max(0, saved.volume));

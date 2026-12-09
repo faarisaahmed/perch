@@ -101,12 +101,21 @@ test('signing in again with the remembered Mac: passkey, then code; then talking
   const page = await openPage(stack, `${stack.base}connect.html?${testParams()}&tonemic=1`, { name: 'signin' });
   await page.waitScreen('home');
   await page.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered Mac' });
+  // The first session's link, remembered (fake: as if it had run out at 2 Mbit/s): the picture starts below that.
+  const remembered = JSON.parse(await page.eval(`localStorage.getItem('perch.prefs.v1')`) || '{}');
+  assert.ok(remembered.linkRoom?.kbps > 0, 'the link of the first session is remembered');
+  await page.eval(`localStorage.setItem('perch.prefs.v1', JSON.stringify({ ...JSON.parse(localStorage.getItem('perch.prefs.v1')), linkRoom: { kbps: 2000, via: 'webrtc', at: Date.now() } }))`);
+  await page.goto(`${stack.base}connect.html?${testParams()}&tonemic=1`);
+  await page.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered Mac' });
+  const before = app.commands.length;
   await page.click('#macList button');
   // Either the browser accepted the passkey request straight away, or it asks for one more tap.
   await page.waitScreen(['code', 'passkey'], { timeoutMs: 20000 });
   if ((await page.screen()) === 'passkey') await page.click('#btnPasskeyGo');
   await enterCode(page);
   await assertPlaying(page);
+  const first = app.commands.slice(before).find(c => c.c === 'capture' && c.on);
+  assert.ok(first && first.kbps <= 1700, `the picture started below the remembered link (${first?.kbps} kbit/s)`);
   assert.equal((await app.call('state')).session?.route, 'passkey');
 
   // Talk through the Mac: the browser's microphone (a generated tone here) reaches the app as Opus packets, only
