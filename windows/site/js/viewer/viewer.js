@@ -120,6 +120,7 @@ export class Viewer {
       swapCtrlCmd: () => !!this.prefs.get('swapCtrlCmd'), enabled, onActivity: activity,
       shortcut: id => findShortcut(id, this.customKeys),
       onPasteKey: () => this._pasteKey(),
+      onScroll: dy => this.pointer.scrollBy(dy),
     });
     // Ctrl+V on the picture: this device's clipboard, text or picture, is pasted on the PC.
     this._on(window, 'paste', e => this._onPaste(e), true);

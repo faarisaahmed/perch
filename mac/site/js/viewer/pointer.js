@@ -234,6 +234,12 @@ export class PointerInput {
     }
   }
 
+  // The keys bar's scroll buttons: scroll where the last touch or click was.
+  scrollBy(dy) {
+    if (!this.enabled()) return;
+    this._scroll(0, dy, this.last);
+  }
+
   // Scrolling (wheel, touchpad or fingers), at the chosen speed. A swipe was told apart before this, at the real size.
   _scroll(dx, dy, p) {
     const k = speed(this.scrollSpeed(), SCROLL_SPEED);

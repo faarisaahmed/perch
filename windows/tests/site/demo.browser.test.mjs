@@ -1147,3 +1147,45 @@ test('the Dock at the bottom, tucking itself away: back at the very edge only, a
   assert.deepEqual(page.problems(), []);
   await page.close();
 });
+
+test('phone: the Key deck’s scroll buttons — a tap is one step, holding keeps scrolling until the finger lifts', async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone });
+  await ready(page);
+  await page.eval(`document.getElementById('dkKeys').click()`);
+  await page.waitFor(`!document.getElementById('keysBar').hidden`, { what: 'the Key deck' });
+  const at = id => page.eval(`(() => { const r = document.querySelector('#keysBar [data-key="${id}"]').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const wheels = async from => (await messages(page, from)).filter(m => m.t === 'w');
+  // Both in view as the bar opens, without sliding it sideways.
+  const inView = await page.eval(`['scrollUp', 'scrollDown'].every(id => { const r = document.querySelector('#keysBar [data-key="' + id + '"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })`);
+  assert.equal(inView, true, 'both scroll buttons fit on the screen');
+
+  // A tap: one step down, about a mouse wheel's notch.
+  const down = await at('scrollDown');
+  let n = await count(page);
+  await page.tap(down.x, down.y);
+  await page.waitFor(`window.__roost.demoMessages.slice(${n}).some(m => m.t === 'w')`, { what: 'a scroll step' });
+  await sleep(250);
+  let w = await wheels(n);
+  assert.deepEqual(w.map(m => [m.dx, m.dy]), [[0, 120]]);
+  assert.equal(w[0].channel, 'input');
+
+  // Held: nothing for a moment, then a steady scroll up, until the finger lifts.
+  const up = await at('scrollUp');
+  n = await count(page);
+  await page.touch('touchStart', [{ x: up.x, y: up.y }]);
+  await sleep(150);
+  assert.equal((await wheels(n)).length, 0, 'a press only scrolls once it is clearly a hold');
+  await sleep(750);
+  await page.touch('touchEnd', []);
+  await sleep(150);
+  w = await wheels(n);
+  const total = w.reduce((s, m) => s + m.dy, 0);
+  assert.ok(w.length >= 3 && w.every(m => m.dx === 0 && m.dy < 0), `a stream of upward scrolls (${JSON.stringify(w.map(m => m.dy))})`);
+  assert.ok(total <= -120 && total >= -1000, `about half a second of scrolling: ${total}`);
+  const after = await count(page);
+  await sleep(300);
+  assert.equal((await wheels(after)).length, 0, 'it stops when the finger lifts');
+  assert.deepEqual(page.problems(), []);
+  await page.close();
+});

@@ -23,6 +23,9 @@ export const CATALOG = [
   k('end', 'end', 'End', 'End', 'End'),
   k('pageUp', 'pg up', 'Page up', 'PageUp', 'PageUp'),
   k('pageDown', 'pg dn', 'Page down', 'PageDown', 'PageDown'),
+  // Not keys: they scroll where the last touch or click was, as the wheel does (tap for a step, hold to keep going).
+  { id: 'scrollUp', label: '▲', title: 'Scroll up (hold to keep scrolling)', scroll: -1, code: '', key: '', m: 0, group: 'Keys' },
+  { id: 'scrollDown', label: '▼', title: 'Scroll down (hold to keep scrolling)', scroll: 1, code: '', key: '', m: 0, group: 'Keys' },
 
   k('cmdTab', '⌘ Tab', 'Switch apps', 'Tab', 'Tab', META, 'Switching'),
   k('cmdShiftTab', '⌘⇧ Tab', 'Switch apps, backwards', 'Tab', 'Tab', META | SHIFT, 'Switching'),
@@ -78,7 +81,7 @@ export const CATALOG = [
 const BY_ID = new Map(CATALOG.map(s => [s.id, s]));
 
 // What the bar shows until the person changes it (what it always showed).
-export const DEFAULT_BAR = ['esc', 'tab', 'left', 'up', 'down', 'right', 'delete', 'cmdTab', 'missionControl', 'spotlight', 'cmdW', 'cmdQ',
+export const DEFAULT_BAR = ['scrollUp', 'scrollDown', 'esc', 'tab', 'left', 'up', 'down', 'right', 'delete', 'cmdTab', 'missionControl', 'spotlight', 'cmdW', 'cmdQ',
   'forceQuit'];
 export const FUNCTION_KEYS = CATALOG.filter(s => s.group === 'Function keys').map(s => s.id);
 

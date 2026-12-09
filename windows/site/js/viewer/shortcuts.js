@@ -25,6 +25,9 @@ export const CATALOG = [
   k('end', 'End', 'End', 'End', 'End'),
   k('pageUp', 'PgUp', 'Page up', 'PageUp', 'PageUp'),
   k('pageDown', 'PgDn', 'Page down', 'PageDown', 'PageDown'),
+  // Not keys: they scroll where the last touch or click was, as the wheel does (tap for a step, hold to keep going).
+  { id: 'scrollUp', label: '▲', title: 'Scroll up (hold to keep scrolling)', scroll: -1, code: '', key: '', m: 0, group: 'Keys' },
+  { id: 'scrollDown', label: '▼', title: 'Scroll down (hold to keep scrolling)', scroll: 1, code: '', key: '', m: 0, group: 'Keys' },
   k('insert', 'Ins', 'Insert', 'Insert', 'Insert'),
   k('printScreen', 'PrtSc', 'Print Screen', 'PrintScreen', 'PrintScreen'),
 
@@ -85,7 +88,7 @@ export const CATALOG = [
 const BY_ID = new Map(CATALOG.map(s => [s.id, s]));
 
 // What the deck shows until the person changes it.
-export const DEFAULT_BAR = ['esc', 'tab', 'left', 'up', 'down', 'right', 'delete', 'start', 'altTab', 'taskView', 'showDesktop',
+export const DEFAULT_BAR = ['scrollUp', 'scrollDown', 'esc', 'tab', 'left', 'up', 'down', 'right', 'delete', 'start', 'altTab', 'taskView', 'showDesktop',
   'closeApp', 'taskManager'];
 export const FUNCTION_KEYS = CATALOG.filter(s => s.group === 'Function keys').map(s => s.id);
 

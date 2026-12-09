@@ -6,6 +6,10 @@
 // Our own controls (the Dock, the Command palette, Tweaks) keep their keys.
 import { keyMessage, HeldKeys, pressMessages, SHORTCUTS, charToKey, textMessages, SHIFT, CTRL } from './keys.js';
 
+// The Key deck's scroll buttons: a tap scrolls about as far as a mouse wheel's notch; holding scrolls steadily (about
+// 800 px a second) after a short wait, so a quick tap never turns into a long scroll.
+export const SCROLL_STEP_PX = 120, SCROLL_HOLD_PX = 40, SCROLL_HOLD_EVERY_MS = 50, SCROLL_HOLD_AFTER_MS = 350;
+
 const OWN_KEYS = new Set(['Backspace', 'Enter', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Delete', 'Home', 'End', 'PageUp', 'PageDown']);
 
 // The text box always holds one invisible character: Android keyboards don't report Backspace in an empty box.
@@ -16,8 +20,8 @@ export class KeyboardInput {
   // onPasteKey(): Ctrl+V (⌘V with "⌘ is Ctrl") was pressed; true means the viewer pastes this device's clipboard on
   // the PC itself, so the key is held back and the browser's own paste event is let through.
   constructor({ surface, softkbd, keysBar, session, swapCtrlCmd, enabled = () => true, onActivity = () => {}, shortcut = id => SHORTCUTS[id],
-    onPasteKey = () => false }) {
-    Object.assign(this, { surface, softkbd, keysBar, session, swapCtrlCmd, enabled, onActivity, shortcut, onPasteKey });
+    onPasteKey = () => false, onScroll = () => {} }) {
+    Object.assign(this, { surface, softkbd, keysBar, session, swapCtrlCmd, enabled, onActivity, shortcut, onPasteKey, onScroll });
     this.heldBackV = false;
     this.held = new HeldKeys();
     this.sticky = 0;       // modifier bits latched on the Key deck
@@ -45,11 +49,20 @@ export class KeyboardInput {
     on(t, 'focus', () => this._resetBox());
 
     // Key deck buttons must not take focus away from the phone keyboard's text box (that would close the keyboard).
-    on(this.keysBar, 'pointerdown', e => { if (e.target.closest('button')) e.preventDefault(); });
+    on(this.keysBar, 'pointerdown', e => {
+      if (!e.target.closest('button')) return;
+      e.preventDefault();
+      this._scrollHold(e);
+    });
+    // Lifted: a tap is one step. Cancelled (the bar itself was swiped sideways), left or the page hidden: nothing more.
+    on(this.keysBar, 'pointerup', () => this._scrollStop(true));
+    for (const type of ['pointercancel', 'pointerleave']) on(this.keysBar, type, () => this._scrollStop());
+    on(window, 'blur', () => this._scrollStop());
     on(this.keysBar, 'click', e => this._keysBarClick(e));
   }
 
   detach() {
+    this._scrollStop();
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
     this.listeners = [];
   }
@@ -172,7 +185,33 @@ export class KeyboardInput {
       return;
     }
     const s = b.dataset.key && this.shortcut(b.dataset.key);
+    // A scroll button scrolls from pointerdown (_scrollHold); a click without a pointer (Enter or Space on it) is one step.
+    if (s?.scroll) { if (e.detail === 0) this.onScroll(s.scroll * SCROLL_STEP_PX); return; }
     if (s) this._press(s);
+  }
+
+  // A scroll button pressed: held a moment, it scrolls steadily until the finger lifts; lifted sooner, it's a tap,
+  // one step (_scrollStop). Nothing is sent at once, so swiping the bar sideways from this button doesn't scroll.
+  _scrollHold(e) {
+    const b = e.target.closest('[data-key]');
+    const s = b && this.shortcut(b.dataset.key);
+    if (!s?.scroll || !this.enabled()) return;
+    this._scrollStop();
+    this.onActivity(e);
+    this.scrolling = { dir: s.scroll, held: false };
+    this.scrollTimer = setTimeout(() => {
+      this.scrolling.held = true;
+      this.onScroll(this.scrolling.dir * SCROLL_HOLD_PX);
+      this.scrollTimer = setInterval(() => this.onScroll(this.scrolling.dir * SCROLL_HOLD_PX), SCROLL_HOLD_EVERY_MS);
+    }, SCROLL_HOLD_AFTER_MS);
+  }
+
+  _scrollStop(lifted = false) {
+    if (lifted && this.scrolling && !this.scrolling.held) this.onScroll(this.scrolling.dir * SCROLL_STEP_PX);
+    clearTimeout(this.scrollTimer);
+    clearInterval(this.scrollTimer);
+    this.scrollTimer = null;
+    this.scrolling = null;
   }
 
   // Ctrl+V on the PC: just V if Ctrl is still held down there (the person hasn't let go of it), otherwise the whole

@@ -203,6 +203,13 @@ export class PointerInput {
     this._schedule();
   }
 
+  // The Key deck's scroll buttons: scroll where the last touch or click was.
+  scrollBy(dy) {
+    if (!this.enabled()) return;
+    this.wheel.add(0, dy, this.last.x, this.last.y);
+    this._schedule();
+  }
+
   // A move goes out at once unless one went out in the last few milliseconds; then the newest position waits for the
   // next screen refresh, replacing any not yet sent. Waiting for the refresh every time added up to 16 ms to every
   // move (7 ms median), and moves are what make the pointer feel attached to the hand.
