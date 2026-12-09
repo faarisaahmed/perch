@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
 import { ensureDtlsIdentity } from '../src/rtc.mjs';
-import { WorkerRelay, WsPeer, WsMediaSender } from '../src/wsrelay.mjs';
+import { WorkerRelay, WsPeer, WsMediaSender, openEarly } from '../src/wsrelay.mjs';
 import * as W from '../../../site/js/shared/wsrelay.js';
 
 const BASE = 'https://perch-relay.someone.workers.dev';
@@ -258,6 +258,40 @@ test('the relay peer: channels open when the viewer arrives, messages go both wa
   await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(states, ['open', 'closed']);
   assert.equal(peer.connectionState, 'closed');
+});
+
+test('a relay room opened early: what arrived before the answer is kept, the peer takes the socket over, and an unused one closes', async () => {
+  const sid = 'S'.repeat(22);
+  const mac = await W.newEcdh(), viewer = await W.newEcdh();
+  const offerText = W.makeOffer({ sid, url: BASE, room: 'R'.repeat(22), eph: mac.pub });
+  const answerText = W.makeAnswer({ sid, eph: viewer.pub });
+  const keys = await W.sessionKeys(mac.privateKey, viewer.pub, offerText, answerText, 'mac');
+  let opened = 0;
+  const Socket = class extends FakeSocket { constructor(u) { super(u); opened++; } };
+  const early = openEarly('wss://relay/room', Socket);
+  assert.equal(early.ws.binaryType, 'arraybuffer');
+  early.ws.onmessage({ data: 'peer' }); // the viewer arrived in the room while the answer was on its way
+  const peer = new WsPeer({ url: 'wss://relay/room', offerText, answerText, keys, WebSocketImpl: Socket, early });
+  peer.connect();
+  assert.equal(opened, 1, 'no second connection');
+  assert.equal(peer.connectionState, 'connected', 'the "peer" that came early counts');
+  early.close();
+  assert.equal(early.ws.closed, false, 'once taken over, the early socket is the peer\'s');
+  peer.close?.();
+
+  // Closed before it was needed (the relay went away): the peer connects afresh.
+  const gone = openEarly('wss://relay/room', Socket);
+  gone.ws.onclose({ code: 1006 });
+  const again = new WsPeer({ url: 'wss://relay/room', offerText, answerText, keys, WebSocketImpl: Socket, early: gone });
+  again.connect();
+  assert.equal(opened, 3);
+  assert.notEqual(again.ws, gone.ws);
+  again.close?.();
+
+  // Never needed (the viewer went by WebRTC after all): closed.
+  const unused = openEarly('wss://relay/room', Socket);
+  unused.close();
+  assert.equal(unused.ws.closed, true);
 });
 
 test('media over the relay: frames go whole, and a backed-up link drops frames, slows down, and asks for a keyframe once it has caught up', async () => {

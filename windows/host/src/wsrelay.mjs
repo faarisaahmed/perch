@@ -252,9 +252,33 @@ class RelayChannel {
 
 // --- the connection ---
 
+// This side of a relay room, opened before the viewer has answered (controller.mjs relayOffer, for a viewer that
+// expects to go by the relay): what arrives is kept until a WsPeer takes the socket over (connect). close() does
+// nothing once it has been taken.
+export function openEarly(url, WebSocketImpl = globalThis.WebSocket) {
+  const early = { ws: null, queue: [], closed: false, taken: false };
+  try {
+    early.ws = new WebSocketImpl(url);
+  } catch {
+    early.closed = true;
+    return Object.assign(early, { close() {} });
+  }
+  early.ws.binaryType = 'arraybuffer';
+  early.ws.onmessage = ev => early.queue.push(ev);
+  early.ws.onclose = () => { early.closed = true; };
+  early.ws.onerror = () => {};
+  early.close = () => {
+    if (early.taken || early.closed) return;
+    early.closed = true;
+    try { early.ws.close(); } catch {}
+  };
+  return early;
+}
+
 export class WsPeer {
-  constructor({ url, offerText, answerText, keys, log = null, WebSocketImpl = globalThis.WebSocket }) {
-    Object.assign(this, { url, log, WebSocketImpl });
+  // early: this side of the room, already opened (openEarly), to take over instead of connecting now.
+  constructor({ url, offerText, answerText, keys, log = null, WebSocketImpl = globalThis.WebSocket, early = null }) {
+    Object.assign(this, { url, log, WebSocketImpl, early });
     this.offerSdp = offerText;    // the binding (bind.js) is made over these texts, as over SDP with WebRTC
     this.answerSdp = answerText;
     this.transport = 'relay';
@@ -289,13 +313,19 @@ export class WsPeer {
   connect() {
     this._state('connecting');
     let ws;
-    try {
-      ws = this.ws = new this.WebSocketImpl(this.url);
-    } catch (e) {
-      this.log?.warn(`relay: couldn’t open the WebSocket: ${e.message}`);
-      return this._down('failed');
+    const early = this.early && !this.early.closed ? this.early : null;
+    if (early) {
+      early.taken = true;
+      ws = this.ws = early.ws;
+    } else {
+      try {
+        ws = this.ws = new this.WebSocketImpl(this.url);
+      } catch (e) {
+        this.log?.warn(`relay: couldn’t open the WebSocket: ${e.message}`);
+        return this._down('failed');
+      }
+      ws.binaryType = 'arraybuffer';
     }
-    ws.binaryType = 'arraybuffer';
     const giveUp = setTimeout(() => {
       if (this.connectionState !== 'connected') { this.log?.info('relay: the viewer never arrived'); this._down('failed'); }
     }, PEER_TIMEOUT_MS);
@@ -312,6 +342,7 @@ export class WsPeer {
       this._down(this.connectionState === 'connected' ? 'closed' : 'failed');
     };
     ws.onerror = () => {}; // onclose follows
+    if (early) for (const ev of early.queue.splice(0)) ws.onmessage(ev);
   }
 
   _up() {

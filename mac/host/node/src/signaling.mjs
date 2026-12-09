@@ -175,7 +175,8 @@ export class Signaling {
       // The owner's relay logins, if any (relay.mjs), are fetched while the offer is being made; so is the Worker
       // relay offer (wsrelay.mjs), which a viewer whose network blocks WebRTC answers instead.
       const relay = this.hub.relayIceServers ? Promise.resolve(this.hub.relayIceServers()).catch(() => []) : [];
-      const worker = this.hub.relayOffer ? Promise.resolve(this.hub.relayOffer(session)).catch(e => {
+      // (relay: 1, from a viewer that expects to go by the relay: its side of the relay room is opened now too.)
+      const worker = this.hub.relayOffer ? Promise.resolve(this.hub.relayOffer(session, { early: msg.relay === 1 })).catch(e => {
         this.log?.warn(`worker relay offer: ${e.message}`);
         return null;
       }) : null;

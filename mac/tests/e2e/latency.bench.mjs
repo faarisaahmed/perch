@@ -248,9 +248,11 @@ try {
     await pre.eval(`localStorage.setItem('perch.prefs.v1', JSON.stringify(${JSON.stringify(prefs)}).replace('@GEO@', \`\${innerWidth}x\${innerHeight}@\${devicePixelRatio || 1}/fit\`))`);
     await pre.close();
   }
+  const opened = Date.now();
   const page = await openPage(stack,
     pairing.link.replace('connect.html#', `connect.html?test=1${RELAY ? '&transport=relay' : ''}&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'bench' });
   await page.waitScreen('pair', { timeoutMs: 20000 });
+  console.log(`connect   page opened to connected (the pairing screen): ${Date.now() - opened} ms`);
   await page.click('#btnCreate');
   await page.waitScreen('code', { timeoutMs: 20000 });
   await page.click('#code');

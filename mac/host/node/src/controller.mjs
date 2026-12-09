@@ -11,7 +11,7 @@ import { normalizeMacName, CUSTOM_MAC_NAME_RE } from '../../../site/js/shared/re
 import { HostPeer, ensureDtlsIdentity } from './rtc.mjs';
 import { Session } from './session.mjs';
 import { Relay } from './relay.mjs';
-import { WorkerRelay, WsPeer } from './wsrelay.mjs';
+import { WorkerRelay, WsPeer, openEarly } from './wsrelay.mjs';
 import { roomUrl, roomAuth, relayBroker } from '../../../site/js/shared/wsrelay.js';
 import { Signaling } from './signaling.mjs';
 import { silentLog } from './log.mjs';
@@ -823,9 +823,15 @@ export class Controller {
   // --- the Worker relay: the owner's own Cloudflare Worker, no payment details needed (wsrelay.mjs) ---
 
   // A Worker relay offer for this session (signaling.mjs puts it beside the WebRTC offer), or null without one.
-  async relayOffer(session) {
+  // early: the viewer expects to answer it (its network was found blocked last time): this side of the relay room is
+  // opened now, while the viewer works on its answer, instead of after it (openEarly).
+  async relayOffer(session, { early = false } = {}) {
     if (!this.workerRelay.configured) return null;
     session.ws = await this.workerRelay.prepare(session.sid, this.store.dtlsKeys);
+    if (early && session.ws) {
+      const { base, room, secret } = session.ws;
+      session.ws.early = openEarly(roomUrl(base, room, 'mac', await roomAuth(secret, room)));
+    }
     return session.ws?.offerText ?? null;
   }
 
@@ -834,7 +840,7 @@ export class Controller {
     const { base, room, secret, offerText } = session.ws;
     return new WsPeer({
       url: roomUrl(base, room, 'mac', await roomAuth(secret, room)),
-      offerText, answerText, keys, log: this.log.child(`relay ${session.sid.slice(0, 6)}`),
+      offerText, answerText, keys, log: this.log.child(`relay ${session.sid.slice(0, 6)}`), early: session.ws.early,
     });
   }
 

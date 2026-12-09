@@ -149,6 +149,7 @@ export class Session {
   async answer(sdp) {
     if (this.state !== 'offered') return;
     this.state = 'connecting';
+    this.ws?.early?.close(); // the relay room opened in case: not needed
     await this.peer.acceptAnswer(sdp);
   }
 
@@ -729,6 +730,7 @@ export class Session {
     const wasReady = this.state === 'ready';
     this.state = 'ended';
     this.endReason = reason;
+    this.ws?.early?.close();
     for (const id of this.timers) { clearTimeout(id); clearInterval(id); }
     this.timers.clear();
     this.media?.stop();

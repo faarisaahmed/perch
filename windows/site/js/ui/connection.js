@@ -187,6 +187,9 @@ export class Connection {
       t: 'hello', sid: this.sid, pv: PROTO, route, label: this.label,
       ...(this.pairId ? { pairId: toB64url(this.pairId) } : {}),
       ...(this.early?.hello?.() ?? {}),
+      // The relay is the likely way (asked for, or this network was found blocked last time): the computer may open
+      // its side of the relay room while it makes the offer, rather than after the answer.
+      ...(this.transport === 'relay' || this.blockedBefore ? { relay: 1 } : {}),
     }, { lateMs: OFFER_TIMEOUT_MS });
     const first = await this._race(reply, OFFER_TIMEOUT_MS, () => new RoostError('timeout'));
     this.rdv.forgetLate(topic);
@@ -200,6 +203,7 @@ export class Connection {
     // The Mac's own relay (if its owner set one up), for networks that block direct connections.
     this.relayServers = cleanIceServers(first.iceServers);
     this.relayOffer = typeof first.ws === 'string' && relayMediaSupported() ? first.ws : null;
+    if (this.relayOffer && (this.transport === 'relay' || this.blockedBefore)) this._preopenRelay();
     // A sign-in started at the meeting point (the backup password) has its slow step here: finishing the password
     // check, about 140 ms on a recent Mac and several times that on a school Chromebook. It runs while this device's
     // addresses are being gathered, which is waiting on the network, rather than before it (_answer).
@@ -235,6 +239,7 @@ export class Connection {
     await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, ...(this.relayWhy ? { why: this.relayWhy } : {}) }
       : { t: 'answer', sid: this.sid, sdp: this.answerSdp, view: 1 });
     if (this.via === 'relay') this._openRelaySocket();
+    else this._closeEarlyRelay();
 
     this.onStage('checking');
     const hi = await this.next(['hi'], HI_TIMEOUT_MS, 'webrtc');
@@ -469,14 +474,43 @@ export class Connection {
     this.ackPts = null;
   }
 
-  _openRelaySocket() {
-    let ws;
+  // The relay room's WebSocket opened as soon as the offer is here, when the relay is the likely way (_preopenRelay
+  // below): connecting to it (TLS to Cloudflare, about 100 ms and more on a school network) then happens while
+  // addresses are gathered and the password is checked, not after the answer. What arrives waits for
+  // _openRelaySocket. If the answer goes by WebRTC after all, it is closed.
+  async _preopenRelay() {
     try {
-      ws = this.relaySocket = new this.WebSocketImpl(this.relayUrl);
-    } catch (e) {
-      throw this._fail(new RoostError('webrtc', { message: `relay: ${e.message}` }));
+      const offer = await readOffer(this.relayOffer, { sid: this.sid, pin: this.pin, allowLocal: this.allowLocalRelay });
+      if (this.closed || this.relaySocket || this.earlyRelay) return;
+      const ws = new this.WebSocketImpl(roomUrl(offer.url, offer.room, 'viewer'));
+      ws.binaryType = 'arraybuffer';
+      const early = this.earlyRelay = { ws, queue: [], closed: false };
+      ws.onmessage = ev => early.queue.push(ev);
+      ws.onclose = () => { early.closed = true; };
+      ws.onerror = () => {};
+    } catch { /* opened the usual way, after the answer */ }
+  }
+
+  _closeEarlyRelay() {
+    const early = this.earlyRelay;
+    this.earlyRelay = null;
+    if (early) { early.ws.onclose = early.ws.onmessage = null; try { early.ws.close(); } catch {} }
+  }
+
+  _openRelaySocket() {
+    const early = this.earlyRelay;
+    this.earlyRelay = null;
+    let ws;
+    if (early && !early.closed) {
+      ws = this.relaySocket = early.ws;
+    } else {
+      try {
+        ws = this.relaySocket = new this.WebSocketImpl(this.relayUrl);
+      } catch (e) {
+        throw this._fail(new RoostError('webrtc', { message: `relay: ${e.message}` }));
+      }
+      ws.binaryType = 'arraybuffer';
     }
-    ws.binaryType = 'arraybuffer';
     this._relayGiveUp = setTimeout(() => {
       if (!this.relayPeer) this._shutdown(new RoostError('webrtc', { message: 'relay: the PC never arrived' }));
     }, RELAY_PEER_TIMEOUT_MS);
@@ -499,6 +533,7 @@ export class Connection {
       this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc'));
     };
     ws.onerror = () => {}; // onclose follows
+    if (ws === early?.ws) for (const ev of early.queue.splice(0)) ws.onmessage(ev);
   }
 
   // The WebRTC answer was made but won't be used (the relay was chosen instead).
@@ -607,6 +642,7 @@ export class Connection {
     try { this.pc?.close(); } catch {}
     clearTimeout(this._relayGiveUp);
     clearInterval(this._relayPing);
+    this._closeEarlyRelay();
     if (this.relaySocket) { this.relaySocket.onclose = this.relaySocket.onmessage = null; try { this.relaySocket.close(); } catch {} }
     this.relaySocket = null;
     try { this.media?.close(); } catch {}
