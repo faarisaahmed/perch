@@ -79,7 +79,8 @@ test('binding changes if either SDP or the nonce changes', async () => {
 // A fake WebSocket that behaves like a broker and deliberately splits and merges MQTT packets.
 class FakeBroker {
   constructor() { this.sockets = new Set(); this.subs = new Map(); }
-  socketClass() {
+  // gate: a promise the socket waits for before it opens (a slow broker).
+  socketClass(gate = null) {
     const broker = this;
     return class FakeSocket {
       constructor(url, protocols) {
@@ -87,7 +88,7 @@ class FakeBroker {
         this.readyState = 0;
         this.pending = new Uint8Array(0);
         broker.sockets.add(this);
-        setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 1);
+        Promise.resolve(gate).then(() => setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 1));
       }
       send(bytes) { broker.receive(this, bytes); }
       close() { this.readyState = 3; broker.sockets.delete(this); }
@@ -163,6 +164,40 @@ test('Rendezvous de-duplicates the same message arriving from several brokers', 
   assert.equal(got[0].t, 'hello');
   a.close();
   b.close();
+});
+
+test('Rendezvous: a hello goes out at once, and to a slow broker when it connects (once, and not after forgetLate)', async () => {
+  const fast = new FakeBroker(), slow = new FakeBroker();
+  let open;
+  const gate = new Promise(r => { open = r; });
+  const F = fast.socketClass(), Slow = slow.socketClass(gate), SlowOpen = slow.socketClass();
+  const Routed = class { constructor(url, p) { return url.endsWith('/slow') ? new Slow(url, p) : new F(url, p); } };
+  const viewer = new Rendezvous({ brokers: ['wss://fake/fast', 'wss://fake/slow'], WebSocketImpl: Routed });
+  const mac = new Rendezvous({ brokers: ['wss://fake/slow'], WebSocketImpl: SlowOpen });   // only on the slow one
+  await mac.start();
+  const topic = await hostTopic(randomBytes(16));
+  const key = await hostEnvelopeKey(randomBytes(32));
+  const got = [];
+  await mac.listen(topic, key, m => got.push(m.t));
+  await viewer.start();
+  assert.equal(viewer.connectedCount, 1, 'the slow broker is still connecting');
+  assert.equal(await viewer.send(topic, key, { t: 'hello', sid: 's' }, { lateMs: 5000 }), 1, 'sent without waiting for it');
+  assert.equal(await viewer.send(topic, key, { t: 'other', sid: 's' }), 1, 'without lateMs: only where connected');
+  await new Promise(r => setTimeout(r, 30));
+  assert.deepEqual(got, []);
+  open();
+  for (let i = 0; i < 100 && got.length < 1; i++) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(got, ['hello'], 'the slow broker got the hello once it connected');
+  // Reconnecting gives it again (the receiver ignores it: the same envelope), unless the answer came.
+  viewer.reconnectAll();
+  for (let i = 0; i < 100 && viewer.connectedCount < 2; i++) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(got, ['hello'], 'de-duplicated');
+  viewer.forgetLate(topic);
+  assert.deepEqual(viewer.late, []);
+  viewer.close();
+  mac.close();
 });
 
 test('utf8 helper encodes non-ASCII text', () => {

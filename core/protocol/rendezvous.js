@@ -98,6 +98,7 @@ export class Rendezvous {
     this.clients = new Map(); // url -> {client, retry, timer}
     this.subs = new Map();    // topic -> {key, handler}
     this.seen = new Map();    // envelope id -> expiry
+    this.late = [];           // {topic, env, until, took}: sent, and still to go to brokers that connect (send lateMs)
     this.closed = false;
     this.onstatus = () => {};
   }
@@ -108,14 +109,6 @@ export class Rendezvous {
     return n;
   }
 
-  // Brokers whose first try is over, connected or not: waiting longer for one that failed gains nothing.
-  get settledCount() {
-    let n = 0;
-    for (const c of this.clients.values()) if (c.settled || c.client?.connected) n++;
-    return n;
-  }
-
-  isConnected(url) { return !!this.clients.get(url)?.client?.connected; }
 
   status() {
     return this.brokers.map(url => ({ url: brokerLogin(url)[0], connected: !!this.clients.get(url)?.client?.connected }));
@@ -156,17 +149,29 @@ export class Rendezvous {
       .map(c => c.client.unsubscribe(topic)));
   }
 
-  // Publishes one sealed message to every connected broker. Resolves to how many took it.
-  async send(topic, key, obj) {
+  // Publishes one sealed message to every connected broker. Resolves to how many took it. `lateMs`: a broker that
+  // connects within that long gets it too, once its subscriptions are in (the same envelope: whoever already has it
+  // ignores it). So a hello need not wait for the slow brokers, nor for one that never answers (test.mosquitto.org
+  // didn't, all of December 2026, and every sign-in waited two and a half seconds for it).
+  async send(topic, key, obj, { lateMs = 0 } = {}) {
     const env = await seal(key, topic, obj, this.now());
     let n = 0;
-    for (const c of this.clients.values()) {
+    const took = new Set();
+    for (const [url, c] of this.clients) {
       if (!c.client?.connected) continue;
-      try { c.client.publish(topic, env); n++; } catch {}
+      try { c.client.publish(topic, env); n++; took.add(url); } catch {}
+    }
+    if (lateMs > 0) {
+      const now = this.now();
+      this.late = this.late.filter(l => l.until > now);
+      this.late.push({ topic, env, until: now + lateMs, took });
     }
     if (n === 0) throw new Error('no rendezvous server is connected');
     return n;
   }
+
+  // Stops giving late brokers what was sent on `topic` (the answer came).
+  forgetLate(topic) { this.late = this.late.filter(l => l.topic !== topic); }
 
   // After the computer has slept (or changed network) the broker connections are dead, but nothing says so until a
   // ping goes unanswered half a minute later. A timer that fires much later than it should means we were asleep:
@@ -251,11 +256,15 @@ export class Rendezvous {
       slot.retry = 0;
       this.log(`rendezvous: connected to ${url}`);
       await Promise.allSettled([...this.subs.keys()].map(t => client.subscribe(t)));
+      const now = this.now();
+      for (const l of this.late) {
+        if (l.until <= now || l.took.has(url) || !client.connected) continue;
+        try { client.publish(l.topic, l.env); l.took.add(url); } catch {}
+      }
       this.onstatus(this.status());
       onFirstConnect?.();
     }, (err) => {
       this.log(`rendezvous: ${err.message}`);
-      slot.settled = true;
       onFirstFail?.();
       this._retry(url);
     });

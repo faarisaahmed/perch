@@ -277,7 +277,7 @@ async function runSession(app, target) {
     guestId: target.guest?.guestId, guestSecret: target.guest?.guestSecret,
     certificate: target.quick?.cert ?? null,
     brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
-    transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early, macBroker: known,
+    transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
   });
   app.conn = conn;
   // Tests on this computer can't answer a microphone prompt, so they may ask for a generated tone instead.

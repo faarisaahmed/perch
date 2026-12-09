@@ -27,7 +27,6 @@ import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { PROTO, MIN_PEER_PROTO, CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../shared/proto.js';
 
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
-const BROKER_GRACE_MS = 2500;          // wait this long for the other message services before saying hello
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
 // ...but no sooner than this when no public address has turned up and the PC has a Worker relay to fall back on. Where
 // STUN gets through it answers in 15–55 ms; where a network blocks it (school and office networks) the browser keeps
@@ -104,12 +103,11 @@ export class Connection {
   // the PC has one). allowLocalRelay: accept a loopback relay address (tests on this computer only).
   constructor({ route, hostId, sigKey, macName, pairId, guestId = null, guestSecret = null, label, brokers, iceServers, pin = null,
     certificate = null, log = () => {}, onStage = () => {}, PeerConnection = globalThis.RTCPeerConnection,
-    transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null, macBroker = null }) {
+    transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null }) {
     // early: {hello(), offer(first)} for a sign-in that starts at the meeting point (signin.js backupEarly): more for the
     // hello, and a look at the offer before connecting that may throw (a wrong password), which cancels with the PC.
-    // macBroker: the broker of the PC's own relay, as it named it last time; the PC is always there.
     Object.assign(this, { route, hostId, sigKey, macName, pairId, guestId, guestSecret, label, brokers, iceServers, pin, certificate,
-      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, macBroker });
+      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early });
     this.sid = toB64url(randomBytes(16));
     this.rdv = null;
     this.pc = null;
@@ -158,12 +156,6 @@ export class Connection {
       throw this._fail(new RoostError('brokers'));
     }
     this._check();
-    // A hello only reaches the PC through services both sides are connected to. Give the slower ones a moment, but
-    // not one whose first try already failed, and none at all once the PC's own relay is reached: the PC is always
-    // there. On a network that blocks the public ones (their connections just hang) this was two and a half seconds
-    // of every sign-in.
-    for (let t = 0; t < BROKER_GRACE_MS && this.rdv.settledCount < this.brokers.length
-      && !(this.macBroker && this.rdv.isConnected(this.macBroker)); t += 100) await sleep(100);
     this._check();
 
     let gotReply;
@@ -178,12 +170,16 @@ export class Connection {
       }
       gotReply(msg);
     });
+    // A hello only reaches the PC through services both sides are connected to: it goes now through those already
+    // connected, and to the slower ones as they connect, until the PC answers (waiting for all of them first cost
+    // two and a half seconds whenever one never answered).
     await this.rdv.send(topic, key, {
       t: 'hello', sid: this.sid, pv: PROTO, route, label: this.label,
       ...(this.pairId ? { pairId: toB64url(this.pairId) } : {}),
       ...(this.early?.hello?.() ?? {}),
-    });
+    }, { lateMs: OFFER_TIMEOUT_MS });
     const first = await this._race(reply, OFFER_TIMEOUT_MS, () => new RoostError('timeout'));
+    this.rdv.forgetLate(topic);
     if (first.t === 'refuse') {
       throw this._fail(new RoostError('refuse', { reason: first.reason, retryAfter: first.retryAfter, hv: first.hv }));
     }
