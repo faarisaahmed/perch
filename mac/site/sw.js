@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '4ce255fbc5f26199',
+    'version': 'cc0b305a2f185b21',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -38,7 +38,7 @@ const PAGES = {
       'js/ui/messages.js': '57441a97efa81f32',
       'js/ui/icons.js': '56100b5ee9e5faac',
       'js/blank.js': '5e5a8efe7b050cea',
-      'js/viewer/viewer.js': 'f79bfae700a157df',
+      'js/viewer/viewer.js': '63b762d548485cab',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'adfe0b50fc3333cd',
       'js/shared/wsrelay.js': 'c6c7329b255a6ea3',
@@ -67,7 +67,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '6840ea69fde399d9',
+    'version': 'b827b94554072302',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -92,7 +92,7 @@ const PAGES = {
       'windows/js/ui/messages.js': '871758b0038b2628',
       'windows/js/ui/icons.js': '728f654cdf4d8202',
       'windows/js/blank.js': 'd3315722cb82dee3',
-      'windows/js/viewer/viewer.js': '09bad9b2af60e7f4',
+      'windows/js/viewer/viewer.js': 'b1252b9e373d4a4a',
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'adfe0b50fc3333cd',
       'windows/js/shared/wsrelay.js': 'c6c7329b255a6ea3',

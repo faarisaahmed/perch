@@ -90,8 +90,7 @@ export class Viewer {
       if (this.video.srcObject !== stream) this.video.srcObject = stream;
       this._play();
     };
-    if (session.stream) attach(session.stream);
-    session.onstream = attach;
+    session.onstream = attach; // (a stream there already is attached below, once the first 'view' has gone)
     session.onmessage = m => this._message(m);
     session.onlink = state => {
       if (state === 'disconnected') {
@@ -167,6 +166,11 @@ export class Viewer {
     this._on(window, 'resize', () => { this.setView(this.view); this._reportView(); this._placePops(); });
     this._on(this.video, 'resize', () => { this._reportView(); this._shapeUi(); }); // the picture's own size or shape changed
     this._reportView();
+    // Only now the picture that is already here. Attaching it sets up the browser's video player, and everything queued
+    // behind that waited about 110 ms, the first 'view' included, which the PC waits for before it starts the
+    // picture: typing the code to the first picture went from 455 to 360 ms on this computer (tests/e2e/latency.bench.mjs,
+    // December 2026). The view's timer was set just above, so it runs first.
+    if (session.stream) setTimeout(() => { if (!this.over) attach(session.stream); }, 0);
     this._on(document, 'fullscreenchange', () => this._fullscreenChanged());
     this._on(document, 'webkitfullscreenchange', () => this._fullscreenChanged());
     this.surface.focus({ preventScroll: true });
