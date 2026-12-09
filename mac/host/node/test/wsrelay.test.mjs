@@ -260,7 +260,7 @@ test('the relay peer: channels open when the viewer arrives, messages go both wa
   assert.equal(peer.connectionState, 'closed');
 });
 
-test('media over the relay: frames go whole, and a backed-up link drops frames, asks for a keyframe and slows down', async () => {
+test('media over the relay: frames go whole, and a backed-up link drops frames, slows down, and asks for a keyframe once it has caught up', async () => {
   const { peer, macSocket, viewer } = await relayPair();
   macSocket.onmessage({ data: 'peer' });
   let t = 0;
@@ -279,19 +279,23 @@ test('media over the relay: frames go whole, and a backed-up link drops frames, 
   assert.equal(media.totals.videoFrames, 2);
   assert.deepEqual(viewer.got.map(g => [g[0], g[1].keyframe]), [[W.T.VIDEO, true], [W.T.VIDEO, false]]);
 
-  // The link backs up: frames are dropped (not queued), a keyframe is asked for, and the target bitrate comes down.
+  // The link backs up: frames are dropped (not queued), and the target bitrate comes down. No keyframe yet: it
+  // would only be dropped too.
   const before = media.bitrate.target;
   macSocket.bufferedAmount = 10 * 1024 * 1024;
   t += 600;
   for (let i = 0; i < 5; i++) media.pushVideo(frame(false));
   assert.equal(media.totals.dropped, 5);
-  assert.equal(keyframes.length, 2, 'asked for a fresh keyframe once');
+  assert.equal(keyframes.length, 1, 'no keyframe asked for while backed up');
   media._judge();
   assert.ok(media.bitrate.target < before, `bitrate came down (${before} → ${media.bitrate.target})`);
-  // Drained again: only a keyframe restarts the picture.
+  // Drained again: a keyframe is asked for at once, and only a keyframe restarts the picture.
   macSocket.bufferedAmount = 0;
   media.pushVideo(frame(false));
   assert.equal(media.totals.videoFrames, 2, 'a delta frame after a drop is skipped');
+  assert.equal(keyframes.length, 2, 'asked for a keyframe once caught up');
+  media.pushVideo(frame(false));
+  assert.equal(keyframes.length, 2, 'once');
   media.pushVideo(frame(true));
   assert.equal(media.totals.videoFrames, 3);
   const s = media.sample();
@@ -308,24 +312,30 @@ test('acks from the viewer: the round trip and what got through slow it to the l
   const peer = { bufferedAmount: 0, _send: (type, p) => sent.push([type, t]) };
   const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => keyframes.push(t), onBitrate: () => {} });
   media.start();
+  media.bitrate.target = 6000; // as a link known to be fast would
   assert.equal(media.deliveredKbps(), null, 'no acks yet: nothing known about what got through');
-  // 30 frames a second of 25 kB (6 Mbit/s) into a 2 Mbit/s link with a 60 ms round trip: each frame takes 100 ms to
-  // get through, so the viewer falls further behind, and acks (every 200 ms) say so.
+  // 30 frames a second at the target (6 Mbit/s: 25 kB) into a 2 Mbit/s link with a 60 ms round trip: each frame
+  // takes 100 ms to get through, so the viewer falls further behind, and acks (every 200 ms) say so.
   const link = { busyUntil: 0, arrivals: [] };
   const push = (keyframe) => {
     const ptsUs = t * 1000;
     const before = media.totals.videoFrames;
-    media.pushVideo({ keyframe, ptsUs, data: new Uint8Array(25000) });
+    const bytes = Math.round(media.bitrate.target * 1000 / 8 / 30) * (keyframe ? 3 : 1);
+    media.pushVideo({ keyframe, ptsUs, data: new Uint8Array(bytes) });
     if (media.totals.videoFrames > before) {
-      link.busyUntil = Math.max(link.busyUntil, t + 30) + 25000 * 8 / 2000;
+      link.busyUntil = Math.max(link.busyUntil, t + 30) + bytes * 8 / 2000;
       link.arrivals.push([link.busyUntil, ptsUs]);
     }
   };
   let lastAck = -Infinity;
   const startTarget = media.bitrate.target;
-  for (let ms = 0; ms < 3000; ms += 33) {
+  let asked = 0;
+  for (let ms = 0; ms < 5000; ms += 33) {
     t = ms;
-    push(ms === 0);
+    // The encoder sends a keyframe when asked.
+    const want = keyframes.length > asked;
+    asked = keyframes.length;
+    push(want);
     // Acks for what has arrived, every 200 ms, after 30 ms on the way back.
     const arrived = link.arrivals.filter(([at]) => at + 30 <= t);
     if (arrived.length && t - lastAck >= 200) {
@@ -338,6 +348,7 @@ test('acks from the viewer: the round trip and what got through slow it to the l
   }
   assert.ok(media.totals.dropped > 0, 'frames were dropped once the picture was too far behind');
   assert.ok(keyframes.length >= 2, 'and a keyframe asked for to start again from');
+  assert.ok(media.totals.keyframes >= 2, 'which went out');
   assert.ok(media.deliveredKbps() > 1000 && media.deliveredKbps() < 2600, `what got through is the link's speed (${media.deliveredKbps()})`);
   assert.ok(media.bitrate.target < startTarget * 0.6, `the target came down to the link (${startTarget} → ${media.bitrate.target})`);
   assert.ok(media.bitrate.target < 2000, `below what the link carries (${media.bitrate.target})`);
@@ -363,6 +374,28 @@ test('acks: a frame acked after a wait counts only its time on the way, and acks
   assert.equal(old.deliveredKbps(), null);
   media.stop();
   old.stop();
+});
+
+test('a relay session starts at 3 Mbit/s, or where the viewer\'s link was last time, even with a preset chosen at once', () => {
+  let t = 0;
+  const peer = { bufferedAmount: 0, _send: () => {} };
+  const make = () => new WsMediaSender({ peer, quality: 'balanced', now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  const a = make();
+  assert.equal(a.bitrate.target, 3000, 'not Balanced\'s own 6 Mbit/s: TCP would queue what the link can\'t carry');
+  t = 500;
+  a.setQuality('balanced');
+  assert.equal(a.bitrate.target, 3000, 'the saved preset, sent a moment later, doesn\'t undo it');
+  const b = make();
+  b.bitrate.startFrom(9000);
+  assert.equal(b.bitrate.target, 6000, 'a link that carried more last time starts at the preset');
+  const c = make();
+  c.bitrate.startFrom(2000);
+  assert.equal(c.bitrate.target, 1700, 'a slower one below it');
+  t = 20000;
+  const d = make();
+  t = 31000;
+  d.setQuality('sharp');
+  assert.equal(d.bitrate.target, 10000, 'only for the first moments');
 });
 
 test('a keyframe asked for too soon after the last is delayed, not lost (the relay player asks only once)', async () => {

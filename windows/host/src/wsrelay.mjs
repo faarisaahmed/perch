@@ -22,6 +22,12 @@ const KEYFRAME_MIN_GAP_MS = 500;
 // beyond the shortest round trip and the viewer's gap between acks: the picture is that far behind. TCP never loses
 // anything, so without this a link slower than the bitrate kept everything, and the picture fell seconds behind.
 const MAX_BEHIND_MS = 350;
+// Where a relay session starts without the viewer's memory of its link (then it climbs 25% a second). TCP queues
+// everything sent faster than the link, and nothing can be taken back: a 1 Mbit/s link took six seconds to drain the
+// first second at Balanced's 6 Mbit/s, with the picture frozen all along. From here a fast link is at 6 Mbit/s
+// three seconds later (latency.bench.mjs PERCH_BENCH_RELAY, December 2026).
+const RELAY_START_KBPS = 3000;
+const JUDGE_MS = 500;
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
 const PICK_FOR_MS = 30000;           // how long one look at which relay is up is trusted
 const PICK_TIMEOUT_MS = 3000;        // per relay, when looking
@@ -388,6 +394,7 @@ export class WsMediaSender {
     this.totals = { videoFrames: 0, dropped: 0, keyframes: 0, audioPackets: 0 };
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
+      startAt: RELAY_START_KBPS,
       onTarget: kbps => {
         // As MediaSender does: why the picture got sharper or blurrier, in host.log.
         this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
@@ -403,8 +410,9 @@ export class WsMediaSender {
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
     this.askKeyframe('session started');
-    // Once a second: tell the bitrate controller how the link is doing.
-    this.tick = setInterval(() => this._judge(), 1000);
+    // Twice a second: tell the bitrate controller how the link is doing. With acks a round trip is measured about
+    // five times a second, and a queue showed in two readings once a second only when it had grown to 170–250 ms.
+    this.tick = setInterval(() => this._judge(), JUDGE_MS);
   }
 
   setQuality(name) {
@@ -453,11 +461,13 @@ export class WsMediaSender {
     if (!this.enabled) return;
     const t = this.now();
     if (this.peer.bufferedAmount > this._maxQueued || this._behindMs(t) > MAX_BEHIND_MS) {
-      // The link can't keep up: drop this frame, and start again from a keyframe once the queue has drained.
+      // The link can't keep up: drop this frame, and start again from a keyframe once the queue has drained. Not
+      // before: a keyframe asked for now is dropped too, and the next one waits out KEYFRAME_MIN_GAP_MS (on a
+      // 1 Mbit/s relay the picture stayed frozen for a second or more after catching up, every time).
+      if (!this.waitingForKeyframe) this.log?.debug('relay backed up: dropping frames until it catches up');
       this.window.dropped++;
       this.totals.dropped++;
       this.waitingForKeyframe = true;
-      this.askKeyframe('relay backed up');
       return;
     }
     if (this.waitingForKeyframe) {

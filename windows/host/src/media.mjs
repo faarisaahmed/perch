@@ -78,7 +78,7 @@ export class BitrateController {
   // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
-    deliveredKbps = () => null } = {}) {
+    deliveredKbps = () => null, startAt = 0 } = {}) {
     this.now = now;
     this.onTarget = onTarget;
     this.sentKbps = sentKbps;
@@ -94,7 +94,8 @@ export class BitrateController {
     this.rawSlow = false;   // what the numbers say right now, and since when
     this.rawSince = now();
     this.bornAt = now();
-    this.startHint = 0;     // where the viewer's link as it was last time says to start (startFrom), kbit/s
+    this.startHint = startAt; // kbit/s to start at, at most: the viewer's link as it was last time (startFrom), or
+                              // the way of sending's own (WsMediaSender)
     this.ceilingHinted = false; // the ceiling is the viewer's memory of its link, not found in this session
     this.setPreset(preset);
   }
@@ -128,8 +129,13 @@ export class BitrateController {
   // climbs 15% a second past it (not the 3% of a ceiling found in this session).
   startFrom(kbps) {
     const t = this.now();
-    // (A link that carried at least the preset's own starting rate says nothing to start below.)
-    if (!(kbps > 0) || this.lastDecrease || t - this.bornAt >= HINT_FOR_MS || kbps >= this.preset.kbps) return;
+    if (!(kbps > 0) || this.lastDecrease || t - this.bornAt >= HINT_FOR_MS) return;
+    // A link that carried at least the preset's own starting rate: start there (even where a cautious start was set).
+    if (kbps >= this.preset.kbps) {
+      if (this.startHint && this.target < this.preset.kbps) { this.why = 'the link as it was last time'; this._set(this.preset.kbps); }
+      this.startHint = 0;
+      return;
+    }
     this.startHint = kbps * 0.85;
     this.ceiling = kbps;
     this.ceilingAt = t;
