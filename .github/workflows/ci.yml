@@ -27,6 +27,8 @@ jobs:
 
       - name: The shared code (core/) is the same in Perch and Roost
         run: node ../core/sync.mjs --check
+      - name: The connect pages preload every module they need
+        run: node ../core/preload.mjs --check
 
       - name: Install the host's packages
         working-directory: mac/host/node
