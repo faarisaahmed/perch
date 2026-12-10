@@ -303,8 +303,16 @@ try {
         decode(ch) { if (decs++ < 3) mark('decode ' + ch.type + ' ' + ch.byteLength); return super.decode(ch); } };
       let draws = 0; const di = CanvasRenderingContext2D.prototype.drawImage;
       CanvasRenderingContext2D.prototype.drawImage = function (...a) { if (draws++ < 2) mark('drawn'); return di.apply(this, a); };
+      const poll = setInterval(async () => { const pc = window.__perch?.conn?.pc; if (!pc) return; const st = await pc.getStats();
+        st.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') {
+          if (r.packetsReceived && !window.__p1) { window.__p1 = 1; mark('rtp: first packet ' + r.packetsReceived); }
+          if (r.framesReceived && !window.__p2) { window.__p2 = 1; mark('rtp: first frame received'); }
+          if (r.framesDecoded && !window.__p3) { window.__p3 = 1; mark('rtp: first frame decoded (' + (r.decoderImplementation || '?') + ', ' + (r.powerEfficientDecoder) + ')'); }
+          if (r.framesDecoded > 1 && !window.__p4) { window.__p4 = 1; mark('rtp: second frame decoded'); clearInterval(poll); } } }); }, 4);
       const f = window.fetch; window.fetch = (u, o) => { mark('fetch ' + String(u).slice(-50)); return f(u, o).then(r => { mark('fetched ' + String(u).slice(-30)); return r; }); };
       const v = document.getElementById('video'); v.addEventListener('loadedmetadata', () => mark('video size'));
+      let vf = 0; const cb = (n, m) => { mark('frame shown: received ' + (m.receiveTime != null ? (m.receiveTime - T.find(r => r[1] === 'input')[0]).toFixed(0) : '?') + ', decode ' + (m.processingDuration * 1000).toFixed(1) + ' ms, presented ' + (m.presentationTime - T.find(r => r[1] === 'input')[0]).toFixed(0) + ', display at ' + (m.expectedDisplayTime - T.find(r => r[1] === 'input')[0]).toFixed(0)); if (++vf < 3) v.requestVideoFrameCallback(cb); };
+      v.requestVideoFrameCallback(cb);
       new MutationObserver(() => mark('screen ' + document.body.dataset.screen)).observe(document.body, { attributes: true, attributeFilter: ['data-screen'] });
     })()`);
   }

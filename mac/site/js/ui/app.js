@@ -294,12 +294,13 @@ async function runSession(app, target) {
     route, ...ids, macName: target.macName, pairId: pair?.pairId, label: app.label, pin,
     guestId: target.guest?.guestId, guestSecret: target.guest?.guestSecret,
     certificate: target.quick?.cert ?? null,
-    brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
+    brokers, iceServers: env.iceServers, log: app.log, onStage: s => { ui.stage(s); primeVideo(app.conn?.stream); },
     transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
     blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, rendezvous,
     onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
   });
   app.conn = conn;
+  conn.onstream = stream => primeVideo(stream);
   // Tests on this computer can't answer a microphone prompt, so they may ask for a generated tone instead.
   if (env.test && env.params.get('tonemic') === '1') conn.micSource = toneMicrophone;
   let saved = mac || null;
@@ -369,7 +370,26 @@ function showPairChoice(app, target, name) {
   });
 }
 
+// The picture's stream, given to the (still hidden) video element as soon as the connection has one, while the code or
+// passkey is still being asked for: attaching it sets up the browser's video player, about 110 ms, and done at the
+// start of the viewer that came before the first picture (and over WebRTC the browser decodes nothing until it is
+// attached). The viewer finds it attached and only plays it. The code entered to the first picture, WebRTC on this
+// Mac: 141-163 ms → 69-71, and 161 → 109 with 20 ms each way (mac/tests/e2e/latency.bench.mjs).
+function primeVideo(stream) {
+  const v = $('video');
+  if (!stream || !v || v.srcObject === stream) return;
+  v.muted = true;
+  v.srcObject = stream;
+  v.play().catch(() => {});
+}
+
+function unprimeVideo() {
+  const v = $('video');
+  if (v?.srcObject) { v.pause(); v.srcObject = null; }
+}
+
 function cancel(app) {
+  unprimeVideo();
   const conn = app.conn;
   app.conn = null;
   conn?.close({ bye: true });
@@ -380,6 +400,7 @@ function closeCurrent(app) {
   app.run = null;
   if (app.viewer) { app.viewer.destroy(); app.viewer = null; }
   if (app.conn) { const c = app.conn; app.conn = null; c.close({ bye: true }); }
+  unprimeVideo();
   $('viewer').hidden = true;
   $('app').hidden = false;
 }

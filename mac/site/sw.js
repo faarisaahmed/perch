@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'f7d3059afa345bd7',
+    'version': 'e96e7118e18002dd',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -24,7 +24,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
       'js/connect.js': '90ff2068fd7a412e',
-      'js/ui/app.js': 'ff7442343b17462a',
+      'js/ui/app.js': '65408c2719933199',
       'js/ui/env.js': '1d181bcf8ad24ce3',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
       'js/ui/prefs.js': 'b6a2edab6607529e',
@@ -69,7 +69,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'a7602aca82ba173c',
+    'version': '0cac845616e9cf97',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -80,7 +80,7 @@ const PAGES = {
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
       'windows/js/connect.js': '379c1c8f6cedcb4d',
-      'windows/js/ui/app.js': '584512e7ea9c4ee8',
+      'windows/js/ui/app.js': '776f7b9e6abae630',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
       'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
