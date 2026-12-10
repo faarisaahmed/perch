@@ -442,7 +442,8 @@ export class Controller {
     session.log?.debug?.('capture asked for');
     const preset = QUALITY[session.quality] ?? QUALITY[DEFAULT_QUALITY];
     // Detail first (Sharp): the encoder drops frames rather than go coarser than this. An older app ignores it.
-    const maxQp = session.captureMaxQp?.() ?? preset.maxQp;
+    // (undefined from the session is no cap: Sharp's may have given way to a slow link.)
+    const maxQp = session.captureMaxQp ? session.captureMaxQp() : preset.maxQp;
     this.captureOn = true;
     this.app.command('capture', {
       on: true, display: this._display(session.display).id,
@@ -554,6 +555,13 @@ export class Controller {
 
   bitrate(session, kbps) {
     if (session === this.leader) this.app.command('bitrate', { kbps });
+  }
+
+  // Sharp's detail cap moved with the link (session.mjs QP_MIN_FPS): on the running encoder, without a keyframe (51:
+  // no cap). An older app ignores it and keeps the cap it started with.
+  maxQpChanged(session) {
+    if (session !== this.leader || !this.captureOn) return;
+    this.app.command('bitrate', { kbps: session.media?.bitrate.target ?? 0, maxQp: session.captureMaxQp() ?? 51 });
   }
 
   // A guest finished joining: they get the same picture the owner's viewer gets (or the main display, if nobody

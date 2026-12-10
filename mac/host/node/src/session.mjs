@@ -34,6 +34,15 @@ export const BYE_REASONS = ['signed-in-elsewhere', 'paused', 'quit', 'idle', 're
 const ROUTE_TEXT = { passkey: 'passkey', backup: 'backup password', pair: 'pairing', guest: 'guest link' };
 const FIRST_STEP = { passkey: 'assert', backup: 'opaque1', pair: 'pair1', guest: 'guest1' };
 const CLOSE_DELAY_MS = 250;
+// Sharp keeps its detail (a cap on the encoder's quantiser) and its size, so a slow link gets fewer frames instead. But
+// a busy screen on a 1 Mbit/s link then got 1 to 3 frames a second, most of a second late: not a picture anyone can
+// work with. So while the link is full and fewer than QP_MIN_FPS frames a second get out, the cap gives way a step at a
+// time (+7: a frame half the size and more), and it comes back (-3) once frames flow again. With no cap left and still
+// too few frames, the size follows the link too, as in the other presets; the cap only comes back once the full size
+// has. A still screen is never full, so it keeps (or regains) full detail.
+export const QP_MIN_FPS = 10;
+const QP_BACK_FPS = 24;
+const QP_UP = 7, QP_DOWN = 3, QP_NONE = 51;
 
 const seconds = ms => Math.max(1, Math.ceil(ms / 1000));
 const cleanLabel = s => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64) : '');
@@ -56,6 +65,8 @@ export class Session {
     this.lastInputAt = 0;
     this.viewEdge = null;       // the longest edge of the picture on the viewer's screen, in its pixels (if it said)
     this.governor = new ResolutionGovernor();
+    this.qpLift = 0;            // how far Sharp's detail cap has given way to a slow link (see QP_MIN_FPS)
+    this.qpLiftFor = null;
     this.fpsGovernor = new FpsGovernor();
     this.lastSample = null;     // the last status period's measured send rate and frame rate
     this.endReason = null;
@@ -460,11 +471,12 @@ export class Session {
     // a permission, the lock) repeats the last measurement: measuring over a few milliseconds would show nonsense.
     this._timer(() => {
       this.lastSample = this.media.sample();
+      if (!this.guest && this._adjustQp(this.lastSample)) this.hub.maxQpChanged?.(this);
       // A link that can't carry this picture size at full frame rate gets a smaller picture (and the size comes back
       // when the link does), except in a preset that holds its size (Sharp): there it gets fewer frames instead.
       if (!this.guest) {
         const target = this.media.bitrate.target;
-        const sized = !this._preset().holdSize && this.governor.update(target, this.wantedEdge()) !== undefined;
+        const sized = !this._holdsSize() && this.governor.update(target, this.wantedEdge()) !== undefined;
         const fps = this.fpsGovernor.fps, need30 = this.governor.need(this.captureEdge());
         // Today's relay allowance for 60 frames a second used up during the session: 30 from now.
         const capped = this.transport === 'relay' && this.relayCap > relayDay.maxFps();
@@ -492,16 +504,39 @@ export class Session {
 
   // What to capture at right now: wantedEdge, less if the link can't carry it (unless the preset holds its size).
   captureEdge() {
-    if (this._preset().holdSize) return this.wantedEdge();
+    if (this._holdsSize()) return this.wantedEdge();
     return Math.min(this.wantedEdge(), this.governor.cap ?? Infinity);
   }
 
   // The coarsest the encoder may go (H.264 quantiser), or undefined for no limit beyond its own.
   captureMaxQp() {
-    return this._preset().maxQp;
+    const base = this._preset().maxQp;
+    if (!base) return undefined;
+    const qp = base + (this.qpLiftFor === this.quality ? this.qpLift : 0);
+    return qp >= QP_NONE ? undefined : qp;
+  }
+
+  // See QP_MIN_FPS. True when the cap moved.
+  _adjustQp(sample) {
+    const base = this._preset().maxQp;
+    if (this.qpLiftFor !== this.quality) { this.qpLiftFor = this.quality; this.qpLift = 0; }
+    if (!base || !sample || !(sample.target > 0)) return false;
+    const before = this.qpLift;
+    const full = sample.kbps >= 0.7 * sample.target;
+    if (full && sample.fps < QP_MIN_FPS && base + this.qpLift < QP_NONE) this.qpLift = Math.min(QP_NONE - base, this.qpLift + QP_UP);
+    else if (sample.fps >= QP_BACK_FPS && this.qpLift > 0 && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = Math.max(0, this.qpLift - QP_DOWN);
+    if (this.qpLift === before) return false;
+    this.log?.info(`detail cap ${this.captureMaxQp() ? `QP ${this.captureMaxQp()}` : 'off'} (${sample.fps} frames a second at ${sample.kbps} kbit/s of ${sample.target})`);
+    return true;
   }
 
   _preset() { return QUALITY[this.quality] ?? QUALITY.balanced; }
+
+  // Sharp holds its size while it has any detail cap left (see QP_MIN_FPS).
+  _holdsSize() {
+    const p = this._preset();
+    return !!p.holdSize && !(p.maxQp && this.captureMaxQp() === undefined);
+  }
 
   _presetRates() {
     const p = this._preset();

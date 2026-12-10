@@ -1275,11 +1275,46 @@ test('H.264 profile: Constrained High when the viewer agrees to it, Baseline oth
 test('Sharp keeps its picture size on a slow link; the other presets step down', () => {
   // The size logic alone, on a stand-in for a session: a link carrying 400 kbit/s, read twice (two status periods).
   const sizeFor = (quality) => {
-    const s = { quality, viewEdge: null, governor: new ResolutionGovernor() };
-    for (const name of ['wantedEdge', 'captureEdge', 'captureMaxQp', '_preset']) s[name] = Session.prototype[name].bind(s);
-    for (let i = 0; i < 2; i++) if (!s._preset().holdSize) s.governor.update(400, s.wantedEdge());
+    const s = standIn(quality);
+    for (let i = 0; i < 2; i++) if (!s._holdsSize()) s.governor.update(400, s.wantedEdge());
     return [s.captureEdge(), s.captureMaxQp()];
   };
   assert.deepEqual(sizeFor('balanced'), [640, undefined], 'Balanced gets a smaller picture');
   assert.deepEqual(sizeFor('sharp'), [QUALITY.sharp.maxEdge, 30], 'Sharp keeps every pixel and caps the blur');
+});
+
+// A stand-in for a session with the picture-sizing methods only.
+function standIn(quality) {
+  const s = { quality, viewEdge: null, governor: new ResolutionGovernor(), qpLift: 0, qpLiftFor: null };
+  for (const name of ['wantedEdge', 'captureEdge', 'captureMaxQp', '_preset', '_holdsSize', '_adjustQp']) s[name] = Session.prototype[name].bind(s);
+  return s;
+}
+
+test('Sharp on a link too slow for its detail: the cap gives way, then the size; both come back when frames flow', () => {
+  const s = standIn('sharp');
+  const period = (fps, kbps, target) => s._adjustQp({ fps, kbps, target });
+  // A still screen sends few frames but never fills the link: full detail stays.
+  assert.equal(period(1, 200, 1000), false);
+  assert.equal(s.captureMaxQp(), 30);
+  // A busy screen on a full 1 Mbit/s link, 3 frames a second: the cap gives way a step each period, the size held.
+  const caps = [];
+  for (let i = 0; i < 3; i++) { assert.equal(period(3, 950, 1000), true); caps.push(s.captureMaxQp()); }
+  assert.deepEqual(caps, [37, 44, undefined]);
+  assert.equal(s._holdsSize(), false, 'with no cap left, the size may follow the link');
+  assert.equal(period(3, 950, 1000), false, 'nothing further to give');
+  // A smaller picture: frames flow, but the cap stays off until the full size is back.
+  s.governor.update(500, s.wantedEdge());
+  s.governor.update(500, s.wantedEdge());
+  assert.ok(s.captureEdge() < QUALITY.sharp.maxEdge);
+  assert.equal(period(28, 480, 500), false);
+  // The link recovers and the size with it: the detail comes back a step at a time.
+  s.governor.cap = null;
+  const back = [];
+  for (let i = 0; i < 8 && s.captureMaxQp() !== 30; i++) { period(30, 4000, 8000); back.push(s.captureMaxQp()); }
+  assert.deepEqual(back, [48, 45, 42, 39, 36, 33, 30]);
+  assert.equal(s._holdsSize(), true);
+  // Balanced and Smooth have no cap to move.
+  const b = standIn('balanced');
+  assert.equal(b._adjustQp({ fps: 2, kbps: 950, target: 1000 }), false);
+  assert.equal(b.captureMaxQp(), undefined);
 });

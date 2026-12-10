@@ -48,6 +48,8 @@ const KEYFRAME_DROPS_BEFORE_RELAX: u32 = 2;
 enum Msg {
     Keyframe,
     Bitrate(u32),
+    /// A new detail cap (None: none), from Sharp giving way to a slow link (host session.mjs QP_MIN_FPS).
+    MaxQp(Option<u8>),
     Reconfigure { w: usize, h: usize, fps: u32, kbps: u32, max_qp: Option<u8>, region: Option<Rect> },
     Move(Rect),
     Stop,
@@ -124,6 +126,19 @@ impl CaptureController {
     pub fn set_bitrate(&mut self, kbps: u32) {
         let kbps = sizing::clamp_kbps(kbps as i64);
         if let Some(s) = &mut self.session { s.request.kbps = kbps; let _ = s.tx.send(Msg::Bitrate(kbps)); }
+    }
+
+    /// A new detail cap on the running capture (51 or more: none). OpenH264 takes it as a new encoder, so the next
+    /// picture is a keyframe; it changes only a few times when a link is too slow for Sharp.
+    pub fn set_max_qp(&mut self, qp: i64) {
+        let cap = if qp >= 51 { None } else { Some(sizing::clamp_qp(qp)) };
+        if let Some(s) = &mut self.session {
+            if s.request.max_qp == cap { return; }
+            s.request.max_qp = cap;
+            if let Some(r) = &mut self.last_request { r.max_qp = cap; }
+            let _ = s.tx.send(Msg::MaxQp(cap));
+            info!("detail cap now {} (the link)", cap.map(|q| format!("QP {q}")).unwrap_or_else(|| "off".into()));
+        }
     }
 
     /// Starts capture, or changes what is being captured.
@@ -344,6 +359,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                 Ok(Msg::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
                 Ok(Msg::Keyframe) => gate.awaiting = true,
                 Ok(Msg::Bitrate(k)) => enc.set_bitrate(k),
+                Ok(Msg::MaxQp(q)) => if q != max_qp { max_qp = q; relaxed = false; rebuild_cap(&mut enc, q); },
                 Ok(Msg::Move(r)) => { region = Some(r); source.configure(region, enc.width, enc.height); }
                 Ok(Msg::Reconfigure { w, h, fps: f, kbps, max_qp: q, region: r }) => {
                     match H264::new(w, h, f, kbps, q) {

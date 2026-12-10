@@ -583,6 +583,14 @@ public final class CaptureController: @unchecked Sendable {
         s?.setBitrate(kbps: kbps)
     }
 
+    /// A new detail cap on the running capture (51: none), with no new encoder and no keyframe.
+    public func setMaxQP(_ qp: Int) {
+        let cap: Int? = qp >= H264Encoder.noQPCap ? nil : qp
+        guard let s = lock.withLock({ current }), s.request.maxQP != cap else { return }
+        s.setMaxQP(cap)
+        log("detail cap now \(cap.map { "QP \($0)" } ?? "off") (the link)")
+    }
+
     /// Calls `done` (on any thread) once every command queued so far has finished. Main thread.
     public func whenSettled(_ done: @escaping () -> Void) {
         let pending = chain

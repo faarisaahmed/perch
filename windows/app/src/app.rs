@@ -397,7 +397,11 @@ impl App {
                 self.out.event(e);
             }
             "keyframe" => self.capture.keyframe(),
-            "bitrate" => match jsonv::i(&cmd, "kbps") { Some(k) => self.capture.set_bitrate(k.max(0) as u32), None => self.warn_host("bitrate without kbps") },
+            "bitrate" => {
+                match jsonv::i(&cmd, "kbps") { Some(k) => self.capture.set_bitrate(k.max(0) as u32), None => self.warn_host("bitrate without kbps") }
+                // The detail cap can move with it (Sharp on a link too slow for it).
+                if let Some(q) = jsonv::i(&cmd, "maxQp") { self.capture.set_max_qp(q); }
+            }
             "session" => {
                 if jsonv::b(&cmd, "active") == Some(true) {
                     self.start_session(jsonv::s(&cmd, "viewer").map(str::to_owned), jsonv::s(&cmd, "route").map(str::to_owned));
