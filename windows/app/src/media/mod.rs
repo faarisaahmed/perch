@@ -2,3 +2,48 @@ pub mod h264;
 pub mod opus;
 pub mod synthetic;
 pub mod yuv;
+
+/// How long each step of a frame takes (cargo test --release frame_timings -- --ignored --nocapture): scaling and
+/// converting a captured picture, and encoding it, at the sizes Roost sends.
+#[cfg(test)]
+mod timings {
+    use super::h264::H264;
+    use super::synthetic;
+    use super::yuv::{Bgra, Converter, I420};
+    use std::time::Instant;
+
+    fn moving_bgra(w: usize, h: usize, i: usize) -> Vec<u8> {
+        let mut v = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let p = (y * w + x) * 4;
+                let band = (((x + y + i * 6) / 96) & 1) as u8;
+                v[p] = 40 + band * 80; v[p + 1] = (y * 255 / h) as u8; v[p + 2] = ((x + i * 12) % 256) as u8; v[p + 3] = 255;
+            }
+        }
+        v
+    }
+
+    #[test]
+    #[ignore]
+    fn frame_timings() {
+        for (sw, sh, w, h) in [(1920, 1080, 1920, 1080), (2560, 1440, 1920, 1080), (1920, 1080, 1280, 720)] {
+            let frames: Vec<Vec<u8>> = (0..4).map(|i| moving_bgra(sw, sh, i)).collect();
+            let mut conv = Converter::default();
+            let mut pic = I420::new(w, h);
+            let mut enc = H264::new(w, h, 60, 6000, None).unwrap();
+            let (mut tc, mut te, n) = (0f64, 0f64, 60);
+            for i in 0..n {
+                let src = Bgra { width: sw, height: sh, stride: sw * 4, data: &frames[i % 4] };
+                let t = Instant::now();
+                conv.convert(&src, w, h, &mut pic);
+                tc += t.elapsed().as_secs_f64();
+                if i == 0 { synthetic::draw(&mut I420::new(16, 16), 0, None); }
+                let t = Instant::now();
+                let _ = enc.encode(&pic, i == 0, (i * 16) as u64).unwrap();
+                te += t.elapsed().as_secs_f64();
+            }
+            println!("{sw}x{sh} -> {w}x{h}: convert {:.1} ms, encode {:.1} ms a frame", tc * 1000.0 / n as f64, te * 1000.0 / n as f64);
+        }
+    }
+}

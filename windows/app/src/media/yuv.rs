@@ -112,7 +112,8 @@ pub fn scale_bgra(src: &Bgra, dst_w: usize, dst_h: usize, out: &mut Vec<u8>) {
     });
 }
 
-/// BGR (3 bytes a pixel) → I420, BT.709 video range. Chroma is the average of each 2×2 block.
+/// BGR (3 bytes a pixel) → I420, BT.709 video range. Chroma is the average of each 2×2 block. The plain statement of
+/// the conversion: to_i420 below does the same, faster, and its test holds it to this.
 pub fn bgr_to_i420(bgr: &[u8], w: usize, h: usize, out: &mut I420) {
     if out.width != w || out.height != h { *out = I420::new(w, h); }
     // BT.709 in 8-bit video range, ×256 fixed point.
@@ -155,9 +156,61 @@ impl Default for Converter { fn default() -> Self { Self { bgr: Vec::new() } } }
 
 impl Converter {
     pub fn convert(&mut self, src: &Bgra, w: usize, h: usize, out: &mut I420) {
+        // Not scaled (the usual case on a 1080p screen): straight from the capture, without a BGR copy in between.
+        if src.width == w && src.height == h { return to_i420(src.data, 4, src.stride, w, h, out); }
         scale_bgra(src, w, h, &mut self.bgr);
-        bgr_to_i420(&self.bgr, w, h, out);
+        to_i420(&self.bgr, 3, w * 3, w, h, out);
     }
+}
+
+/// Pixels `px` bytes each (3: B, G, R; 4: B, G, R, A), rows `stride` bytes apart → I420, exactly as bgr_to_i420, in one
+/// pass over each pair of rows and split across a few threads. A 1080p frame took 9.7 ms on one thread by way of a BGR
+/// copy (Apple M1), as long as encoding it: together they held Roost under 50 frames a second.
+pub fn to_i420(src: &[u8], px: usize, stride: usize, w: usize, h: usize, out: &mut I420) {
+    if out.width != w || out.height != h { *out = I420::new(w, h); }
+    const YR: i32 = 47; const YG: i32 = 157; const YB: i32 = 16;
+    const UR: i32 = -26; const UG: i32 = -86; const UB: i32 = 112;
+    const VR: i32 = 112; const VG: i32 = -102; const VB: i32 = -10;
+    let cw = out.chroma_width();
+    let ch = h.div_ceil(2);
+    if w == 0 || ch == 0 { return; }
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
+    let pairs_each = ch.div_ceil(threads).max(1);
+    let I420 { y, u, v, .. } = out;
+    let luma = |b: i32, g: i32, r: i32| (((YR * r + YG * g + YB * b + 128) >> 8) + 16) as u8;
+    std::thread::scope(|scope| {
+        let bands = y.chunks_mut(pairs_each * 2 * w).zip(u.chunks_mut(pairs_each * cw)).zip(v.chunks_mut(pairs_each * cw));
+        for (band, ((yb, ub), vb)) in bands.enumerate() {
+            scope.spawn(move || {
+                for (p, (uo, vo)) in ub.chunks_mut(cw).zip(vb.chunks_mut(cw)).enumerate() {
+                    let r0 = (band * pairs_each + p) * 2;
+                    let two = r0 + 1 < h;
+                    let (y0, rest) = yb[p * 2 * w..].split_at_mut(w);
+                    let y1 = if two { &mut rest[..w] } else { &mut [][..] };
+                    let s0 = &src[r0 * stride..r0 * stride + w * px];
+                    let s1 = if two { &src[(r0 + 1) * stride..(r0 + 1) * stride + w * px] } else { s0 };
+                    for cx in 0..cw {
+                        let (mut sb, mut sg, mut sr, mut n) = (0i32, 0i32, 0i32, 0i32);
+                        for x in [cx * 2, cx * 2 + 1] {
+                            if x >= w { continue; }
+                            let q = x * px;
+                            let (b, g, r) = (s0[q] as i32, s0[q + 1] as i32, s0[q + 2] as i32);
+                            y0[x] = luma(b, g, r);
+                            sb += b; sg += g; sr += r; n += 1;
+                            if two {
+                                let (b, g, r) = (s1[q] as i32, s1[q + 1] as i32, s1[q + 2] as i32);
+                                y1[x] = luma(b, g, r);
+                                sb += b; sg += g; sr += r; n += 1;
+                            }
+                        }
+                        let (r, g, b) = (sr / n, sg / n, sb / n);
+                        uo[cx] = (((UR * r + UG * g + UB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+                        vo[cx] = (((VR * r + VG * g + VB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+                    }
+                }
+            });
+        }
+    });
 }
 
 #[cfg(test)]
@@ -189,6 +242,24 @@ mod tests {
         let src = Bgra { width: 10, height: 10, stride: 40, data: &data };
         Converter::default().convert(&src, 10, 10, &mut out);
         assert!(out.y.iter().all(|v| *v == 16));
+    }
+
+    #[test]
+    fn the_fast_conversion_matches_the_plain_one_at_every_size() {
+        for (w, h) in [(1, 1), (2, 2), (3, 5), (7, 4), (64, 48), (33, 17), (1920, 1080), (1279, 719)] {
+            let mut bgra = vec![0u8; w * h * 4 + 8];
+            let mut seed = (w * 31 + h) as u32;
+            for b in bgra.iter_mut() { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); *b = (seed >> 24) as u8; }
+            let bgr: Vec<u8> = bgra.chunks(4).take(w * h).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            let mut plain = I420::new(w, h);
+            bgr_to_i420(&bgr, w, h, &mut plain);
+            let mut fast = I420::new(1, 1);
+            to_i420(&bgra, 4, w * 4, w, h, &mut fast);
+            assert!(plain.y == fast.y && plain.u == fast.u && plain.v == fast.v, "BGRA {w}x{h}");
+            let mut fast3 = I420::new(w, h);
+            to_i420(&bgr, 3, w * 3, w, h, &mut fast3);
+            assert!(plain.y == fast3.y && plain.u == fast3.u && plain.v == fast3.v, "BGR {w}x{h}");
+        }
     }
 
     #[test]

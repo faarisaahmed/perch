@@ -22,6 +22,26 @@ pub fn run() -> i32 {
         if !f.keyframe { return Err("the first frame isn't a keyframe".into()); }
         Ok(format!("{} bytes, {} ms", f.annex_b.len(), t.elapsed().as_millis()))
     })());
+    // Reported, not judged: how long a 1080p frame takes to convert from the capture's BGRA and to encode, on this PC.
+    check("1080p frame timings", (|| {
+        let (w, h) = (1920, 1080);
+        let mut bgra = vec![0u8; w * h * 4];
+        let mut conv = crate::media::yuv::Converter::default();
+        let mut pic = I420::new(w, h);
+        let mut e = H264::new(w, h, 60, 6000, None)?;
+        let (mut tc, mut te) = (0f64, 0f64);
+        for i in 0..30usize {
+            for (k, b) in bgra.iter_mut().enumerate().step_by(97) { *b = (k / 97 + i * 7) as u8; }
+            let src = crate::media::yuv::Bgra { width: w, height: h, stride: w * 4, data: &bgra };
+            let t = std::time::Instant::now();
+            conv.convert(&src, w, h, &mut pic);
+            tc += t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            e.encode(&pic, i == 0, (i * 16) as u64)?;
+            te += t.elapsed().as_secs_f64();
+        }
+        Ok(format!("convert {:.1} ms, encode {:.1} ms a frame", tc * 1000.0 / 30.0, te * 1000.0 / 30.0))
+    })());
     check("Opus encoder", (|| {
         let mut p = AudioPipeline::new()?;
         let mut n = 0;
