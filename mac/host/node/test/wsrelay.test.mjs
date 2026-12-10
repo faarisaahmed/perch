@@ -9,7 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
 import { ensureDtlsIdentity } from '../src/rtc.mjs';
-import { WorkerRelay, WsPeer, WsMediaSender, openEarly } from '../src/wsrelay.mjs';
+import { WorkerRelay, WsPeer, WsMediaSender, openEarly, relayDay, RELAY_60_BUDGET } from '../src/wsrelay.mjs';
+import { Session } from '../src/session.mjs';
+import { FpsGovernor } from '../src/media.mjs';
 import * as W from '../../../site/js/shared/wsrelay.js';
 
 const BASE = 'https://perch-relay.someone.workers.dev';
@@ -456,4 +458,33 @@ test('a keyframe asked for too soon after the last is delayed, not lost (the rel
   media.stop();
   await new Promise(r => setTimeout(r, 450));
   assert.equal(keyframes.length, 4);
+});
+
+test('over the relay, 60 frames a second while today\'s use is light, 30 once its share of the free allowance is used', () => {
+  const at = Date.now();
+  relayDay.day = ''; relayDay.today(at);
+  const session = q => Object.assign(Object.create(Session.prototype), {
+    transport: 'relay', quality: q, media: null, fpsGovernor: new FpsGovernor(),
+    governor: { setFps() {}, need: () => 1000 }, captureEdge: () => 1280,
+  });
+  const smooth = session('smooth');
+  smooth._presetRates();
+  assert.equal(smooth.fpsGovernor.max, 60, 'Smooth goes at 60 over the relay too');
+  assert.equal(smooth.captureFps(), 30, 'once the link shows room for it (no bitrate known here)');
+  for (let i = 0; i < 4; i++) smooth.fpsGovernor.update(9000, 1000);
+  assert.equal(smooth.captureFps(), 60);
+  assert.equal(smooth.fpsGovernor.need60(500), 3000, 'over the relay 60 frames a second need 3 Mbit/s at least');
+  const balanced = session('balanced');
+  balanced._presetRates();
+  assert.equal(balanced.fpsGovernor.max, 60, 'Balanced may step up to 60 when the link has room');
+
+  relayDay.sent = RELAY_60_BUDGET;
+  assert.equal(relayDay.maxFps(at), 30);
+  const late = session('smooth');
+  late._presetRates();
+  assert.equal(late.captureFps(), 30, 'past the day\'s share: 30');
+  assert.equal(late.fpsGovernor.max, 30);
+  assert.ok(smooth.relayCap > relayDay.maxFps(at), 'a session at 60 sees the allowance used (the status timer then caps it)');
+  assert.equal(relayDay.maxFps(at + 24 * 3600 * 1000), 60, 'a new UTC day starts afresh');
+  relayDay.day = ''; relayDay.sent = 0;
 });

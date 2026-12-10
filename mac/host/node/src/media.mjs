@@ -387,24 +387,26 @@ export class ResolutionGovernor {
 // that room starts at 60: waiting eight seconds at 30 to find out what the start already says was why every session
 // on a good network began choppy.
 export class FpsGovernor {
-  constructor({ min = 30, max = 30 } = {}) { this.set(min, max); }
+  // floor: the least kbit/s 60 frames a second ever needs (higher over the Worker relay: session.mjs).
+  constructor({ min = 30, max = 30, floor = 1500 } = {}) { this.floor = floor; this.set(min, max); }
 
   // `start`: the bitrate the picture starts at and what it needs at 30 frames a second, when known.
   set(min, max, start = null) {
     this.min = min;
     this.max = Math.max(min, max);
-    const roomy = start && this.max > this.min && start.targetKbps >= FpsGovernor.need60(start.need30) * 1.3;
+    const roomy = start && this.max > this.min && start.targetKbps >= this.need60(start.need30) * 1.3;
     this.fps = roomy ? this.max : this.min;
     this.up = this.down = 0;
   }
 
   // What a picture needing `need30` kbit/s at 30 frames a second needs at 60.
   static need60(need30) { return Math.max(1500, need30 * 1.5); }
+  need60(need30) { return Math.max(this.floor, need30 * 1.5); }
 
   // `need30`: kbit/s the picture being sent needs at 30 frames a second. Returns the new rate when it changed.
   update(targetKbps, need30) {
     if (this.max <= this.min) return undefined;
-    const need = FpsGovernor.need60(need30);
+    const need = this.need60(need30);
     if (this.fps === this.max) {
       if (targetKbps < need) {
         this.up = 0;

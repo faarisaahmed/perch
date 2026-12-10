@@ -46,8 +46,9 @@ under a different name: change `name` in `wrangler.toml` (or run `npx wrangler d
 
 On the Workers free plan, Durable Objects allow about 100,000 requests and 13,000 GB-seconds a day. Perch sends one
 message per video frame plus a few for sound, and Cloudflare counts 20 incoming WebSocket messages as one request, so a
-day's allowance is many hours of use (roughly 10 at 30 frames a second). Past it, the relay stops for the rest of the
-day (it resets at midnight UTC); nothing is ever charged.
+day's allowance is many hours of use (roughly 10 at 30 frames a second). The computer sends up to 60 frames a second
+when the link has room, but only for about the first two and a half hours of a day's use; then 30, so the allowance
+lasts. Past it, the relay stops for the rest of the day (it resets at midnight UTC); nothing is ever charged.
 
 ## Starting over
 

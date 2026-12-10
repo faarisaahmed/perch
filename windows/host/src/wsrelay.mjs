@@ -275,6 +275,24 @@ export function openEarly(url, WebSocketImpl = globalThis.WebSocket) {
   return early;
 }
 
+// Messages this PC sent through the Worker relay today (by UTC day, as Cloudflare counts its free allowance: about
+// 100,000 requests a day, 20 incoming WebSocket messages making one). 60 frames a second there are allowed until
+// RELAY_60_BUDGET of them, about a third of the day's allowance and two and a half hours at 60 with sound; 30 after
+// that, so the relay never runs out (it did once, just before a frozen picture).
+export const RELAY_60_BUDGET = 700_000;
+export const relayDay = {
+  day: '',
+  sent: 0,
+  today(now = Date.now()) {
+    const d = new Date(now).toISOString().slice(0, 10);
+    if (d !== this.day) { this.day = d; this.sent = 0; }
+    return this.sent;
+  },
+  count() { this.today(); this.sent++; },
+  // The most frames a second the relay may carry now.
+  maxFps(now = Date.now()) { return this.today(now) < RELAY_60_BUDGET ? 60 : 30; },
+};
+
 export class WsPeer {
   // early: this side of the room, already opened (openEarly), to take over instead of connecting now.
   constructor({ url, offerText, answerText, keys, log = null, WebSocketImpl = globalThis.WebSocket, early = null }) {
@@ -374,6 +392,7 @@ export class WsPeer {
   _send(type, payload) {
     if (this.connectionState !== 'connected') return;
     this.channel.send(type, payload);
+    relayDay.count();
   }
 
   onConnectionState(fn) {

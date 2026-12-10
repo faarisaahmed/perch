@@ -10,10 +10,12 @@ import { toB64url, fromB64url, equalBytes } from '../../../site/js/shared/bytes.
 import { PROTO, AUTH_TIMEOUT_MS, QUALITY, EDGE_NEEDS_KBPS } from '../../../site/js/shared/proto.js';
 import { AuthError } from './auth.mjs';
 import { MediaSender, ResolutionGovernor, FpsGovernor, ladderAtLeast, FLOOR_KBPS } from './media.mjs';
+import { relayDay } from './wsrelay.mjs';
 import { readAnswer, sessionKeys } from '../../../site/js/shared/wsrelay.js';
 import { validateInput, RateLimiter, POINTER_RATE, INPUT_RATE, CONTROL_RATE } from './input.mjs';
 import { ROUTE_WORDS } from '../../../site/js/shared/route.js';
 
+const RELAY_60_KBPS = 3000;     // the least link 60 frames a second go on over the Worker relay (_presetRates)
 const ANSWER_TIMEOUT_MS = 15000; // offer sent, no answer yet
 
 export const MAX_CONTROL_BYTES = 64 * 1024;
@@ -464,9 +466,12 @@ export class Session {
         const target = this.media.bitrate.target;
         const sized = !this._preset().holdSize && this.governor.update(target, this.wantedEdge()) !== undefined;
         const fps = this.fpsGovernor.fps, need30 = this.governor.need(this.captureEdge());
+        // Today's relay allowance for 60 frames a second used up during the session: 30 from now.
+        const capped = this.transport === 'relay' && this.relayCap > relayDay.maxFps();
+        if (capped) { this._presetRates(); this.log?.info('relay: 30 frames a second from now (today\'s allowance for 60 is used)'); }
         const timed = this.fpsGovernor.update(target, need30) !== undefined;
-        if (this.fpsGovernor.fps > fps) this.media.bitrate.rampUp(FpsGovernor.need60(need30) * 1.3);
-        if (sized || timed) this.hub.captureChanged(this);
+        if (this.fpsGovernor.fps > fps) this.media.bitrate.rampUp(this.fpsGovernor.need60(need30) * 1.3);
+        if (sized || timed || capped) this.hub.captureChanged(this);
       }
       this.sendStatus();
     }, STATUS_EVERY_MS, true);
@@ -500,13 +505,17 @@ export class Session {
 
   _presetRates() {
     const p = this._preset();
-    // Over the relay Worker every frame goes through one TCP connection by way of Cloudflare, and every frame counts
-    // against the Worker's free daily allowance: 60 frames a second there only fills it faster (it did, just before a
-    // frozen picture) and halves the hours a day it lasts. 30 there, whatever the preset.
+    // Over the relay Worker every frame counts against the Worker's free daily allowance: 60 frames a second there
+    // only while today's use is light (wsrelay.mjs relayDay), 30 after that, whatever the preset. And there even Smooth
+    // starts at 30 and steps up when the link has room: frames sent faster than a slow link carries back up in the one
+    // TCP connection and get dropped whole (2 Mbit/s: 15 frames a second shown, against 18.5 at 30), so 60 there needs
+    // RELAY_60_KBPS at least, not the 1.5 Mbit/s that does over WebRTC.
     const relay = this.transport === 'relay';
-    const min = relay ? Math.min(p.fps, 30) : p.fps;
+    const cap = this.relayCap = relay ? relayDay.maxFps() : Infinity;
+    this.fpsGovernor.floor = relay ? RELAY_60_KBPS : 1500;
+    const min = Math.min(p.fps, relay ? 30 : cap);
     this.governor.setFps(min);
-    this.fpsGovernor.set(min, relay ? min : (p.maxFps ?? p.fps), {
+    this.fpsGovernor.set(min, Math.min(p.maxFps ?? p.fps, cap), relay && !this.media ? null : {
       targetKbps: this.media?.bitrate.target ?? p.kbps, need30: EDGE_NEEDS_KBPS[this.captureEdge()] ?? 0,
     });
   }
