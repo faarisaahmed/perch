@@ -347,14 +347,18 @@ pub fn selftest() -> Vec<(String, Result<String, String>)> {
     }));
     if let Some(main) = ds.iter().find(|d| d.main) {
         out.push(("screen capture".into(), (|| {
+            // Timed: starting the screen capture, then its first picture (a capture start runs the encoder's start
+            // alongside the first part, capture.rs).
+            let t = std::time::Instant::now();
             let mut s = video_source(main)?;
             let name = s.name();
             s.configure(None, 640, 360);
+            let opened = t.elapsed().as_millis();
             let mut pic = crate::media::yuv::I420::new(640, 360);
             // The first picture comes at once on a fresh duplication; GDI always has one.
             for _ in 0..20 {
                 match s.next(&mut pic, std::time::Duration::from_millis(100)) {
-                    Ok(true) => return Ok(name),
+                    Ok(true) => return Ok(format!("{name}, started in {opened} ms, first picture at {} ms", t.elapsed().as_millis())),
                     Ok(false) => continue,
                     Err(e) => return Err(format!("{e:?}")),
                 }
