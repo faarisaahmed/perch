@@ -13,8 +13,12 @@
 //   GET  /v1/mqtt                         WebSocket (subprotocol "mqtt"): a small rendezvous broker, see Broker
 //   anything else                         the the project website (site/), so it can be used from this address too
 //
-// Both sides get the text "peer" once the other is there; until then they must wait. Binary messages from one side go
-// to the other unchanged. "ping" is answered with "pong" without waking the room.
+// Both sides get the text "peer" once the other is there. Binary messages from one side go to the other unchanged.
+// A computer that opens a room before its viewer gets the text "wait": what it sends until the viewer comes is held
+// (at most HOLD_MAX_BYTES) and given to the viewer, after "peer", as it arrives; so the computer needn't wait for the
+// viewer before it says hello, which saved a round trip between the computer and the relay on every sign-in through
+// it. (A relay without this never says "wait", and the computer waits for "peer" as before.) "ping" is answered with
+// "pong" without waking the room.
 import { DurableObject } from 'cloudflare:workers';
 
 const VERSION = 1;
@@ -22,6 +26,8 @@ const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;      // 16 random bytes, base64url
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const WAIT_FOR_PEER_MS = 30_000;            // a room whose other side never comes is closed after this
 const MAX_MESSAGE = 1024 * 1024;            // the project sends at most 256 KB at a time
+const HOLD_MAX_BYTES = 64 * 1024;           // held for a viewer not there yet (a hello is a few hundred bytes)
+const HOLD_MAX_MESSAGES = 16;
 
 const enc = new TextEncoder();
 const json = (body, status = 200) => Response.json(body, {
@@ -80,18 +86,36 @@ export class Room extends DurableObject {
     const other = this.ctx.getWebSockets(role === 'mac' ? 'viewer' : 'mac');
     if (other.length) {
       for (const ws of [server, ...other]) { try { ws.send('peer'); } catch {} }
+      // What the computer said before the viewer came (kept in storage: the room may sleep in between).
+      if (role === 'viewer') {
+        const held = await this.ctx.storage.get('held');
+        if (held?.length) {
+          for (const m of held) { try { server.send(m); } catch {} }
+          await this.ctx.storage.delete('held');
+        }
+      }
       await this.ctx.storage.deleteAlarm();
     } else {
+      if (role === 'mac') { try { server.send('wait'); } catch {} }
       await this.ctx.storage.setAlarm(Date.now() + WAIT_FOR_PEER_MS);
     }
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  webSocketMessage(ws, message) {
+  async webSocketMessage(ws, message) {
     if (typeof message === 'string') return; // only "ping", answered above; nothing else is meaningful as text
     if (message.byteLength > MAX_MESSAGE) return this._closeAll(1009, 'message too big');
     const role = this.ctx.getTags(ws)[0];
-    for (const other of this.ctx.getWebSockets(role === 'mac' ? 'viewer' : 'mac')) {
+    const others = this.ctx.getWebSockets(role === 'mac' ? 'viewer' : 'mac');
+    if (!others.length && role === 'mac') {
+      const held = (await this.ctx.storage.get('held')) ?? [];
+      const bytes = held.reduce((n, m) => n + m.byteLength, 0) + message.byteLength;
+      if (held.length >= HOLD_MAX_MESSAGES || bytes > HOLD_MAX_BYTES) return this._closeAll(1009, 'too much for a viewer not there yet');
+      held.push(message);
+      await this.ctx.storage.put('held', held);
+      return;
+    }
+    for (const other of others) {
       try { other.send(message); } catch {}
     }
   }

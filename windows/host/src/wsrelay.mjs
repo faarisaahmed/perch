@@ -352,7 +352,9 @@ export class WsPeer {
     this.timers.push(giveUp);
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') {
-        if (ev.data === 'peer') this._up();
+        // "wait": the viewer isn't in the room yet, but the relay holds what is sent until it comes, so there is no need
+        // to wait for it ("peer") before saying hello: one round trip to the relay sooner (core/relay/src/index.js).
+        if (ev.data === 'peer' || ev.data === 'wait') this._up();
         return;
       }
       this.channel.open(new Uint8Array(ev.data));

@@ -28,6 +28,8 @@ const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const WAIT_FOR_PEER_MS = 30_000;
 const MAX_MESSAGE = 1024 * 1024;
+const HOLD_MAX_BYTES = 64 * 1024;   // held for a viewer not there yet (../src/index.js)
+const HOLD_MAX_MESSAGES = 16;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8788);
@@ -219,14 +221,24 @@ function joinRoom(ws, name, role) {
   clearTimeout(r.timer);
   if (r[otherRole]) {
     for (const s of [ws, r[otherRole]]) { try { s.send('peer'); } catch {} }
+    // What the computer said before the viewer came (see ../src/index.js: "wait").
+    if (role === 'viewer') for (const m of r.held?.splice(0) ?? []) { try { ws.send(m, { binary: true }); } catch {} }
   } else {
+    if (role === 'mac') { try { ws.send('wait'); } catch {} }
     r.timer = setTimeout(() => closeRoom(name, 4408, 'the other side never came'), WAIT_FOR_PEER_MS);
   }
   ws.on('message', (data, isBinary) => {
     if (!isBinary) { if (String(data) === 'ping') ws.send('pong'); return; }
     if (data.length > MAX_MESSAGE) return closeRoom(name, 1009, 'message too big');
-    const other = rooms.get(name)?.[otherRole];
+    const room = rooms.get(name);
+    const other = room?.[otherRole];
     if (other && other.readyState === 1) other.send(data, { binary: true });
+    else if (room && role === 'mac' && !other) {
+      room.held ??= [];
+      const bytes = room.held.reduce((n, m) => n + m.length, data.length);
+      if (room.held.length >= HOLD_MAX_MESSAGES || bytes > HOLD_MAX_BYTES) return closeRoom(name, 1009, 'too much for a viewer not there yet');
+      room.held.push(data);
+    }
   });
   ws.on('close', () => closeRoom(name, 1000, 'the other side left', ws));
   ws.on('error', () => closeRoom(name, 1011, 'the other side failed', ws));
