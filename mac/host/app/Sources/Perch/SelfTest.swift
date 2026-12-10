@@ -453,7 +453,7 @@ enum SelfTest {
         typealias M = MenuModel
         func items(_ m: M) -> [String: (command: M.Command, enabled: Bool, checked: Bool?)] {
             var out: [String: (M.Command, Bool, Bool?)] = [:]
-            for case let .item(title, command, enabled, checked, _, _) in m.entries { out[title] = (command, enabled, checked) }
+            for case let .item(title, command, enabled, checked, _, _, _) in m.entries { out[title] = (command, enabled, checked) }
             return out
         }
         let setup = "http://127.0.0.1:52100/?k=abc"
@@ -464,7 +464,7 @@ enum SelfTest {
         var i = items(m)
         check("menu: status line, Mac name, then the items in order",
               m.entries.prefix(3) == [.header("Ready: open just-rice.github.io/perch to connect"), .detail("This Mac is amber-otter-4821"), .separator]
-              && m.entries.compactMap { if case let .item(t, _, _, _, _, _) = $0 { return t }; return nil }
+              && m.entries.compactMap { if case let .item(t, _, _, _, _, _, _) = $0 { return t }; return nil }
                 == ["Open Setup…", "Pause Perch", "Start at Login", "Keep Mac Awake", "Backup Sign-in", "Check for Updates…", "Quit Perch"],
               "\(m.entries)")
         check("menu: Open Setup opens the host's Setup link", i["Open Setup…"]?.command == .openSetup(URL(string: setup)!) && i["Open Setup…"]?.enabled == true)
@@ -504,22 +504,32 @@ enum SelfTest {
 
         s = ready
         s["update"] = ["version": "0.2.0", "url": "https://example.invalid"]
-        check("menu: an available update adds Update to x.y.z…", items(M(status: s, viewer: nil, problem: nil))["Update to 0.2.0…"]?.command == .event("update"))
+        i = items(M(status: s, viewer: nil, problem: nil))
+        check("menu: an available update offers Update to x.y.z… in place of Check for Updates…",
+              i["Update to 0.2.0…"]?.command == .event("update") && i["Check for Updates…"] == nil)
         check("menu: no update item without an update", items(M(status: ready, viewer: nil, problem: nil)).keys.allSatisfy { !$0.hasPrefix("Update to") })
         s["restart"] = ["version": "0.2.0"]
         i = items(M(status: s, viewer: nil, problem: nil))
         check("menu: a newer copy on disk offers Restart to Finish Updating instead of Update",
               i["Restart to Finish Updating to 0.2.0"]?.command == .event("restart") && i.keys.allSatisfy { !$0.hasPrefix("Update to") })
+        check("menu: Restart to Finish Updating stands in for Check for Updates…", i["Check for Updates…"] == nil)
         check("menu: no restart item without one waiting", items(M(status: ready, viewer: nil, problem: nil)).keys.allSatisfy { !$0.hasPrefix("Restart") })
 
         s = ready
         s["setupUrl"] = "file:///etc/hosts"
         check("menu: a Setup link that isn't http(s) is not offered", items(M(status: s, viewer: nil, problem: nil))["Open Setup…"]?.enabled == false)
+        check("menu: a ready Mac shows a green dot, options under their own label", M(status: ready, viewer: nil, problem: nil).tone == .good
+              && M(status: ready, viewer: nil, problem: nil).entries.contains(.section("Options")))
+        s = ready
+        s["state"] = "needs-setup"
+        m = M(status: s, viewer: nil, problem: nil)
+        check("menu: unfinished setup shows an orange dot and Finish Setting Up…", m.tone == .attention
+              && items(m)["Finish Setting Up…"]?.command == .openSetup(URL(string: setup)!) && items(m)["Open Setup…"] == nil)
         m = M(status: [:], viewer: nil, problem: nil)
         check("menu: before any status it says Starting… and Setup is disabled", m.entries.first == .header("Starting…") && items(m)["Open Setup…"]?.enabled == false)
 
         m = M(status: ready, viewer: nil, problem: "Perch's helper stopped. Restarting…")
         let enabled = items(m).filter { $0.value.enabled }.map(\.key)
-        check("menu: while the helper is down only Quit works", m.dimmed && m.entries.first == .header("Perch's helper stopped. Restarting…") && enabled == ["Quit Perch"], "\(enabled)")
+        check("menu: while the helper is down only Quit works, beside a red dot", m.tone == .problem && m.dimmed && m.entries.first == .header("Perch's helper stopped. Restarting…") && enabled == ["Quit Perch"], "\(enabled)")
     }
 }

@@ -62,32 +62,81 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             button.toolTip = model.tooltip
         }
         menu.removeAllItems()
-        for entry in model.entries { menu.addItem(menuItem(entry)) }
+        for entry in model.entries { menu.addItem(menuItem(entry, tone: model.tone)) }
     }
 
-    private func menuItem(_ entry: MenuModel.Entry) -> NSMenuItem {
+    private static func color(_ tone: MenuModel.Tone) -> NSColor {
+        switch tone {
+        case .good: return .systemGreen
+        case .attention: return .systemOrange
+        case .idle: return .tertiaryLabelColor
+        case .problem: return .systemRed
+        }
+    }
+
+    /// Where a menu item's checkmark column starts.
+    private static let inset: CGFloat = 14
+
+    /// A line of text that isn't an item: never greyed, never highlighted.
+    private static func label(_ text: NSAttributedString, left: CGFloat, top: CGFloat, bottom: CGFloat) -> NSView {
+        let field = NSTextField(labelWithAttributedString: text)
+        field.lineBreakMode = .byTruncatingTail
+        field.sizeToFit()
+        let width = min(field.frame.width, 420)
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: left + width + 14, height: field.frame.height + top + bottom))
+        field.frame = NSRect(x: left, y: bottom, width: width, height: field.frame.height)
+        view.addSubview(field)
+        view.autoresizingMask = [.width]
+        return view
+    }
+
+    private func menuItem(_ entry: MenuModel.Entry, tone: MenuModel.Tone) -> NSMenuItem {
         switch entry {
         case .separator:
             return .separator()
         case .header(let text):
+            // What Perch is doing, in full strength beside a coloured dot. It is a view: macOS greys the title of an
+            // item that can't be chosen, whatever colour it is given.
             let i = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            let line = NSMutableAttributedString(string: "●", attributes: [
+                .font: NSFont.systemFont(ofSize: 10),
+                .foregroundColor: Self.color(tone),
+                .baselineOffset: 1.5,
+            ])
+            line.append(NSAttributedString(string: "  " + text, attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+                .foregroundColor: NSColor.labelColor,
+            ]))
+            i.view = Self.label(line, left: Self.inset, top: 6, bottom: 1)
             i.isEnabled = false
             return i
-        case .detail(let text):
+        case .section(let text):
             let i = NSMenuItem(title: text, action: nil, keyEquivalent: "")
             i.attributedTitle = NSAttributedString(string: text, attributes: [
-                .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+                .font: NSFont.boldSystemFont(ofSize: NSFont.smallSystemFontSize),
                 .foregroundColor: NSColor.secondaryLabelColor,
             ])
             i.isEnabled = false
             return i
-        case let .item(title, command, enabled, checked, key, tip):
+        case .detail(let text):
+            // Lined up under the header's text, past its dot.
+            let i = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            i.view = Self.label(NSAttributedString(string: text, attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]), left: Self.inset + 17, top: 0, bottom: 4)
+            i.isEnabled = false
+            return i
+        case let .item(title, command, enabled, checked, key, tip, symbol):
             let i = NSMenuItem(title: title, action: #selector(choose(_:)), keyEquivalent: key)
             i.target = self
             i.representedObject = Box(command)
             i.isEnabled = enabled
             if let checked { i.state = checked ? .on : .off }
             i.toolTip = tip
+            if let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) {
+                i.image = image.withSymbolConfiguration(.init(pointSize: NSFont.systemFontSize, weight: .regular))
+            }
             return i
         }
     }

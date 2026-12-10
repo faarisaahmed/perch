@@ -16,13 +16,19 @@ struct MenuModel: Equatable {
         case none
     }
 
+    /// The colour of the dot beside the status line.
+    enum Tone: Equatable { case good, attention, idle, problem }
+
     enum Entry: Equatable {
         /// The first line: what Perch is doing right now.
         case header(String)
         /// A smaller grey line under it.
         case detail(String)
+        /// A small grey label over a group of items.
+        case section(String)
         case separator
-        case item(title: String, command: Command, enabled: Bool, checked: Bool?, key: String, tip: String?)
+        /// `symbol`: an SF Symbol drawn beside the title.
+        case item(title: String, command: Command, enabled: Bool, checked: Bool?, key: String, tip: String?, symbol: String?)
     }
 
     var entries: [Entry] = []
@@ -31,6 +37,7 @@ struct MenuModel: Equatable {
     /// The icon is dimmed while Perch is paused or its helper isn't running.
     var dimmed = false
     var tooltip = "Perch"
+    var tone = Tone.idle
 
     /// `status` is the host's latest status command, `viewer` who the latest `session` command says is connected,
     /// and `problem` a message shown instead of the host's status while the host isn't running.
@@ -44,55 +51,70 @@ struct MenuModel: Equatable {
         tooltip = "Perch — \(text)"
         // Nothing but Quit can work while the host isn't running.
         let live = problem == nil
+        tone = problem != nil || state == "error" ? .problem
+            : paused || state == "offline" || state == "starting" || status.isEmpty ? .idle
+            : state == "needs-setup" ? .attention : .good
 
         entries.append(.header(text))
         if let name = JSONValue.string(status["macName"]), !name.isEmpty { entries.append(.detail("This Mac is \(name)")) }
         entries.append(.separator)
 
         if let url = Self.setupURL(status) {
-            entries.append(.item(title: "Open Setup…", command: .openSetup(url), enabled: live, checked: nil, key: "", tip: nil))
+            // While setup isn't finished, that is what Setup is for.
+            let title = state == "needs-setup" ? "Finish Setting Up…" : "Open Setup…"
+            entries.append(.item(title: title, command: .openSetup(url), enabled: live, checked: nil, key: ",", tip: nil, symbol: "gearshape"))
         } else {
-            entries.append(.item(title: "Open Setup…", command: .none, enabled: false, checked: nil, key: "",
-                                 tip: "Setup isn't ready yet."))
+            entries.append(.item(title: "Open Setup…", command: .none, enabled: false, checked: nil, key: ",",
+                                 tip: "Setup isn't ready yet.", symbol: "gearshape"))
         }
         if paused {
-            entries.append(.item(title: "Resume Perch", command: .event("resume"), enabled: live, checked: nil, key: "", tip: nil))
+            entries.append(.item(title: "Resume Perch", command: .event("resume"), enabled: live, checked: nil, key: "", tip: nil,
+                                 symbol: "play.circle"))
         } else {
             entries.append(.item(title: "Pause Perch", command: .event("pause"), enabled: live, checked: nil, key: "",
-                                 tip: "Nobody can connect while Perch is paused."))
+                                 tip: "Nobody can connect while Perch is paused.", symbol: "pause.circle"))
         }
         if connected {
             entries.append(.item(title: "Disconnect \(viewer ?? "Viewer")", command: .event("disconnect"), enabled: live,
-                                 checked: nil, key: "", tip: nil))
+                                 checked: nil, key: "", tip: nil, symbol: "xmark.circle"))
         }
         entries.append(.separator)
+        entries.append(.section("Options"))
 
         let login = JSONValue.bool(settings["loginItem"]) ?? false
         entries.append(.item(title: "Start at Login", command: .event(login ? "login-item-off" : "login-item-on"),
-                             enabled: live, checked: login, key: "", tip: nil))
+                             enabled: live, checked: login, key: "",
+                             tip: "Perch starts by itself when you log in to this Mac.", symbol: "person.crop.circle"))
         let awake = JSONValue.bool(settings["keepAwake"]) ?? false
         entries.append(.item(title: "Keep Mac Awake", command: .event(awake ? "keep-awake-off" : "keep-awake-on"),
-                             enabled: live, checked: awake, key: "", tip: "Stops this Mac going to sleep by itself, so you can always reach it."))
+                             enabled: live, checked: awake, key: "", tip: "Stops this Mac going to sleep by itself, so you can always reach it.", symbol: "cup.and.saucer"))
         // Backup sign-in can only be switched on once a backup password exists (chosen in Setup). It can always be
         // switched off.
         let backup = JSONValue.bool(settings["backupOn"]) ?? false
         let passwordSet = JSONValue.bool(status["backupSet"]) ?? JSONValue.bool(settings["backupSet"]) ?? false
         entries.append(.item(title: "Backup Sign-in", command: .event(backup ? "backup-off" : "backup-on"),
                              enabled: live && (passwordSet || backup), checked: backup, key: "",
-                             tip: passwordSet || backup ? nil : "Choose a backup password in Setup first."))
+                             tip: passwordSet || backup ? "Sign in with your backup password where a passkey can't be used."
+                                : "Choose a backup password in Setup first.", symbol: "key"))
+        entries.append(.separator)
 
         // A newer Perch is already on disk but this one is still running (an update that couldn't restart Perch):
         // only a restart finishes it, so that is offered instead of updating again.
         if let v = Self.restartVersion(status) {
             entries.append(.item(title: "Restart to Finish Updating to \(v)", command: .event("restart"), enabled: live,
-                                 checked: nil, key: "", tip: "Perch \(v) is installed. Restarting Perch starts using it."))
+                                 checked: nil, key: "", tip: "Perch \(v) is installed. Restarting Perch starts using it.",
+                                 symbol: "arrow.clockwise.circle"))
         }
-        entries.append(.item(title: "Check for Updates…", command: .event("check-updates"), enabled: live, checked: nil, key: "", tip: nil))
+        // An update waiting is offered by itself, in place of checking for one.
         if Self.restartVersion(status) == nil, let v = Self.updateVersion(status) {
-            entries.append(.item(title: "Update to \(v)…", command: .event("update"), enabled: live, checked: nil, key: "", tip: nil))
+            entries.append(.item(title: "Update to \(v)…", command: .event("update"), enabled: live, checked: nil, key: "", tip: nil,
+                                 symbol: "arrow.down.circle.fill"))
+        } else if Self.restartVersion(status) == nil {
+            entries.append(.item(title: "Check for Updates…", command: .event("check-updates"), enabled: live, checked: nil, key: "",
+                                 tip: nil, symbol: "arrow.triangle.2.circlepath"))
         }
         entries.append(.separator)
-        entries.append(.item(title: "Quit Perch", command: .quit, enabled: true, checked: nil, key: "q", tip: nil))
+        entries.append(.item(title: "Quit Perch", command: .quit, enabled: true, checked: nil, key: "q", tip: nil, symbol: "power"))
     }
 
     private static func stateText(status: [String: Any], state: String, viewer: String?, problem: String?) -> String {
