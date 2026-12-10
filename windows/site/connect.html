@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="5b9c19b63a0f2b1b">
+<meta name="perch-build" content="81c87d8ce3f8f517">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -22,11 +22,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Perch">
-<link rel="stylesheet" href="css/roost.css">
-<link rel="stylesheet" href="css/connect.css">
-<link rel="stylesheet" href="css/viewer.css">
-<link rel="stylesheet" href="css/platform.css">
-<script src="js/platform.js"></script>
+<!-- The page's modules first, so they are asked for with the stylesheets: after the stylesheets and platform.js (a
+     blocking script) they were only asked for once platform.js had come, one more round trip on a first visit. -->
 <script type="module" src="js/connect.js"></script>
 <!-- modulepreload: written by core/preload.mjs -->
 <link rel="modulepreload" href="js/ui/app.js">
@@ -75,6 +72,12 @@
 <link rel="modulepreload" href="js/viewer/clicks.js">
 <link rel="modulepreload" href="js/shared/route.js">
 <!-- /modulepreload -->
+<link rel="stylesheet" href="css/roost.css">
+<link rel="stylesheet" href="css/connect.css">
+<link rel="stylesheet" href="css/viewer.css">
+<link rel="stylesheet" href="css/platform.css">
+<script src="js/platform.js"></script>
+
 </head>
 <body class="connect">
 <canvas class="embers" id="embers" aria-hidden="true"></canvas>

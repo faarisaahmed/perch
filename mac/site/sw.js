@@ -14,15 +14,11 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '46fda09f3684c0aa',
+    'version': '79be3a88ebd543d5',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
       'img/apple-touch-icon.png': '0b462695cbc92f58',
-      'css/perch.css': '49922b95b60a6021',
-      'css/connect.css': 'a0fe868e4c0cdd0b',
-      'css/platform.css': 'a81024046cd583f3',
-      'js/platform.js': '0c5a35b6260841e4',
       'js/connect.js': '90ff2068fd7a412e',
       'js/ui/app.js': '7232b22b67c42d4d',
       'js/ui/env.js': '1d181bcf8ad24ce3',
@@ -66,20 +62,19 @@ const PAGES = {
       'js/viewer/wheel.js': 'f07de8581b23a5d1',
       'js/viewer/touch.js': '15c1add990747463',
       'js/viewer/clicks.js': 'fd48e60b52579f9b',
-      'js/shared/route.js': '3c44d5404f203e38'
+      'js/shared/route.js': '3c44d5404f203e38',
+      'css/perch.css': '49922b95b60a6021',
+      'css/connect.css': 'a0fe868e4c0cdd0b',
+      'css/platform.css': 'a81024046cd583f3',
+      'js/platform.js': '0c5a35b6260841e4'
     }
   },
   'windows/connect.html': {
-    'version': '5b9c19b63a0f2b1b',
+    'version': '81c87d8ce3f8f517',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
-      'windows/css/roost.css': '792c9a5d162517e0',
-      'windows/css/connect.css': 'fe273501c95610ca',
-      'windows/css/viewer.css': 'a8e0813539ed9a8a',
-      'windows/css/platform.css': 'a81024046cd583f3',
-      'windows/js/platform.js': '0c5a35b6260841e4',
       'windows/js/connect.js': '379c1c8f6cedcb4d',
       'windows/js/ui/app.js': '387e1bdef810d76d',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
@@ -125,7 +120,12 @@ const PAGES = {
       'windows/js/viewer/wheel.js': '88df93ff33de3a40',
       'windows/js/viewer/touch.js': 'a3a46146da3be524',
       'windows/js/viewer/clicks.js': '3b221945700ec628',
-      'windows/js/shared/route.js': '3c44d5404f203e38'
+      'windows/js/shared/route.js': '3c44d5404f203e38',
+      'windows/css/roost.css': '792c9a5d162517e0',
+      'windows/css/connect.css': 'fe273501c95610ca',
+      'windows/css/viewer.css': 'a8e0813539ed9a8a',
+      'windows/css/platform.css': 'a81024046cd583f3',
+      'windows/js/platform.js': '0c5a35b6260841e4'
     }
   }
 };
