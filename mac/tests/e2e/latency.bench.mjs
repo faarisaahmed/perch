@@ -306,11 +306,17 @@ try {
     await pre.eval(`localStorage.setItem('perch.prefs.v1', JSON.stringify(${JSON.stringify(prefs)}).replace('@GEO@', \`\${innerWidth}x\${innerHeight}@\${devicePixelRatio || 1}/fit\`))`);
     await pre.close();
   }
+  // The tab first, with a note of when each screen shows (in the page's own time, from the navigation's start), then
+  // the pairing link: the time to the pairing screen, measured in the page, not by polling for it.
+  const page = await openPage(stack, `${stack.base}privacy.html`, { name: 'bench' });
+  await page.s.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => {
+    window.__screens = {}; const main = document.getElementById('main'); new MutationObserver(() => {
+      const s = [...main.querySelectorAll(':scope > .screen')].find(x => !x.hidden); if (s) window.__screens[s.id.slice(2)] ??= performance.now(); })
+      .observe(main, { attributes: true, subtree: true, attributeFilter: ['hidden'] }); })` });
   const opened = Date.now();
-  const page = await openPage(stack,
-    pairing.link.replace('connect.html#', `connect.html?test=1${RELAY ? '&transport=relay' : ''}&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'bench' });
+  await page.goto(pairing.link.replace('connect.html#', `connect.html?test=1${RELAY ? '&transport=relay' : ''}&brokers=${encodeURIComponent(stack.broker.url)}#`));
   await page.waitScreen('pair', { timeoutMs: 20000 });
-  console.log(`connect   page opened to connected (the pairing screen): ${Date.now() - opened} ms`);
+  console.log(`connect   page opened to connected (the pairing screen): ${Date.now() - opened} ms; in the page ${Number(await page.eval('window.__screens.pair')).toFixed(0)} ms`);
   await page.click('#btnCreate');
   await page.waitScreen('code', { timeoutMs: 20000 });
   await page.click('#code');

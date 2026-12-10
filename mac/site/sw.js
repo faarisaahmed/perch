@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'e96e7118e18002dd',
+    'version': '46fda09f3684c0aa',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -24,13 +24,13 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
       'js/connect.js': '90ff2068fd7a412e',
-      'js/ui/app.js': '65408c2719933199',
+      'js/ui/app.js': '7232b22b67c42d4d',
       'js/ui/env.js': '1d181bcf8ad24ce3',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
       'js/ui/prefs.js': 'b6a2edab6607529e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '96c396551c7b1374',
-      'js/ui/connection.js': '552e948360051605',
+      'js/ui/connection.js': '19b454783d3dba92',
       'js/ui/signin.js': '135db4dc45a0ab86',
       'js/ui/screens.js': 'be74215157d4ecd9',
       'js/ui/passkey.js': '542a1e96312b18e7',
@@ -48,6 +48,7 @@ const PAGES = {
       'js/shared/proto.js': 'ab48d9418b706c62',
       'js/shared/relay.js': '96664e385e30aa91',
       'js/ui/relaymedia.js': '033e340340bfb467',
+      'js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
       'js/shared/bind.js': '3fa2012930058b3f',
       'js/viewer/lastview.js': '81317eb2f8bb8520',
       'js/viewer/pointer.js': 'f016aea1d330da69',
@@ -69,7 +70,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '0cac845616e9cf97',
+    'version': '5b9c19b63a0f2b1b',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -80,13 +81,13 @@ const PAGES = {
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
       'windows/js/connect.js': '379c1c8f6cedcb4d',
-      'windows/js/ui/app.js': '776f7b9e6abae630',
+      'windows/js/ui/app.js': '387e1bdef810d76d',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
       'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '9aad8da10f03e2af',
-      'windows/js/ui/connection.js': 'f267130f4b29bfc9',
+      'windows/js/ui/connection.js': 'ebb4ee4e61a191e1',
       'windows/js/ui/signin.js': '5a9bf865c44673a4',
       'windows/js/ui/screens.js': '6660e2fdbf3f6408',
       'windows/js/ui/passkey.js': 'd9f5eb50957f1069',
@@ -105,6 +106,7 @@ const PAGES = {
       'windows/js/viewer/dock.js': '9231e381e3eb153c',
       'windows/js/shared/relay.js': '96664e385e30aa91',
       'windows/js/ui/relaymedia.js': 'd1d5db24fcd3ddb8',
+      'windows/js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
       'windows/js/shared/bind.js': '3fa2012930058b3f',
       'windows/js/viewer/lastview.js': '81317eb2f8bb8520',
       'windows/js/viewer/pointer.js': '9f09913769f8f149',

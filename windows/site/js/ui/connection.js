@@ -18,6 +18,7 @@ import { cleanIceServers, hasRelay } from '../shared/relay.js';
 import { readOffer, makeAnswer, newEcdh, sessionKeys, roomUrl, Channel as RelayCipher, T as RELAY_T, readVideo, readAudio,
   fromUtf8, ackPayload } from '../shared/wsrelay.js';
 import { RelayMedia, relayMediaSupported } from './relaymedia.js';
+import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
@@ -193,6 +194,8 @@ export class Connection {
       // its side of the relay room while it makes the offer, rather than after the answer.
       ...(this.transport === 'relay' || this.blockedBefore ? { relay: 1 } : {}),
     }, { lateMs: OFFER_TIMEOUT_MS });
+    // While the offer is on its way: WebRTC's own start (ui/rtcwarm.js).
+    if (this.transport !== 'relay') warmRtc({ PC: this.PeerConnection });
     const first = await this._race(reply, OFFER_TIMEOUT_MS, () => new RoostError('timeout'));
     this.rdv.forgetLate(topic);
     if (first.t === 'refuse') {

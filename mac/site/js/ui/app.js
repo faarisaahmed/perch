@@ -294,13 +294,14 @@ async function runSession(app, target) {
     route, ...ids, macName: target.macName, pairId: pair?.pairId, label: app.label, pin,
     guestId: target.guest?.guestId, guestSecret: target.guest?.guestSecret,
     certificate: target.quick?.cert ?? null,
-    brokers, iceServers: env.iceServers, log: app.log, onStage: s => { ui.stage(s); primeVideo(app.conn?.stream); },
+    brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
     transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
     blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, rendezvous,
     onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
   });
   app.conn = conn;
-  conn.onstream = stream => primeVideo(stream);
+  // The picture's player is made once the Mac has said hi (see primeVideo), or as the picture's track comes after that.
+  conn.onstream = stream => { if (conn.primeOk) whenIdle(() => { if (app.conn === conn) primeVideo(stream); }); };
   // Tests on this computer can't answer a microphone prompt, so they may ask for a generated tone instead.
   if (env.test && env.params.get('tonemic') === '1') conn.micSource = toneMicrophone;
   let saved = mac || null;
@@ -310,7 +311,12 @@ async function runSession(app, target) {
     quick: target.quick ?? null,
     alwaysTap: env.params.get('tap') === '1',
     offerBackup: !!target.offerBackup,
-    onHi: hi => ui.setMacName(hi.name),
+    onHi: hi => {
+      ui.setMacName(hi.name);
+      // Once the next screen (or the first sign-in message) is out and the page is idle: see primeVideo.
+      conn.primeOk = true;
+      whenIdle(() => { if (app.conn === conn) primeVideo(conn.stream); });
+    },
     onPaired: m => {
       saved = app.macs.save({
         hostId: toB64url(pair.hostId), sigKey: toB64url(pair.sigKey), credentialId: m.credentialId,
@@ -370,17 +376,24 @@ function showPairChoice(app, target, name) {
   });
 }
 
-// The picture's stream, given to the (still hidden) video element as soon as the connection has one, while the code or
-// passkey is still being asked for: attaching it sets up the browser's video player, about 110 ms, and done at the
-// start of the viewer that came before the first picture (and over WebRTC the browser decodes nothing until it is
-// attached). The viewer finds it attached and only plays it. The code entered to the first picture, WebRTC on this
-// Mac: 141-163 ms → 69-71, and 161 → 109 with 20 ms each way (mac/tests/e2e/latency.bench.mjs).
+// The picture's stream, given to the (still hidden) video element while the code or passkey is still being asked for:
+// attaching it sets up the browser's video player, about 110 ms, and done at the start of the viewer that came before
+// the first picture (and over WebRTC the browser decodes nothing until it is attached). The viewer finds it attached
+// and only plays it. The code entered to the first picture, WebRTC on this Mac: 141-163 ms → 69-71, and 161 → 109 with
+// 20 ms each way (mac/tests/e2e/latency.bench.mjs). Not before the Mac's hi, though: the track comes with the offer,
+// and the 100 ms the player takes on the page's one thread then held up the answer (opening a pairing link to the
+// pairing screen ~330 ms). After hi, once the next screen is up, the page is waiting on the person or the Mac anyway.
 function primeVideo(stream) {
   const v = $('video');
   if (!stream || !v || v.srcObject === stream) return;
   v.muted = true;
   v.srcObject = stream;
   v.play().catch(() => {});
+}
+
+function whenIdle(fn) {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(fn, { timeout: 250 });
+  else setTimeout(fn, 50);
 }
 
 function unprimeVideo() {
