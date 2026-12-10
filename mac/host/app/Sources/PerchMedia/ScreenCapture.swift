@@ -46,6 +46,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         _ = Self.installStopHandler
     }
 
+    /// ScreenCaptureKit's list of displays costs about 40 ms the first time in a process and 3 to 6 ms after that, even
+    /// minutes later. Asked once at launch, the first viewer doesn't wait for it. Only with Screen Recording already
+    /// allowed: asking without it would show macOS's permission prompt. Nil when not allowed or it failed.
+    public static func prepare() async -> Int? {
+        guard CGPreflightScreenCaptureAccess() else { return nil }
+        let t0 = Date()
+        guard (try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)) != nil else { return nil }
+        return Int(Date().timeIntervalSince(t0) * 1000)
+    }
+
     /// The whole display, minus any of the given windows (the privacy curtain) that exist.
     private static func filter(displayID: UInt32, excluding ids: [CGWindowID]) async throws -> SCContentFilter? {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)

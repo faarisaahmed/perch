@@ -101,6 +101,12 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
             if let ms = H264Encoder.prepareHardware() { Log.shared.info("video encoder ready (\(ms) ms)") }
         }
+        // Likewise ScreenCaptureKit's first look at the displays (ScreenCapturer.prepare).
+        if !options.synthetic {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+                Task { if let ms = await ScreenCapturer.prepare() { Log.shared.info("screen capture ready (\(ms) ms)") } }
+            }
+        }
 
         if !options.noUI {
             let m = StatusMenu()
