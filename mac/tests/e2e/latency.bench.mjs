@@ -143,6 +143,21 @@ const STATS = `(async () => {
 
 const pct = (a, p) => a.length ? a[Math.min(a.length - 1, Math.floor(a.length * p))] : NaN;
 
+// CPU seconds used so far by Perch's app and everything it started (the host), each separately: {app, host}.
+function cpuSeconds() {
+  const rows = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid=,time=,comm=']).toString().trim().split('\n')
+    .map(l => l.trim().split(/\s+/)).map(([pid, ppid, time, ...comm]) => ({ pid: +pid, ppid: +ppid, time, comm: comm.join(' ') }));
+  const secs = t => t.split(':').reduce((a, x) => a * 60 + Number(x), 0);
+  const out = { app: 0, host: 0 };
+  const walk = (pid, depth) => {
+    for (const r of rows) if (r.ppid === pid) { out.host += secs(r.time); walk(r.pid, depth + 1); }
+  };
+  const me = rows.find(r => r.pid === perch.pid);
+  if (me) out.app = secs(me.time);
+  walk(perch.pid, 0);
+  return out;
+}
+
 async function measure(page, preset) {
   await page.eval(`window.__perch.conn.send({ t: 'quality', preset: '${preset}' })`);
   await sleep(4000); // the new capture settles (a new encoder, a keyframe)
@@ -273,11 +288,44 @@ try {
   await page.waitScreen('code', { timeoutMs: 20000 });
   await page.click('#code');
   const code = await freshCode();
+  if (process.env.PERCH_BENCH_TRACE) {
+    // What happens between the code and the first picture, in the page: sockets opened, sent and received.
+    await page.eval(`(() => {
+      const T = window.__trace = []; const now = () => performance.now();
+      const mark = (what) => T.push([now(), what]);
+      document.getElementById('code').addEventListener('input', () => mark('input'), true);
+      const d = console.debug; console.debug = (...a) => { mark(a.map(x => String(x?.message ?? x)).join(' ').slice(0, 110)); d(...a); };
+      const send = WebSocket.prototype.send; WebSocket.prototype.send = function (x) { mark('ws out ' + (typeof x === 'string' ? x.slice(0, 70) : 'bin ' + (x.byteLength ?? x.size))); return send.call(this, x); };
+      const dsend = RTCDataChannel.prototype.send; RTCDataChannel.prototype.send = function (x) { mark('dc out ' + (typeof x === 'string' ? x.slice(0, 70) : 'bin ' + (x.byteLength ?? x.size))); return dsend.call(this, x); };
+      const VD = window.VideoDecoder; let outs = 0, decs = 0;
+      window.VideoDecoder = class extends VD { constructor(init) { mark('decoder made'); super({ ...init, output: fr => { if (outs++ < 2) mark('decoded ' + fr.codedWidth); init.output(fr); } }); }
+        configure(c) { mark('decoder configure ' + c.codec); return super.configure(c); }
+        decode(ch) { if (decs++ < 3) mark('decode ' + ch.type + ' ' + ch.byteLength); return super.decode(ch); } };
+      let draws = 0; const di = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (...a) { if (draws++ < 2) mark('drawn'); return di.apply(this, a); };
+      const f = window.fetch; window.fetch = (u, o) => { mark('fetch ' + String(u).slice(-50)); return f(u, o).then(r => { mark('fetched ' + String(u).slice(-30)); return r; }); };
+      const v = document.getElementById('video'); v.addEventListener('loadedmetadata', () => mark('video size'));
+      new MutationObserver(() => mark('screen ' + document.body.dataset.screen)).observe(document.body, { attributes: true, attributeFilter: ['data-screen'] });
+    })()`);
+  }
+  // Timed in the page too, from the code going in to the picture having a size: waitFor's polling (every 100 ms)
+  // can't see a difference smaller than that.
+  await page.eval(`(() => { const v = document.getElementById('video');
+    document.getElementById('code').addEventListener('input', () => { window.__codeAt ??= performance.now(); }, true);
+    const seen = () => { if (v.videoWidth > 0 && window.__codeAt != null && window.__picAt == null) window.__picAt = performance.now(); };
+    v.addEventListener('loadedmetadata', seen); v.addEventListener('resize', seen); })()`);
   const typed = Date.now();
   await page.type(code);
   await page.waitScreen('viewer', { timeoutMs: 20000 });
   await page.waitFor(`document.getElementById('video').videoWidth > 0`, { timeoutMs: 20000, what: 'video from the app' });
-  console.log(`start     code typed to the first picture: ${Date.now() - typed} ms (no STUN here: this Mac's own network only)`);
+  console.log(`start     code typed to the first picture: ${Date.now() - typed} ms (no STUN here: this Mac's own network only); ` +
+    `in the page ${Number(await page.eval('window.__picAt - window.__codeAt')).toFixed(0)} ms`);
+  if (process.env.PERCH_BENCH_TRACE) {
+    const t = await page.eval('JSON.stringify(window.__trace)');
+    const rows = JSON.parse(t); const first = rows.find(r => r[1] === 'input')?.[0] ?? rows[0]?.[0];
+    let last = null;
+    for (const [at, what] of rows) { last = at; console.log(`  +${(at - first).toFixed(0).padStart(4)} ms  ${what}`); }
+  }
   if (process.env.PERCH_BENCH_START) {
     const a = await page.eval(STATS);
     const per = [];
@@ -294,7 +342,10 @@ try {
 
   const results = [];
   for (const preset of PRESETS) {
+    const c0 = cpuSeconds(), w0 = Date.now();
     const r = await measure(page, preset);
+    const c1 = cpuSeconds(), w = (Date.now() - w0) / 1000;
+    r.cpu = { app: (c1.app - c0.app) / w * 100, host: (c1.host - c0.host) / w * 100 };
     results.push(r);
     const size = Object.entries(r.sizes).sort((x, y) => y[1] - x[1])[0]?.[0] ?? '?';
     console.log(`${preset.padEnd(9)} delay ${r.p50.toFixed(0).padStart(3)} ms median, ${r.p95.toFixed(0).padStart(3)} p95, ${String(r.max).padStart(3)} worst · ` +
@@ -304,6 +355,7 @@ try {
       `jitter buffer ${r.jitterMs.toFixed(1)} ms, decode ${r.decodeMs.toFixed(1)} ms, receive→decoded ${r.procMs.toFixed(1)} ms · ` +
       `dropped ${r.dropped}, lost ${r.lost}, nacks ${r.nacks}, plis ${r.plis} · ` +
       `decoded ${r.decodedFps.toFixed(1)} fps, ${r.freezes} freezes (${r.freezeS.toFixed(1)} s), ${r.keyframes} keyframes, QP ${r.qp.toFixed(1)}`);
+    console.log(`          CPU while measuring: app ${r.cpu.app.toFixed(0)}%, host ${r.cpu.host.toFixed(0)}% (of one core)`);
     if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) console.log(`          each second (kbit/s@height): ${r.series.join(' ')}`);
   }
   if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) {

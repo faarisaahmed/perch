@@ -1,11 +1,13 @@
 // Video and sound that came over the Worker relay (shared/wsrelay.js), turned into an ordinary MediaStream, so the
 // viewer (viewer/viewer.js) shows it exactly as it shows a WebRTC stream.
 //
-// Video: H.264 access units → WebCodecs VideoDecoder → a canvas → canvas.captureStream(). Sound: Opus packets →
+// Video: H.264 access units → WebCodecs VideoDecoder → a MediaStreamTrackGenerator (or, without one, a canvas →
+// canvas.captureStream()). Sound: Opus packets →
 // WebCodecs AudioDecoder → an AudioContext → a MediaStreamAudioDestinationNode's track. A browser without AudioDecoder
 // still gets the picture, without sound.
 
 const MAX_DECODE_QUEUE = 4;   // frames waiting to decode before we skip ahead to the next keyframe
+const MAX_WRITING = 3;        // decoded pictures handed to the video track and not yet taken; more are dropped
 const KEYFRAME_ASK_EVERY_MS = 1000; // while waiting for a keyframe, ask again this often
 const AUDIO_LEAD_S = 0.04;     // how far ahead of "now" sound is scheduled
 const AUDIO_MAX_LAG_S = 0.25;  // more queued than this and we drop back to "now" (latency beats smoothness here)
@@ -39,8 +41,23 @@ export class RelayMedia {
     this.canvas = document.createElement('canvas');
     this.canvas.width = 16;
     this.canvas.height = 16;
-    this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
-    this.stream = this.canvas.captureStream();
+    // Where the browser can (Chrome, Edge), decoded pictures go straight into a video track: the page has the first
+    // picture the moment it is decoded, where a canvas's captured stream gives the video its size only at the next
+    // picture drawn (the code entered to the first picture over the relay 101-114 ms → 78 ms, this Mac,
+    // mac/tests/e2e/latency.bench.mjs; later pictures alike). Elsewhere, a canvas, captured.
+    const Generator = globalThis.MediaStreamTrackGenerator;
+    if (typeof Generator === 'function') {
+      try {
+        this.track = new Generator({ kind: 'video' });
+        this.writer = this.track.writable.getWriter();
+        this.stream = new MediaStream([this.track]);
+        this.writing = 0;
+      } catch { this.writer = null; }
+    }
+    if (!this.writer) {
+      this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
+      this.stream = this.canvas.captureStream();
+    }
     this.decoder = null;
     this.codec = null;
     this.waitKey = true;
@@ -154,6 +171,17 @@ export class RelayMedia {
   }
 
   _draw(frame) {
+    if (this.writer) {
+      // The track takes the picture (and closes it). Should the page stop taking pictures (a hidden tab), they are
+      // dropped here rather than held: a decoder has only so many to give out before it stops.
+      const w = frame.displayWidth, h = frame.displayHeight;
+      if (this.closed || this.writing >= MAX_WRITING) { frame.close(); return; }
+      if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+      this.stats.decoded++;
+      this.writing++;
+      this.writer.write(frame).catch(() => {}).finally(() => { this.writing--; });
+      return;
+    }
     try {
       if (this.closed) return;
       const w = frame.displayWidth, h = frame.displayHeight;
@@ -216,6 +244,7 @@ export class RelayMedia {
       try { if (this.audio.decoder.state !== 'closed') this.audio.decoder.close(); } catch {}
       try { this.audio.ac.close(); } catch {}
     }
+    if (this.writer) this.writer.close().catch(() => {});
     for (const t of this.stream.getTracks()) { try { t.stop(); } catch {} }
   }
 }

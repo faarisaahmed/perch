@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '9e76e373121c8d59',
+    'version': 'f7d3059afa345bd7',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -24,7 +24,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
       'js/connect.js': '90ff2068fd7a412e',
-      'js/ui/app.js': '99a6ee787a025cab',
+      'js/ui/app.js': 'ff7442343b17462a',
       'js/ui/env.js': '1d181bcf8ad24ce3',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
       'js/ui/prefs.js': 'b6a2edab6607529e',
@@ -43,10 +43,11 @@ const PAGES = {
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
       'js/shared/wsrelay.js': '4b5a60bcc0971cab',
       'js/ui/warm.js': '1221a28bc4400d9c',
+      'js/ui/decoderwarm.js': '93b6ee5c2433ad72',
       'js/shared/cipher.js': 'fd8d8723d7950af1',
       'js/shared/proto.js': 'ab48d9418b706c62',
       'js/shared/relay.js': '96664e385e30aa91',
-      'js/ui/relaymedia.js': '8d6e46fae9b29eb9',
+      'js/ui/relaymedia.js': '033e340340bfb467',
       'js/shared/bind.js': '3fa2012930058b3f',
       'js/viewer/lastview.js': '81317eb2f8bb8520',
       'js/viewer/pointer.js': 'f016aea1d330da69',
@@ -68,7 +69,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '988ea8f61d263599',
+    'version': 'a7602aca82ba173c',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -79,7 +80,7 @@ const PAGES = {
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
       'windows/js/connect.js': '379c1c8f6cedcb4d',
-      'windows/js/ui/app.js': '96b46c1674de34b3',
+      'windows/js/ui/app.js': '584512e7ea9c4ee8',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
       'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
@@ -98,11 +99,12 @@ const PAGES = {
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
       'windows/js/shared/wsrelay.js': '4b5a60bcc0971cab',
       'windows/js/ui/warm.js': '1221a28bc4400d9c',
+      'windows/js/ui/decoderwarm.js': '93b6ee5c2433ad72',
       'windows/js/shared/ember.js': 'c90f2286f3e05cfe',
       'windows/js/shared/proto.js': 'ab48d9418b706c62',
       'windows/js/viewer/dock.js': '9231e381e3eb153c',
       'windows/js/shared/relay.js': '96664e385e30aa91',
-      'windows/js/ui/relaymedia.js': '29f042896f3e4435',
+      'windows/js/ui/relaymedia.js': 'd1d5db24fcd3ddb8',
       'windows/js/shared/bind.js': '3fa2012930058b3f',
       'windows/js/viewer/lastview.js': '81317eb2f8bb8520',
       'windows/js/viewer/pointer.js': '9f09913769f8f149',

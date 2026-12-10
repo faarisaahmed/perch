@@ -18,6 +18,7 @@ import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { normalizeMacName, isMacName } from '../shared/rendezvous.js';
 import { relayBase, relayBroker } from '../shared/wsrelay.js';
 import { WarmRendezvous } from './warm.js';
+import { warmDecoder } from './decoderwarm.js';
 import { startEmbers } from '../shared/ember.js';
 
 // A network found blocking direct connections is remembered this long (connection.js NO_PUBLIC_ADDRESS_AGAIN_MS).
@@ -54,6 +55,8 @@ export function start() {
   // Asked once, straight away: is this copy of the site served by a PC owner's own relay (core/relay/)?
   app.ownBroker = ownRelayBroker(env);
   app.warm = new WarmRendezvous({ log: app.log });
+  // The picture's decoder, started now so the first picture doesn't wait for it (ui/decoderwarm.js).
+  if (!env.demo) setTimeout(() => warmDecoder(), 0);
   // Tests and the demo look inside through this; the real site never sets it.
   if (env.test || env.demo) window.__roost = app;
 
