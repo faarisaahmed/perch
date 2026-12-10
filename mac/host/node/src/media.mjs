@@ -109,6 +109,12 @@ export class BitrateController {
     let start = this._knowsCeiling(t) ? Math.min(preset.kbps, this.ceiling * 0.85) : preset.kbps;
     // A preset chosen in the first moments (the viewer's own saved choice) still starts no faster than the link was.
     if (this.startHint && t - this.bornAt < HINT_FOR_MS) start = Math.min(start, this.startHint);
+    // A cautious start (the relay's 3 Mbit/s) says nothing about the link: above it is climbed as rampUp climbs, a
+    // tenth a second until the link first runs out. A quarter at once on a 3 Mbit/s relay link (40 ms each way) backed
+    // the relay up three or four seconds in, in most sessions: frames dropped, and the picture stood still until a
+    // keyframe. A tenth: no backups in four; 15%: five in four. The price is a slower climb on a fast link: 5.1 Mbit/s
+    // eight seconds in on a 20 Mbit/s relay link, against 6.4 to 6.9 (tests/e2e/latency.bench.mjs, December 2026).
+    this.trying = this.startHint > 0 && start < preset.kbps && t - this.bornAt < HINT_FOR_MS && !this.ceilingHinted;
     this.target = this._clamp(start);
     this.reported = this.target;
     this.startedAt = t;

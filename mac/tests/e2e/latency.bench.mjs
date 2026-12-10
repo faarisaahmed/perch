@@ -172,7 +172,10 @@ async function measure(page, preset) {
   if (arr?.length) {
     const gaps = (k, f) => { const xs = arr.filter(e => e.k === k).map(f); return xs.slice(1).map((x, i) => x - xs[i]).sort((a, b) => a - b); };
     const show = g => `p10 ${pct(g, 0.1).toFixed(1)} p50 ${pct(g, 0.5).toFixed(1)} p90 ${pct(g, 0.9).toFixed(1)}, under 4 ms ${g.filter(x => x < 4).length}/${g.length}`;
-    console.log(`          relay gaps (ms): capture times ${show(gaps('in', e => e.pts))}; arrivals ${show(gaps('in', e => e.t))}; draws ${show(gaps('draw', e => e.t))}`);
+    const draws = gaps('draw', e => e.t);
+    const stalls = draws.filter(g => g > 200);
+    console.log(`          relay gaps (ms): capture times ${show(gaps('in', e => e.pts))}; arrivals ${show(gaps('in', e => e.t))}; draws ${show(draws)}`);
+    console.log(`          relay stalls (no new picture for over 200 ms): ${stalls.length}, ${(stalls.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s in all${stalls.length ? `, longest ${Math.round(stalls.at(-1))} ms` : ''}`);
   }
   const s1 = await page.eval(STATS);
   const secs = (Date.now() - t0) / 1000;

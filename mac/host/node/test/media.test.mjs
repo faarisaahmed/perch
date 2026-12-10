@@ -375,6 +375,22 @@ test('bitrate: jitter is not a full link, a queue building up is, and the cut go
   assert.equal(b.target, Math.round(2600 * 0.85 / 2), "followed down, by at most half at a time");
 });
 
+test('bitrate: above a cautious start the link is climbed a tenth a second, until it first runs out', () => {
+  const clock = fakeClock();
+  let sent = 3000, got = 3000;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent, deliveredKbps: () => got, startAt: 3000 });
+  assert.equal(b.target, 3000);
+  const seen = [];
+  for (let i = 0; i < 4; i++) { clock.tick(1100); sent = got = b.target; b.onReport({ fractionLost: 0, rtt: 0.16 }); seen.push(b.target); }
+  assert.deepEqual(seen, [3000, 3300, 3630, 3993], 'nothing in the first two seconds, then a tenth a second');
+  // The link runs out: cut, and from then on the usual climb back (to 85% of where it ran out, then slowly).
+  got = 3000;
+  clock.tick(600); b.onReport({ fractionLost: 0, rtt: 0.30 });
+  clock.tick(600); b.onReport({ fractionLost: 0, rtt: 0.32 });
+  assert.match(b.why, /queueing/);
+  assert.ok(b.target < 3000, `cut: ${b.target}`);
+});
+
 test('bitrate: after a cut, an estimate that only echoes what is sent is not followed down again and again', () => {
   const clock = fakeClock();
   let sent = 3900;
