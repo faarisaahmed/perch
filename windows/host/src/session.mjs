@@ -565,9 +565,12 @@ export class Session {
         this.viewEdge = Math.min(8192, Math.max(320, Math.round(msg.edge)));
         this.log?.debug(`view: ${this.viewEdge} pixels${first ? ' (first)' : ''}`);
         // With the first, what the viewer's link carried last time (it remembers 'room' from status messages).
-        if (first && Number.isFinite(msg.kbps) && this.media) {
-          this.media.bitrate.startFrom(Math.max(FLOOR_KBPS, Math.round(msg.kbps)));
-          this._presetRates(); // 60 frames a second only if the start has room for them
+        // And with the first, the picture's size is known: 60 frames a second at once if the start has room for them
+        // there. Judged before it, against the whole display (2560 pixels across, which needs 6 Mbit/s at 60), a
+        // 1280-pixel picture on a fast link started at 30 and waited out four readings, eight seconds, for 60.
+        if (first && this.media) {
+          if (Number.isFinite(msg.kbps)) this.media.bitrate.startFrom(Math.max(FLOOR_KBPS, Math.round(msg.kbps)));
+          this._presetRates();
         }
         // The first one is what the PC waits for before starting the picture (controller.mjs, FIRST_VIEW_WAIT_MS).
         if (first || this.captureEdge() !== before) this.hub.captureChanged(this);

@@ -1041,6 +1041,7 @@ test('a viewer that says it reports its screen size at once gets its first pictu
   v.send({ t: 'view', edge: 1170 });
   const first = await app.waitForCommand(c => c.c === 'capture' && c.on, { since: signIn });
   assert.equal(first.maxEdge, 1280, 'no full-size picture first');
+  assert.equal(first.fps, 60, 'and at that size Balanced\'s start has room for 60 frames a second at once');
   await sleep(500);
   assert.equal(app.commands.slice(signIn).filter(c => c.c === 'capture' && c.on).length, 1, 'and no second start');
 });
