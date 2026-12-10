@@ -62,6 +62,7 @@ const PROBE_CUT = 0.87;
 const LOSS_HINT = 0.03;
 // How long a hint counts for.
 const HINT_MS = 3000;
+const HOLD_NOTE_MS = 10000; // a busy picture held below the preset's bitrate this long is noted in host.log
 // An estimate at least this share of what is going out may just be the browser's own back-off echoing our rate.
 const REMB_ECHO = 0.75;
 
@@ -89,9 +90,11 @@ export class BitrateController {
   // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
-    deliveredKbps = () => null, startAt = 0 } = {}) {
+    deliveredKbps = () => null, startAt = 0, onHold = () => {} } = {}) {
     this.now = now;
     this.onTarget = onTarget;
+    this.onHold = onHold;   // (why) now and then while a busy picture is held below the preset's bitrate
+    this.heldNoteAt = -Infinity;
     this.sentKbps = sentKbps;
     this.deliveredKbps = deliveredKbps;
     this.ceiling = 0;       // kbps the link last ran out at, 0 = none known
@@ -282,6 +285,12 @@ export class BitrateController {
       this.why = 'link clean';
       this._set(this._raised(t));
       this.lastIncrease = t;
+    } else if (!this._appLimited() && this.target < this.preset.kbps && t - this.lastIncrease > HOLD_NOTE_MS
+      && t - this.heldNoteAt > HOLD_NOTE_MS) {
+      // Neither full nor clean (some loss, a little queue): the target stands still. Said in host.log now and then, as
+      // a phone's session over the relay stood at 4.4 Mbit/s for two minutes with nothing to say why (December 2026).
+      this.heldNoteAt = t;
+      this.onHold(`${(fractionLost * 100).toFixed(1)}% lost, queue ${Math.round(this.queueMs)} ms, round trip ${Math.round(this.rtt * 1000)} ms`);
     }
   }
 
@@ -607,6 +616,7 @@ export class MediaSender {
         this.log?.info(`bitrate ${kbps} kbit/s (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)})`);
         onBitrate(kbps);
       },
+      onHold: why => this.log?.info(`bitrate held at ${this.bitrate.target} kbit/s (${why}; sending ${Math.round(this.sentKbps() ?? 0)})`),
     });
     this.pacer = new Pacer({
       rateKbps: () => this.bitrate.target,

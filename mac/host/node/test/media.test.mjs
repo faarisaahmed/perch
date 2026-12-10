@@ -486,6 +486,23 @@ test('bitrate: after a cut, a clean link climbs back past 85% of where it ran ou
   assert.ok(b.room > 0, 'running out again is remembered');
 });
 
+test('bitrate: a busy picture held below the preset (neither full nor clean) is noted in the log now and then', () => {
+  const clock = fakeClock();
+  const notes = [];
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => 2900, onHold: why => notes.push(why) });
+  b.target = 3000;
+  for (let s = 0; s < 25; s++) { clock.tick(1000); b.onReport({ fractionLost: 0.05, rtt: 0.04 }); }
+  assert.equal(b.target, 3000, 'neither raised nor cut');
+  assert.equal(notes.length, 2, `noted every ten seconds: ${JSON.stringify(notes)}`);
+  assert.match(notes[0], /^5\.0% lost, queue \d+ ms, round trip 40 ms$/);
+  // A clean link climbs instead, and says nothing of being held.
+  const quiet = [];
+  const c = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => c.target * 0.9, onHold: why => quiet.push(why) });
+  c.target = 3000;
+  for (let s = 0; s < 25; s++) { clock.tick(1000); c.onReport({ fractionLost: 0, rtt: 0.04 }); }
+  assert.ok(c.target > 3000 && quiet.length === 0, `${c.target}, ${quiet.length} notes`);
+});
+
 test('bitrate: the viewer\'s memory of its link sets the start, below where it ran out, and is climbed past only gently', () => {
   const clock = fakeClock();
   const targets = [];

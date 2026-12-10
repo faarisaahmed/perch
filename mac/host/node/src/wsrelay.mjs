@@ -469,6 +469,7 @@ export class WsMediaSender {
         this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
         onBitrate(kbps);
       },
+      onHold: why => this.log?.info?.(`bitrate held at ${this.bitrate.target} kbit/s over the relay (${why}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''})`),
     });
     this.tick = null;
   }

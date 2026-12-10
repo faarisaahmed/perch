@@ -12,9 +12,9 @@
 // and the run then also prints, each second, what arrived (kbit/s) and the picture's height, and the host's bitrate
 // decisions. PERCH_SYNTHETIC_BUSY=1 makes the test picture as hard to compress as a scrolling page, so every frame is
 // as big as the bitrate allows.
-// PERCH_BENCH_RELAY=<kbit/s>[,<ms>] goes by the Worker relay instead (the real relay under `wrangler dev`; run `npm ci`
+// PERCH_BENCH_RELAY=<kbit/s>[,<ms>[,<jitter ms>]] goes by the Worker relay instead (the real relay under `wrangler dev`; run `npm ci`
 // in core/relay first), as on a network that blocks WebRTC, with a link that slow (0: unlimited) and that much delay
-// between the relay and both ends (tests/e2e/throttle.mjs), e.g. PERCH_BENCH_RELAY=4000,30.
+// (and jitter) between the relay and both ends (tests/e2e/throttle.mjs), e.g. PERCH_BENCH_RELAY=4000,30 or 0,20,30.
 // PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
 // is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
 // PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
@@ -300,7 +300,7 @@ try {
   }
   if (RELAY) {
     relay = await startRelay();
-    throttle = await startThrottle({ target: { port: relay.port }, kbps: RELAY[0] || 0, delayMs: RELAY[1] || 0 });
+    throttle = await startThrottle({ target: { port: relay.port }, kbps: RELAY[0] || 0, delayMs: RELAY[1] || 0, jitterMs: RELAY[2] || 0 });
     await api('workerRelaySet', { url: `http://127.0.0.1:${throttle.port}` });
   }
   const { result: t } = await api('totpStart', {});
