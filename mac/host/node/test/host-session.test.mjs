@@ -862,6 +862,19 @@ test('removing the device ends its session, and that passkey no longer gets in',
   assert.equal((await refusal(viewer(t).open({ route: 'passkey', hostId: ctx.hostId, sigKey: ctx.sigKey }))).reason, 'not-set-up');
 });
 
+test('someone who only signs in the backup way has finished setting up, paired device or not', async (t) => {
+  const app = await host(t);
+  await app.setupTotp();
+  assert.equal((await app.call('state')).state, 'needs-setup');
+  await setBackupPassword(app, await app.call('suggestPassword'));
+  let st = await app.call('state');
+  assert.deepEqual([st.devices.length, st.backup.on, st.state], [0, true, 'ready']);
+  // Backup sign-in off again, and no device: nobody can get in, so setting up isn't finished.
+  await app.call('updateSettings', { backupOn: false });
+  st = await app.call('state');
+  assert.deepEqual([st.devices.length, st.backup.on, st.state], [0, false, 'needs-setup']);
+});
+
 test('without Accessibility the viewer can watch but not control, until it is allowed', async (t) => {
   const ctx = await pairedHost(t, { permissions: { screen: true, accessibility: false } });
   const { app } = ctx;

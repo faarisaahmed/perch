@@ -154,8 +154,15 @@ export class Controller {
     if (this.active) return 'connected';
     if (this.store.settings.paused) return 'paused';
     if (this.rendezvous.connectedCount === 0) return 'offline';
-    if ((this.store.authenticatorNeeded && !this.store.config.totp.set) || this.store.devices.length === 0) return 'needs-setup';
+    if ((this.store.authenticatorNeeded && !this.store.config.totp.set) || !this.hasWayIn()) return 'needs-setup';
     return 'ready';
+  }
+
+  // Someone can sign in: a paired device, or the backup sign-in (on, with its password set). Someone who only ever
+  // signs in the backup way has finished setting up, paired device or not.
+  hasWayIn() {
+    const s = this.store;
+    return s.devices.length > 0 || (!!s.settings.backupOn && !!s.config.backup.record);
   }
 
   stateText(state = this.stateName()) {
@@ -167,7 +174,7 @@ export class Controller {
       case 'offline': return 'Offline: can’t reach the internet. Retrying…';
       case 'needs-setup': return this.store.authenticatorNeeded && !this.store.config.totp.set ? 'Finish setting up: add Perch to your authenticator app'
         : 'Finish setting up: pair a phone or computer';
-      default: return 'Ready: open just-rice.github.io/perch to connect';
+      default: return 'Ready to connect';
     }
   }
 

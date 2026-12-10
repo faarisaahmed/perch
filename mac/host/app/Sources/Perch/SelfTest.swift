@@ -457,13 +457,13 @@ enum SelfTest {
             return out
         }
         let setup = "http://127.0.0.1:52100/?k=abc"
-        let ready: [String: Any] = ["state": "ready", "text": "Ready: open just-rice.github.io/perch to connect",
+        let ready: [String: Any] = ["state": "ready", "text": "Ready to connect",
                                     "macName": "amber-otter-4821", "setupUrl": setup,
                                     "settings": ["paused": false, "backupOn": false, "keepAwake": false, "loginItem": false]]
         var m = M(status: ready, viewer: nil, problem: nil)
         var i = items(m)
         check("menu: status line, Mac name, then the items in order",
-              m.entries.prefix(3) == [.header("Ready: open just-rice.github.io/perch to connect"), .detail("This Mac is amber-otter-4821"), .separator]
+              m.entries.prefix(3) == [.header("Ready to connect"), .detail("This Mac is amber-otter-4821"), .separator]
               && m.entries.compactMap { if case let .item(t, _, _, _, _, _, _) = $0 { return t }; return nil }
                 == ["Open Setup…", "Pause Perch", "Start at Login", "Keep Mac Awake", "Backup Sign-in", "Check for Updates…", "Quit Perch"],
               "\(m.entries)")

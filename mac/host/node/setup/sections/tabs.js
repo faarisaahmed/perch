@@ -91,7 +91,10 @@ export function tabs(ctx) {
       const perms = st.permissions?.screen === true && st.permissions?.accessibility === true;
       const codesOff = st.settings && ['codeWithPasskey', 'codeWithBackup', 'codeWithPairing'].every(k => st.settings[k] === false);
       const totp = st.totp?.set === true || codesOff;
-      allDone = perms && totp && devices > 0;
+      // A way in: a paired device, or the backup sign-in (on and set up), for someone who only signs in that way.
+      const backup = st.backup?.on === true && st.backup?.set === true;
+      allDone = perms && totp && (devices > 0 || backup);
+      setText($('doneWay'), devices > 0 ? 'Device paired' : 'Backup sign-in');
       setText($('doneTotp'), st.totp?.set ? 'Authenticator app' : 'No codes asked for');
       setText($('tabDeviceCount'), devices ? `${devices} device${devices === 1 ? '' : 's'}` : '');
       show($('pairAnotherBtn'), devices > 0);

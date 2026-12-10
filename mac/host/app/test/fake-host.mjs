@@ -975,7 +975,7 @@ async function commandChecks(h) {
 
   // status (the menu's contents); without a menu there is nothing to see, but it must be accepted quietly.
   since = got.events.length;
-  command('status', { state: 'ready', text: 'Ready: open just-rice.github.io/perch to connect', macName: 'amber-otter-4821',
+  command('status', { state: 'ready', text: 'Ready to connect', macName: 'amber-otter-4821',
     setupUrl: 'http://127.0.0.1:9/?k=test', settings: { paused: false, backupOn: false, keepAwake: false, loginItem: false },
     update: { version: '9.9.9' } });
   await settled();

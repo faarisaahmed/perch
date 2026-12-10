@@ -105,7 +105,8 @@ export function pairing(ctx) {
       show($('pairIdle'), true);
     }
     const num = $('numPair');
-    const done = (st.devices ?? []).length > 0;
+    // Done with a paired device, or with the backup sign-in on and set up (pairing is then optional).
+    const done = (st.devices ?? []).length > 0 || (st.backup?.on === true && st.backup?.set === true);
     num.dataset.done = String(done);
     setText(num, done ? '✓' : '3');
   }

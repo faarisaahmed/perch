@@ -18,7 +18,8 @@ export function setupSteps(st) {
   const app = st?.app;
   return [
     { id: 'totp', done: totpSet || codesOff, skipped: !totpSet && codesOff },
-    { id: 'pair', done: (st?.devices ?? []).length > 0, locked: !totpSet && s.codeWithPairing !== false },
+    // Done with a paired device, or with the backup sign-in on and set up (pairing is then optional).
+    { id: 'pair', done: (st?.devices ?? []).length > 0 || (st?.backup?.on === true && st?.backup?.set === true), locked: !totpSet && s.codeWithPairing !== false },
     { id: 'relay', optional: true, done: st?.relay?.set === true || st?.workerRelay?.set === true },
     { id: 'admin', optional: true, done: !!(app?.elevatedTask || app?.elevated),
       hidden: app?.os !== 'windows' },

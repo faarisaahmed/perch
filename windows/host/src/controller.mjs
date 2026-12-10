@@ -5,7 +5,7 @@
 // It owns the sessions: it creates them for signaling, picks the one signed-in viewer that gets the picture, feeds
 // that viewer the app's video and sound, and passes that viewer's (already checked) input to the app. All methods
 // may be async; errors are thrown as Error with a plain-language message safe to show the user.
-import { QUALITY, DEFAULT_QUALITY, PAIR_TTL_MS, AUTH_TIMEOUT_MS, APP_ORIGIN, SITE_URL } from '../../site/js/shared/proto.js';
+import { QUALITY, DEFAULT_QUALITY, PAIR_TTL_MS, AUTH_TIMEOUT_MS, APP_ORIGIN } from '../../site/js/shared/proto.js';
 import { newMacName as makeMacName, suggestPassword } from './names.mjs';
 import { normalizeMacName, CUSTOM_MAC_NAME_RE } from '../../site/js/shared/rendezvous.js';
 import { HostPeer, ensureDtlsIdentity } from './rtc.mjs';
@@ -41,7 +41,6 @@ const UPDATE_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 const AUTO_UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
 // The website's address as people type it, for the "Ready" line: just-rice.github.io/perch/windows.
-const SITE_SHORT = SITE_URL.replace(/^https:\/\//, '').replace(/\/$/, '');
 
 const str = (v, max = 80) => (typeof v === 'string' ? v.slice(0, max) : null);
 
@@ -163,8 +162,15 @@ export class Controller {
     if (this.active) return 'connected';
     if (this.store.settings.paused) return 'paused';
     if (this.rendezvous.connectedCount === 0) return 'offline';
-    if ((this.store.authenticatorNeeded && !this.store.config.totp.set) || this.store.devices.length === 0) return 'needs-setup';
+    if ((this.store.authenticatorNeeded && !this.store.config.totp.set) || !this.hasWayIn()) return 'needs-setup';
     return 'ready';
+  }
+
+  // Someone can sign in: a paired device, or the backup sign-in (on, with its password set). Someone who only ever
+  // signs in the backup way has finished setting up, paired device or not.
+  hasWayIn() {
+    const s = this.store;
+    return s.devices.length > 0 || (!!s.settings.backupOn && !!s.config.backup.record);
   }
 
   stateText(state = this.stateName()) {
@@ -176,7 +182,7 @@ export class Controller {
       case 'offline': return 'Offline: can’t reach the internet. Retrying…';
       case 'needs-setup': return this.store.authenticatorNeeded && !this.store.config.totp.set ? 'Finish setting up: add Roost to your authenticator app'
         : 'Finish setting up: pair a phone or computer';
-      default: return `Ready: open ${SITE_SHORT} to connect`;
+      default: return 'Ready to connect';
     }
   }
 
