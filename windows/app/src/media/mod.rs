@@ -26,6 +26,41 @@ mod timings {
 
     #[test]
     #[ignore]
+    fn slice_timings() {
+        let (w, h) = (1920, 1080);
+        let frames: Vec<Vec<u8>> = (0..4).map(|i| moving_bgra(w, h, i)).collect();
+        for n in [1u32, 2, 4] {
+            let mut conv = Converter::default();
+            let mut pic = I420::new(w, h);
+            let mut enc = H264::with_slices(w, h, 60, 6000, None, n).unwrap();
+            let (mut te, mut bytes) = (0f64, 0usize);
+            let mut dec = openh264::decoder::Decoder::new().unwrap();
+            let (mut mse, mut count) = (0f64, 0usize);
+            for i in 1..61 {
+                let src = Bgra { width: w, height: h, stride: w * 4, data: &frames[i % 4] };
+                conv.convert(&src, w, h, &mut pic);
+                let t = Instant::now();
+                let out = enc.encode(&pic, false, (i * 16) as u64).unwrap();
+                te += t.elapsed().as_secs_f64();
+                if let Some(f) = out {
+                    bytes += f.annex_b.len();
+                    if let Ok(Some(yuv)) = dec.decode(&f.annex_b) {
+                        use openh264::formats::YUVSource;
+                        let (ys, _, _) = yuv.strides();
+                        let dy = yuv.y();
+                        let mut e = 0f64;
+                        for r in 0..h { for c in 0..w { let d = dy[r * ys + c] as f64 - pic.y[r * w + c] as f64; e += d * d; } }
+                        mse += e / (w * h) as f64; count += 1;
+                    }
+                }
+            }
+            let psnr = 10.0 * (255.0f64 * 255.0 / (mse / count as f64)).log10();
+            println!("{n} slices: encode {:.1} ms a frame, {} kB in all, luma PSNR {:.2} dB over {count} frames", te * 1000.0 / 60.0, bytes / 1000, psnr);
+        }
+    }
+
+    #[test]
+    #[ignore]
     fn frame_timings() {
         for (sw, sh, w, h) in [(1920, 1080, 1920, 1080), (2560, 1440, 1920, 1080), (1920, 1080, 1280, 720)] {
             let frames: Vec<Vec<u8>> = (0..4).map(|i| moving_bgra(sw, sh, i)).collect();

@@ -39,6 +39,16 @@ jobs:
           if ("windows-v$v" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} but host/package.json says $v (run scripts/set-version.mjs)" }
       - run: npm ci
         working-directory: windows/host
+      - name: NASM, for OpenH264's x86 assembly (without it the encoder quietly builds as plain C)
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          if (Get-Command nasm -ErrorAction SilentlyContinue) { "nasm already here: $((Get-Command nasm).Source)" }
+          else {
+            choco install nasm --no-progress -y | Out-Null
+            "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            & "C:\Program Files\NASM\nasm.exe" -v
+          }
       - name: Build roost.exe
         working-directory: windows/app
         run: cargo build --release --target ${{ matrix.target }}
