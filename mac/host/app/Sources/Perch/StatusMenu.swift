@@ -67,7 +67,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private static func color(_ tone: MenuModel.Tone) -> NSColor {
         switch tone {
-        case .good: return .systemGreen
+        // A plain, solid green: systemGreen is a pale mint in a dark menu.
+        case .good: return NSColor(srgbRed: 0.16, green: 0.72, blue: 0.29, alpha: 1)
         case .attention: return .systemOrange
         case .idle: return .tertiaryLabelColor
         case .problem: return .systemRed
@@ -76,6 +77,24 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     /// Where a menu item's checkmark column starts.
     private static let inset: CGFloat = 14
+    /// The header's dot, and the room it takes before the header's text (where the detail lines start too).
+    private static let dotSize: CGFloat = 7
+    private static let dotRoom: CGFloat = 17
+
+    /// The header's status dot: a small solid circle, drawn (a "●" in the font came out soft-edged and faint).
+    private static func dot(_ tone: MenuModel.Tone, font: NSFont) -> NSAttributedString {
+        let color = Self.color(tone)
+        let image = NSImage(size: NSSize(width: dotRoom, height: dotSize), flipped: false) { _ in
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 0, y: 0, width: dotSize, height: dotSize)).fill()
+            return true
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        // Centred on the text's capitals.
+        attachment.bounds = NSRect(x: 0, y: ((font.capHeight - dotSize) / 2).rounded(), width: dotRoom, height: dotSize)
+        return NSAttributedString(attachment: attachment)
+    }
 
     /// A line of text that isn't an item: never greyed, never highlighted.
     private static func label(_ text: NSAttributedString, left: CGFloat, top: CGFloat, bottom: CGFloat) -> NSView {
@@ -98,15 +117,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             // What Perch is doing, in full strength beside a coloured dot. It is a view: macOS greys the title of an
             // item that can't be chosen, whatever colour it is given.
             let i = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-            let line = NSMutableAttributedString(string: "●", attributes: [
-                .font: NSFont.systemFont(ofSize: 10),
-                .foregroundColor: Self.color(tone),
-                .baselineOffset: 1.5,
-            ])
-            line.append(NSAttributedString(string: "  " + text, attributes: [
-                .font: NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
-                .foregroundColor: NSColor.labelColor,
-            ]))
+            let font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+            let line = NSMutableAttributedString(attributedString: Self.dot(tone, font: font))
+            line.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.labelColor]))
             i.view = Self.label(line, left: Self.inset, top: 6, bottom: 1)
             i.isEnabled = false
             return i
@@ -124,7 +137,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             i.view = Self.label(NSAttributedString(string: text, attributes: [
                 .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
                 .foregroundColor: NSColor.secondaryLabelColor,
-            ]), left: Self.inset + 17, top: 0, bottom: 4)
+            ]), left: Self.inset + Self.dotRoom, top: 0, bottom: 4)
             i.isEnabled = false
             return i
         case let .item(title, command, enabled, checked, key, tip, symbol):
