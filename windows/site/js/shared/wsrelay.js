@@ -27,7 +27,9 @@ export const T = Object.freeze({
   CONTROL: 1, INPUT: 2, POINTER: 3,   // UTF-8 JSON, like the WebRTC data channels of the same names
   ACK: 4,                             // viewer → Mac (cap 'ack'): u64 pts µs of the newest video frame received · u16 ms
                                       // it was held before this ack went
-  VIDEO: 16,                          // u8 flags (bit 0 keyframe) · u64 pts µs · H.264 Annex-B access unit
+  VIDEO: 16,                          // u8 flags (bit 0 keyframe, bit 1 sound) · u64 pts µs · with bit 1: u32 length ·
+                                      // that much of an AUDIO payload · then the H.264 Annex-B access unit. Bit 1 only
+                                      // to a viewer whose answer said av: 1
   AUDIO: 17,                          // u8 count · count × (u64 pts µs · u16 length · Opus packet)
 });
 const MORE = 1;
@@ -231,12 +233,15 @@ export class Channel {
 
 // --- media payloads ---
 
-export function videoPayload({ keyframe, ptsUs, data }) {
-  const b = new Uint8Array(9 + data.length);
+// `audio`: an audioPayload going in the same message (sound waiting when the frame goes): one relay message, not two.
+export function videoPayload({ keyframe, ptsUs, data, audio = null }) {
+  const head = audio ? 13 + audio.length : 9;
+  const b = new Uint8Array(head + data.length);
   const v = new DataView(b.buffer);
-  v.setUint8(0, keyframe ? 1 : 0);
+  v.setUint8(0, (keyframe ? 1 : 0) | (audio ? 2 : 0));
   v.setBigUint64(1, BigInt(Math.max(0, Math.round(ptsUs))));
-  b.set(data, 9);
+  if (audio) { v.setUint32(9, audio.length); b.set(audio, 13); }
+  b.set(data, head);
   return b;
 }
 
@@ -260,7 +265,16 @@ export function readAck(b) {
 export function readVideo(b) {
   if (b.length < 10) return null;
   const v = new DataView(b.buffer, b.byteOffset, b.length);
-  return { keyframe: !!(v.getUint8(0) & 1), ptsUs: Number(v.getBigUint64(1)), data: b.subarray(9) };
+  const flags = v.getUint8(0);
+  let head = 9, audio = null;
+  if (flags & 2) {
+    if (b.length < 13) return null;
+    const len = v.getUint32(9);
+    if (13 + len >= b.length) return null;
+    audio = b.subarray(13, 13 + len);
+    head = 13 + len;
+  }
+  return { keyframe: !!(flags & 1), ptsUs: Number(v.getBigUint64(1)), data: b.subarray(head), audio };
 }
 
 export function audioPayload(packets) {

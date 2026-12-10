@@ -285,8 +285,9 @@ export function openEarly(url, WebSocketImpl = globalThis.WebSocket) {
 
 // Messages this Mac sent through the Worker relay today (by UTC day, as Cloudflare counts its free allowance: about
 // 100,000 requests a day, 20 incoming WebSocket messages making one). 60 frames a second there are allowed until
-// RELAY_60_BUDGET of them, about a third of the day's allowance and two and a half hours at 60 with sound; 30 after
-// that, so the relay never runs out (it did once, just before a frozen picture).
+// RELAY_60_BUDGET of them, about a third of the day's allowance and three hours at 60 with sound (to a viewer that
+// takes sound inside video messages, 63 messages a second; 113 to an older one); 30 after that, so the relay never
+// runs out (it did once, just before a frozen picture).
 export const RELAY_60_BUDGET = 700_000;
 export const relayDay = {
   day: '',
@@ -303,8 +304,9 @@ export const relayDay = {
 
 export class WsPeer {
   // early: this side of the room, already opened (openEarly), to take over instead of connecting now.
-  constructor({ url, offerText, answerText, keys, log = null, WebSocketImpl = globalThis.WebSocket, early = null }) {
-    Object.assign(this, { url, log, WebSocketImpl, early });
+  // av: the viewer takes sound inside video messages (WsMediaSender.pushVideo).
+  constructor({ url, offerText, answerText, keys, log = null, WebSocketImpl = globalThis.WebSocket, early = null, av = false }) {
+    Object.assign(this, { url, log, WebSocketImpl, early, av });
     this.offerSdp = offerText;    // the binding (bind.js) is made over these texts, as over SDP with WebRTC
     this.answerSdp = answerText;
     this.transport = 'relay';
@@ -383,6 +385,11 @@ export class WsPeer {
     for (const ch of Object.values(this.channels)) ch._state('closed');
     this._state(state);
     this._stopTimers();
+    // What this session cost of the Worker's free allowance (relayDay).
+    if (this.sent) {
+      const s = Math.max(1, (Date.now() - this.firstSentAt) / 1000);
+      this.log?.info(`relay: sent ${this.sent} messages in ${Math.round(s)} s (${Math.round(this.sent / s)} a second${this.av ? ', sound inside video' : ''}); ${relayDay.today()} today`);
+    }
     try { this.ws?.close(); } catch {}
   }
 
@@ -401,6 +408,8 @@ export class WsPeer {
     if (this.connectionState !== 'connected') return;
     this.channel.send(type, payload);
     relayDay.count();
+    this.sent = (this.sent ?? 0) + 1;
+    this.firstSentAt ??= Date.now();
   }
 
   onConnectionState(fn) {
@@ -532,9 +541,12 @@ export class WsMediaSender {
       if (!keyframe) { this.askKeyframe('waiting for a keyframe'); return; }
       this.waitingForKeyframe = false;
     }
-    this._flushAudio();
+    // Sound waiting goes in the same message as the frame, for a viewer that takes it so: one relay message, not two
+    // (each counts against the Worker's free allowance), and the sound waits only until the next frame.
+    const audio = this.peer.av && this.audioQueue.length ? audioPayload(this._takeAudio()) : null;
+    if (!audio) this._flushAudio();
     const bytes = data.length;
-    this.peer._send(T.VIDEO, videoPayload({ keyframe, ptsUs, data }));
+    this.peer._send(T.VIDEO, videoPayload({ keyframe, ptsUs, data, audio }));
     this.inflight.push([ptsUs, t, bytes]);
     if (this.inflight.length > 600) this.inflight.shift(); // a viewer that stopped acking
     this.window.sent++;
@@ -573,10 +585,15 @@ export class WsMediaSender {
     if (this.audioQueue.length >= AUDIO_BATCH) this._flushAudio();
   }
 
-  _flushAudio() {
-    if (!this.audioQueue.length) return;
+  _takeAudio() {
     const batch = this.audioQueue;
     this.audioQueue = [];
+    return batch;
+  }
+
+  _flushAudio() {
+    if (!this.audioQueue.length) return;
+    const batch = this._takeAudio();
     // Sound is small; when the link is badly backed up it waits its turn like the rest rather than being dropped.
     this.peer._send(T.AUDIO, audioPayload(batch));
   }

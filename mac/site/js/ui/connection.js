@@ -238,7 +238,7 @@ export class Connection {
       }
     }
     // view: 1 says this page reports its screen size the moment it is signed in, so the first picture may wait for it.
-    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, ...(this.relayWhy ? { why: this.relayWhy } : {}) }
+    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(this.relayWhy ? { why: this.relayWhy } : {}) }
       : { t: 'answer', sid: this.sid, sdp: this.answerSdp, view: 1 });
     if (this.via === 'relay') this._openRelaySocket();
     else this._closeEarlyRelay();
@@ -445,7 +445,12 @@ export class Connection {
       keys,
       out: bytes => { try { this.relaySocket?.send(bytes); } catch {} },
       deliver: (type, payload) => {
-        if (type === RELAY_T.VIDEO) { const v = readVideo(payload); if (v) { this._ack(v.ptsUs); this.media.video(v); } return; }
+        if (type === RELAY_T.VIDEO) {
+          const v = readVideo(payload);
+          if (v?.audio) this.media.audioPackets(readAudio(v.audio));
+          if (v) { this._ack(v.ptsUs); this.media.video(v); }
+          return;
+        }
         if (type === RELAY_T.AUDIO) { this.media.audioPackets(readAudio(payload)); return; }
         const ch = byType[type];
         if (ch?.readyState === 'open') ch.onmessage?.({ data: fromUtf8(payload) });

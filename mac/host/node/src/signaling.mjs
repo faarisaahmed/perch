@@ -230,6 +230,8 @@ export class Signaling {
     }
     // A newer viewer reports its screen size as soon as it is signed in; only then does the first picture wait for it.
     entry.session.viewSoon = msg.view === 1;
+    // Over the relay, a newer viewer takes sound inside the video messages (shared/wsrelay.js VIDEO bit 1).
+    entry.session.soundWithVideo = msg.av === 1;
     try {
       if (relay) await entry.session.answerRelay(msg.ws, (keys, text) => this.hub.relayPeer(entry.session, keys, text));
       else await entry.session.answer(msg.sdp);

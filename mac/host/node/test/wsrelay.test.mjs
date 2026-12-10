@@ -488,3 +488,39 @@ test('over the relay, 60 frames a second while today\'s use is light, 30 once it
   assert.equal(relayDay.maxFps(at + 24 * 3600 * 1000), 60, 'a new UTC day starts afresh');
   relayDay.day = ''; relayDay.sent = 0;
 });
+
+test('sound inside video messages, for a viewer that takes it so: one relay message instead of two, nothing lost', () => {
+  let t = 0;
+  const run = av => {
+    const sent = [];
+    const peer = { bufferedAmount: 0, av, _send: (type, p) => sent.push([type, p]) };
+    const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+    media.start();
+    // A second of 60 frames a second with sound every 20 ms (a packet of 3 bytes each).
+    for (let ms = 0; ms < 1000; ms++) {
+      if (ms % 20 === 0) media.pushAudio({ ptsUs: ms * 1000, data: Uint8Array.of(1, 2, 3) });
+      if (ms % 16 === 0) media.pushVideo({ keyframe: ms === 0, ptsUs: ms * 1000, data: new Uint8Array(50).fill(7) });
+    }
+    media.stop();
+    return sent;
+  };
+  const before = run(false), after = run(true);
+  // Separately, the sound waiting goes just before each frame: at 60 frames a second, a sound message nearly every
+  // time (50 packets in 63 frames).
+  assert.equal(before.length, 63 + 50, 'separately: 63 frames and 50 sound messages');
+  assert.equal(after.length, 63, 'together: one message a frame');
+  // What the viewer reads: every frame whole, and every sound packet once, in order.
+  const packets = [];
+  for (const [type, p] of after) {
+    assert.equal(type, W.T.VIDEO);
+    const v = W.readVideo(p);
+    assert.equal(v.data.length, 50);
+    assert.ok(v.data.every(b => b === 7));
+    if (v.audio) packets.push(...W.readAudio(v.audio).map(a => a.ptsUs));
+  }
+  assert.deepEqual(packets, Array.from({ length: packets.length }, (_, i) => i * 20000), 'in order, none twice');
+  assert.ok(packets.length >= 49, `${packets.length} of 50 sound packets went with frames (the last may still wait)`);
+  // A plain frame (no sound waiting) is as before, and an old reader of such a frame is unaffected.
+  const plain = W.readVideo(W.videoPayload({ keyframe: true, ptsUs: 5, data: Uint8Array.of(9, 9) }));
+  assert.deepEqual([plain.keyframe, plain.ptsUs, [...plain.data], plain.audio], [true, 5, [9, 9], null]);
+});

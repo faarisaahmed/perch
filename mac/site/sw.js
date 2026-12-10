@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '5f863968d1d86d97',
+    'version': '9e76e373121c8d59',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -30,7 +30,7 @@ const PAGES = {
       'js/ui/prefs.js': 'b6a2edab6607529e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '96c396551c7b1374',
-      'js/ui/connection.js': '839d47c296425995',
+      'js/ui/connection.js': '552e948360051605',
       'js/ui/signin.js': '135db4dc45a0ab86',
       'js/ui/screens.js': 'be74215157d4ecd9',
       'js/ui/passkey.js': '542a1e96312b18e7',
@@ -41,7 +41,7 @@ const PAGES = {
       'js/viewer/viewer.js': '63b762d548485cab',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
-      'js/shared/wsrelay.js': 'c6c7329b255a6ea3',
+      'js/shared/wsrelay.js': '4b5a60bcc0971cab',
       'js/ui/warm.js': '1221a28bc4400d9c',
       'js/shared/cipher.js': 'fd8d8723d7950af1',
       'js/shared/proto.js': 'ab48d9418b706c62',
@@ -68,7 +68,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'a4e5861d19d1e4e3',
+    'version': '988ea8f61d263599',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -85,7 +85,7 @@ const PAGES = {
       'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '9aad8da10f03e2af',
-      'windows/js/ui/connection.js': '19a0d405db4365b1',
+      'windows/js/ui/connection.js': 'f267130f4b29bfc9',
       'windows/js/ui/signin.js': '5a9bf865c44673a4',
       'windows/js/ui/screens.js': '6660e2fdbf3f6408',
       'windows/js/ui/passkey.js': 'd9f5eb50957f1069',
@@ -96,7 +96,7 @@ const PAGES = {
       'windows/js/viewer/viewer.js': 'b1252b9e373d4a4a',
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
-      'windows/js/shared/wsrelay.js': 'c6c7329b255a6ea3',
+      'windows/js/shared/wsrelay.js': '4b5a60bcc0971cab',
       'windows/js/ui/warm.js': '1221a28bc4400d9c',
       'windows/js/shared/ember.js': 'c90f2286f3e05cfe',
       'windows/js/shared/proto.js': 'ab48d9418b706c62',

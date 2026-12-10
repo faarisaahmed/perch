@@ -841,6 +841,7 @@ export class Controller {
     return new WsPeer({
       url: roomUrl(base, room, 'mac', await roomAuth(secret, room)),
       offerText, answerText, keys, log: this.log.child(`relay ${session.sid.slice(0, 6)}`), early: session.ws.early,
+      av: !!session.soundWithVideo,
     });
   }
 
