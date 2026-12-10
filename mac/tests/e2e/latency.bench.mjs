@@ -72,6 +72,33 @@ async function api(action, body) {
   return json;
 }
 
+// What happens in the page, step by step (PERCH_BENCH_TRACE): sockets, data channel messages, its own log, the decoder.
+const TRACE_JS = `(() => {
+      const T = window.__trace = []; const now = () => performance.now();
+      const mark = (what) => T.push([now(), what]);
+      document.getElementById('code').addEventListener('input', () => mark('input'), true);
+      const d = console.debug; console.debug = (...a) => { mark(a.map(x => String(x?.message ?? x)).join(' ').slice(0, 110)); d(...a); };
+      const send = WebSocket.prototype.send; WebSocket.prototype.send = function (x) { mark('ws out ' + (typeof x === 'string' ? x.slice(0, 70) : 'bin ' + (x.byteLength ?? x.size))); return send.call(this, x); };
+      const dsend = RTCDataChannel.prototype.send; RTCDataChannel.prototype.send = function (x) { mark('dc out ' + (typeof x === 'string' ? x.slice(0, 70) : 'bin ' + (x.byteLength ?? x.size))); return dsend.call(this, x); };
+      const VD = window.VideoDecoder; let outs = 0, decs = 0;
+      window.VideoDecoder = class extends VD { constructor(init) { mark('decoder made'); super({ ...init, output: fr => { if (outs++ < 2) mark('decoded ' + fr.codedWidth); init.output(fr); } }); }
+        configure(c) { mark('decoder configure ' + c.codec); return super.configure(c); }
+        decode(ch) { if (decs++ < 3) mark('decode ' + ch.type + ' ' + ch.byteLength); return super.decode(ch); } };
+      let draws = 0; const di = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function (...a) { if (draws++ < 2) mark('drawn'); return di.apply(this, a); };
+      const poll = setInterval(async () => { const pc = window.__perch?.conn?.pc; if (!pc) return; const st = await pc.getStats();
+        st.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') {
+          if (r.packetsReceived && !window.__p1) { window.__p1 = 1; mark('rtp: first packet ' + r.packetsReceived); }
+          if (r.framesReceived && !window.__p2) { window.__p2 = 1; mark('rtp: first frame received'); }
+          if (r.framesDecoded && !window.__p3) { window.__p3 = 1; mark('rtp: first frame decoded (' + (r.decoderImplementation || '?') + ', ' + (r.powerEfficientDecoder) + ')'); }
+          if (r.framesDecoded > 1 && !window.__p4) { window.__p4 = 1; mark('rtp: second frame decoded'); clearInterval(poll); } } }); }, 4);
+      const f = window.fetch; window.fetch = (u, o) => { mark('fetch ' + String(u).slice(-50)); return f(u, o).then(r => { mark('fetched ' + String(u).slice(-30)); return r; }); };
+      const v = document.getElementById('video'); v.addEventListener('loadedmetadata', () => mark('video size'));
+      let vf = 0; const cb = (n, m) => { mark('frame shown: received ' + (m.receiveTime != null ? (m.receiveTime - T.find(r => r[1] === 'input')[0]).toFixed(0) : '?') + ', decode ' + (m.processingDuration * 1000).toFixed(1) + ' ms, presented ' + (m.presentationTime - T.find(r => r[1] === 'input')[0]).toFixed(0) + ', display at ' + (m.expectedDisplayTime - T.find(r => r[1] === 'input')[0]).toFixed(0)); if (++vf < 3) v.requestVideoFrameCallback(cb); };
+      v.requestVideoFrameCallback(cb);
+      new MutationObserver(() => mark('screen ' + document.body.dataset.screen)).observe(document.body, { attributes: true, attributeFilter: ['data-screen'] });
+    })()`;
+
 async function freshCode() {
   for (;;) {
     const step = Math.floor(Date.now() / 30000);
@@ -290,31 +317,7 @@ try {
   const code = await freshCode();
   if (process.env.PERCH_BENCH_TRACE) {
     // What happens between the code and the first picture, in the page: sockets opened, sent and received.
-    await page.eval(`(() => {
-      const T = window.__trace = []; const now = () => performance.now();
-      const mark = (what) => T.push([now(), what]);
-      document.getElementById('code').addEventListener('input', () => mark('input'), true);
-      const d = console.debug; console.debug = (...a) => { mark(a.map(x => String(x?.message ?? x)).join(' ').slice(0, 110)); d(...a); };
-      const send = WebSocket.prototype.send; WebSocket.prototype.send = function (x) { mark('ws out ' + (typeof x === 'string' ? x.slice(0, 70) : 'bin ' + (x.byteLength ?? x.size))); return send.call(this, x); };
-      const dsend = RTCDataChannel.prototype.send; RTCDataChannel.prototype.send = function (x) { mark('dc out ' + (typeof x === 'string' ? x.slice(0, 70) : 'bin ' + (x.byteLength ?? x.size))); return dsend.call(this, x); };
-      const VD = window.VideoDecoder; let outs = 0, decs = 0;
-      window.VideoDecoder = class extends VD { constructor(init) { mark('decoder made'); super({ ...init, output: fr => { if (outs++ < 2) mark('decoded ' + fr.codedWidth); init.output(fr); } }); }
-        configure(c) { mark('decoder configure ' + c.codec); return super.configure(c); }
-        decode(ch) { if (decs++ < 3) mark('decode ' + ch.type + ' ' + ch.byteLength); return super.decode(ch); } };
-      let draws = 0; const di = CanvasRenderingContext2D.prototype.drawImage;
-      CanvasRenderingContext2D.prototype.drawImage = function (...a) { if (draws++ < 2) mark('drawn'); return di.apply(this, a); };
-      const poll = setInterval(async () => { const pc = window.__perch?.conn?.pc; if (!pc) return; const st = await pc.getStats();
-        st.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') {
-          if (r.packetsReceived && !window.__p1) { window.__p1 = 1; mark('rtp: first packet ' + r.packetsReceived); }
-          if (r.framesReceived && !window.__p2) { window.__p2 = 1; mark('rtp: first frame received'); }
-          if (r.framesDecoded && !window.__p3) { window.__p3 = 1; mark('rtp: first frame decoded (' + (r.decoderImplementation || '?') + ', ' + (r.powerEfficientDecoder) + ')'); }
-          if (r.framesDecoded > 1 && !window.__p4) { window.__p4 = 1; mark('rtp: second frame decoded'); clearInterval(poll); } } }); }, 4);
-      const f = window.fetch; window.fetch = (u, o) => { mark('fetch ' + String(u).slice(-50)); return f(u, o).then(r => { mark('fetched ' + String(u).slice(-30)); return r; }); };
-      const v = document.getElementById('video'); v.addEventListener('loadedmetadata', () => mark('video size'));
-      let vf = 0; const cb = (n, m) => { mark('frame shown: received ' + (m.receiveTime != null ? (m.receiveTime - T.find(r => r[1] === 'input')[0]).toFixed(0) : '?') + ', decode ' + (m.processingDuration * 1000).toFixed(1) + ' ms, presented ' + (m.presentationTime - T.find(r => r[1] === 'input')[0]).toFixed(0) + ', display at ' + (m.expectedDisplayTime - T.find(r => r[1] === 'input')[0]).toFixed(0)); if (++vf < 3) v.requestVideoFrameCallback(cb); };
-      v.requestVideoFrameCallback(cb);
-      new MutationObserver(() => mark('screen ' + document.body.dataset.screen)).observe(document.body, { attributes: true, attributeFilter: ['data-screen'] });
-    })()`);
+    await page.eval(TRACE_JS);
   }
   // Timed in the page too, from the code going in to the picture having a size: waitFor's polling (every 100 ms)
   // can't see a difference smaller than that.
@@ -384,10 +387,32 @@ try {
     await again.waitScreen('home');
     await again.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered Mac' });
     await sleep(1500);
+    // Timed in the page: the tap, each screen as it comes, the code going in, the picture's size.
+    await again.eval(`(() => { const T = window.__t = {}; const now = () => performance.now();
+      document.addEventListener('click', e => { if (e.target.closest('#macList button')) T.tap ??= now(); }, true);
+      new MutationObserver(() => { const s = [...document.querySelectorAll('#main > .screen')].find(x => !x.hidden); if (s) T[s.id.slice(2)] ??= now(); })
+        .observe(document.getElementById('main'), { attributes: true, subtree: true, attributeFilter: ['hidden'] });
+      document.getElementById('code').addEventListener('input', () => { T.typed ??= now(); }, true);
+      const v = document.getElementById('video'); const seen = () => { if (v.videoWidth > 0) T.picture ??= now(); };
+      v.addEventListener('loadedmetadata', seen); v.addEventListener('resize', seen); })()`);
+    if (process.env.PERCH_BENCH_TRACE) await again.eval(TRACE_JS);
     const t0 = Date.now();
     await again.click('#macList button');
     await again.waitScreen(['code', 'passkey'], { timeoutMs: 20000 });
     console.log(`again     signing in again from the home screen, tap to the next screen: ${Date.now() - t0} ms`);
+    if ((await again.screen()) === 'passkey') await again.click('#btnPasskeyGo');
+    await again.waitScreen('code', { timeoutMs: 20000 });
+    await again.click('#code');
+    await again.type(await freshCode());
+    await again.waitFor(`document.getElementById('video').videoWidth > 0`, { timeoutMs: 20000, what: 'video, signing in again' });
+    const T = JSON.parse(await again.eval('JSON.stringify(window.__t)'));
+    const ms = (a, b) => (T[a] != null && T[b] != null ? `${(T[b] - T[a]).toFixed(0)} ms` : '?');
+    console.log(`again     in the page: tap to the code screen ${ms('tap', 'code')} (screens: ${Object.entries(T).sort((x, y) => x[1] - y[1]).map(([k, v]) => `${k} +${(v - T.tap).toFixed(0)}`).join(', ')}); ` +
+      `code entered to the first picture ${ms('typed', 'picture')}`);
+    if (process.env.PERCH_BENCH_TRACE) {
+      const rows = JSON.parse(await again.eval('JSON.stringify(window.__trace)'));
+      for (const [at, what] of rows) if (at - T.tap < 2000) console.log(`  +${(at - T.tap).toFixed(0).padStart(4)} ms  ${what}`);
+    }
     bt.close();
   }
   if (process.env.PERCH_BENCH_JSON) writeFileSync(process.env.PERCH_BENCH_JSON, JSON.stringify(results, null, 2));

@@ -183,6 +183,10 @@ function waitForGathering(pc, timeoutMs) {
   });
 }
 
+const EARLY_DTLS_MAX = 8;
+// RFC 7983: a first byte of 20 to 63 is DTLS.
+const isDtlsPacket = buf => buf?.length > 0 && buf[0] >= 20 && buf[0] <= 63;
+
 export class HostPeer {
   constructor({ iceServers = [], iceLoopback = false, dtlsKeys = null, log = null, netem = null } = {}) {
     applyWeriftPatches();
@@ -237,6 +241,7 @@ export class HostPeer {
     const complete = await waitForGathering(this.pc, timeoutMs);
     if (!complete) this.log?.warn('ICE gathering did not finish in time; sending the candidates found so far');
     this.offerSdp = this.pc.localDescription.sdp;
+    this._holdEarlyDtls();
     return this.offerSdp;
   }
 
@@ -254,6 +259,35 @@ export class HostPeer {
     if (this.answerSdp !== null) throw new Error('answer already set');
     this.answerSdp = sdp;
     await this.pc.setRemoteDescription({ type: 'answer', sdp });
+  }
+
+  // The browser checks the offer's addresses as soon as it has the offer, and this side answers those checks before
+  // the browser's answer has even arrived; so the browser starts the encryption handshake (its DTLS ClientHello)
+  // straight away, before this side's ICE is through. werift only listens for DTLS once its own ICE is connected, and
+  // dropped that hello: the browser sent it again only after its retransmission timer (about 65 ms here). So DTLS that
+  // comes early is held, from the offer on, and given to the DTLS server the moment it exists. Tap to the code screen,
+  // a remembered Mac, WebRTC on an M1: 106-118 ms → 73-80 (mac/tests/e2e/latency.bench.mjs, PERCH_BENCH_AGAIN).
+  _holdEarlyDtls() {
+    const dtls = this.pc.dtlsTransports?.[0], conn = dtls?.iceTransport?.connection;
+    if (!dtls?.onStateChange?.subscribe || !conn?.onData?.subscribe || typeof conn.onData.execute !== 'function') return;
+    const held = [];
+    let replaying = false;
+    const hold = conn.onData.subscribe(buf => {
+      if (!replaying && !dtls.dtls && isDtlsPacket(buf) && held.length < EARLY_DTLS_MAX) held.push(buf);
+    });
+    const watch = dtls.onStateChange.subscribe(state => {
+      if (state === 'new') return;
+      hold.unSubscribe();
+      watch.unSubscribe();
+      // 'connecting' is announced just before werift makes its DTLS server, in the same turn: replay after that.
+      if (state !== 'connecting' || !held.length) return;
+      queueMicrotask(() => {
+        if (!dtls.dtls) return;
+        this.log?.debug(`DTLS: ${held.length} packet(s) that came before ICE was through, handed over`);
+        replaying = true;
+        try { for (const buf of held) conn.onData.execute(buf); } finally { replaying = false; }
+      });
+    });
   }
 
   onConnectionState(fn) {
