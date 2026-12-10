@@ -26,7 +26,14 @@ pub const NAME: &str = "OpenH264";
 impl H264 {
     pub fn new(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>) -> Result<Self, String> {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        Self::with_slices(width, height, fps, kbps, max_qp, if cores >= 2 { 2 } else { 1 })
+        Self::with_slices(width, height, fps, kbps, max_qp, Self::slices_for(cores))
+    }
+
+    /// Two slices where OpenH264 has its assembly (x64): fast enough, and four lose up to 3 dB. On Windows ARM it is
+    /// plain C, near 20 ms a 1080p frame in two slices, over the 16.7 a frame 60 a second allows: four there.
+    pub fn slices_for(cores: usize) -> u32 {
+        let want = if cfg!(all(windows, target_arch = "aarch64")) { 4 } else { 2 };
+        want.min(cores.max(1) as u32)
     }
 
     /// `slices`: each picture in that many slices, encoded on as many threads. OpenH264 encodes one slice on one

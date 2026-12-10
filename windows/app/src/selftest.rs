@@ -22,6 +22,28 @@ pub fn run() -> i32 {
         if !f.keyframe { return Err("the first frame isn't a keyframe".into()); }
         Ok(format!("{} bytes, {} ms", f.annex_b.len(), t.elapsed().as_millis()))
     })());
+    // Reported, not judged: 1080p encode time in two slices and in four, and what this PC uses.
+    check("1080p encode by slices", (|| {
+        let (w, h) = (1920, 1080);
+        let mut bgra = vec![0u8; w * h * 4];
+        let mut conv = crate::media::yuv::Converter::default();
+        let mut pic = I420::new(w, h);
+        let mut out = Vec::new();
+        for n in [2u32, 4] {
+            let mut e = H264::with_slices(w, h, 60, 6000, None, n)?;
+            let mut te = 0f64;
+            for i in 0..30usize {
+                for (k, b) in bgra.iter_mut().enumerate().step_by(97) { *b = (k / 97 + i * 7) as u8; }
+                conv.convert(&crate::media::yuv::Bgra { width: w, height: h, stride: w * 4, data: &bgra }, w, h, &mut pic);
+                let t = std::time::Instant::now();
+                e.encode(&pic, false, (i * 16) as u64)?;
+                te += t.elapsed().as_secs_f64();
+            }
+            out.push(format!("{n}: {:.1} ms", te * 1000.0 / 30.0));
+        }
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        Ok(format!("{}; {} cores, using {}", out.join(", "), cores, H264::slices_for(cores)))
+    })());
     // Reported, not judged: how long a 1080p frame takes to convert from the capture's BGRA and to encode, on this PC.
     check("1080p frame timings", (|| {
         let (w, h) = (1920, 1080);

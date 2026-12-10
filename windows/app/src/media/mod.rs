@@ -29,7 +29,7 @@ mod timings {
     fn slice_timings() {
         let (w, h) = (1920, 1080);
         let frames: Vec<Vec<u8>> = (0..4).map(|i| moving_bgra(w, h, i)).collect();
-        for n in [1u32, 2, 4] {
+        for n in [1u32, 2, 3, 4] {
             let mut conv = Converter::default();
             let mut pic = I420::new(w, h);
             let mut enc = H264::with_slices(w, h, 60, 6000, None, n).unwrap();
