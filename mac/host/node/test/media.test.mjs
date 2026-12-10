@@ -455,6 +455,37 @@ test('bitrate: after a cut, an estimate that only echoes what is sent is not fol
   assert.ok(c.target < afterLoss, `a much lower estimate is followed: ${afterLoss} → ${c.target}`);
 });
 
+test('bitrate: after a cut, a clean link climbs back past 85% of where it ran out (not stuck there for minutes)', () => {
+  // A session on a home network (host.log, December 2026): a 5% loss blip, then Chrome's estimate of 1.1 Mbit/s
+  // followed down from 4.3 to 2.2 Mbit/s, remembered as the link running out at 2.8 Mbit/s. The quick climb stops at
+  // 85% of that, 2389.35 kbit/s; the target, rounded to 2389, counted as below it for ever and stood there for the
+  // ceiling's two minutes, where it should go on creeping up 3% a step.
+  const clock = fakeClock();
+  let sent = 2811;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent });
+  clock.tick(5000);
+  b.target = 4320;
+  b.noteRtt(0.01);
+  b.onReport({ fractionLost: 0.05, rtt: 0.01 });
+  clock.tick(400);
+  b.onRemb(1_120_000);
+  assert.ok(b.target < 2500, `followed down: ${b.target}`);
+  const cut = b.target;
+  let s = 0;
+  while (b.target < P.balanced.kbps && s < 120) {
+    clock.tick(1000);
+    s++;
+    sent = b.target * 0.9;
+    b.onReport({ fractionLost: 0, rtt: 0.01 });
+  }
+  assert.ok(s <= 60, `back to the preset's ${P.balanced.kbps} kbit/s from ${cut} in ${s} s`);
+  // A real wall is still remembered: running out again there is cut and then crept up to as before.
+  clock.tick(1000);
+  sent = b.target * 0.9;
+  b.onReport({ fractionLost: 0.2, rtt: 0.01 });
+  assert.ok(b.room > 0, 'running out again is remembered');
+});
+
 test('bitrate: the viewer\'s memory of its link sets the start, below where it ran out, and is climbed past only gently', () => {
   const clock = fakeClock();
   const targets = [];

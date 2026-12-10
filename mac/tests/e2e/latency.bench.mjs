@@ -18,6 +18,8 @@
 // PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
 // is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
 // PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
+// PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
+// decoder's picture, that to its painting, and the gap between arrivals.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -189,6 +191,16 @@ async function measure(page, preset) {
   await page.eval(`window.__perch.conn.send({ t: 'quality', preset: '${preset}' })`);
   await sleep(4000); // the new capture settles (a new encoder, a keyframe)
   await page.eval(PROBE);
+  if (process.env.PERCH_BENCH_RELAYTRACE) await page.eval(`(() => {
+    const m = window.__perch.conn.media; if (!m) return;
+    const T = window.__rt = { arr: new Map(), dec: [], paint: [], gap: [] , lastOut: 0, lastArr: 0};
+    const video = m.video.bind(m), draw = m._draw.bind(m);
+    m.video = u => { const t = performance.now(); if (T.lastArr) T.gap.push(t - T.lastArr); T.lastArr = t; T.arr.set(u.ptsUs, t); return video(u); };
+    m._draw = f => { const t = performance.now(), a = T.arr.get(f.timestamp); if (a !== undefined) { T.dec.push(t - a); T.arr.delete(f.timestamp); } T.lastOut = t; return draw(f); };
+    const v = document.getElementById('video');
+    const step = (now) => { if (T.lastOut) T.paint.push(now - T.lastOut); v.requestVideoFrameCallback(step); };
+    v.requestVideoFrameCallback(step);
+  })()`);
   // Over the relay: when each frame arrives and is drawn, with its capture time, to tell bunching on the way from
   // bunching at the source.
   await page.eval(`(() => { const m = window.__perch.conn.media; if (!m || window.__perch.conn.pc || m.__wrapped) return;
@@ -372,6 +384,11 @@ try {
       `jitter buffer ${r.jitterMs.toFixed(1)} ms, decode ${r.decodeMs.toFixed(1)} ms, receive→decoded ${r.procMs.toFixed(1)} ms · ` +
       `dropped ${r.dropped}, lost ${r.lost}, nacks ${r.nacks}, plis ${r.plis} · ` +
       `decoded ${r.decodedFps.toFixed(1)} fps, ${r.freezes} freezes (${r.freezeS.toFixed(1)} s), ${r.keyframes} keyframes, QP ${r.qp.toFixed(1)}`);
+    if (process.env.PERCH_BENCH_RELAYTRACE) {
+      const rt = await page.eval(`(() => { const q = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor((s.length - 1) * p)].toFixed(1) : '-'; };
+        const T = window.__rt; return T ? ['dec', 'paint', 'gap'].map(k => k + ' ' + q(T[k], 0.5) + '/' + q(T[k], 0.95)).join(' · ') : 'none'; })()`);
+      console.log(`          relay in the page (median/p95 ms): ${rt}`);
+    }
     console.log(`          CPU while measuring: app ${r.cpu.app.toFixed(0)}%, host ${r.cpu.host.toFixed(0)}% (of one core)`);
     if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) console.log(`          each second (kbit/s@height): ${r.series.join(' ')}`);
   }

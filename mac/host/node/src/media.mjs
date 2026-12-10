@@ -303,7 +303,9 @@ export class BitrateController {
       if (!this.ceilingHinted && this.ceilingMeasured) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
-        next = this.target < this.ceiling * 0.85 ? Math.min(next, this.ceiling * 0.85)
+        // (Rounded as the target is: else a target clamped to 2389 for 85% of 2811 counted as below it for ever, and
+        // stood there for the ceiling's two minutes.)
+        next = this.target < Math.round(this.ceiling * 0.85) ? Math.min(next, this.ceiling * 0.85)
           : Math.min(next, this.target * (this.ceilingHinted ? 1.15 : 1.03));
       }
     }
