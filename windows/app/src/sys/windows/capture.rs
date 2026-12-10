@@ -28,6 +28,24 @@ pub fn source(d: &DisplayInfo) -> Result<Box<dyn VideoSource>, String> {
     }
 }
 
+/// Self-test, reported: on this PC's main display at its own size, the first picture's GPU copy wait, then reading
+/// out and converting the same picture 20 times (the static CI desktop sends one picture).
+pub fn picture_timings(d: &DisplayInfo) -> Result<String, String> {
+    let (device, rect) = screens::device_name(d.id).ok_or("no display")?;
+    let mut s = Duplication::new(&device, rect)?;
+    s.configure(None, s.dw & !1, s.dh & !1);
+    let mut pic = I420::new(s.dw & !1, s.dh & !1);
+    let mut got = false;
+    for _ in 0..20 { if s.next(&mut pic, Duration::from_millis(100)).map_err(|e| format!("{e:?}"))? { got = true; break; } }
+    if !got { return Err("no picture".into()); }
+    let wait = s.took[0];
+    let (mut read, mut conv) = (Duration::ZERO, Duration::ZERO);
+    for _ in 0..20 { s.compose(&mut pic)?; read += s.took[0] + s.took[1]; conv += s.took[2]; }
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0 / 20.0;
+    Ok(format!("{}x{}: GPU copy wait {:.2} ms, read out {:.2} ms, convert {:.2} ms a picture", s.dw, s.dh,
+        wait.as_secs_f64() * 1000.0, ms(read), ms(conv)))
+}
+
 /// Capture follows whichever desktop has the input (after a UAC prompt or the lock screen, Windows switches back
 /// to "Default"; an elevated Roost can also see some it otherwise couldn't).
 fn follow_input_desktop() {
@@ -109,6 +127,8 @@ struct Duplication {
     pointer: Pointer,
     crop: Vec<u8>,
     conv: Converter,
+    /// The last picture's times: the GPU copy until the CPU could read it, reading it out (and the pointer), converting.
+    took: [Duration; 3],
 }
 
 // The D3D objects are only ever used from the one capture thread that owns this source.
@@ -140,7 +160,7 @@ impl Duplication {
                     let dd = dup.GetDesc();
                     return Ok(Self { device, ctx, dup, staging: None, dw: dd.ModeDesc.Width as usize, dh: dd.ModeDesc.Height as usize,
                         rotation: dd.Rotation, display, region: None, w: 0, h: 0, have: false, pointer: Pointer::default(),
-                        crop: vec![], conv: Converter::default() });
+                        crop: vec![], conv: Converter::default(), took: Default::default() });
                 }
             }
             Err(format!("no DXGI output for {device_name}"))
@@ -172,9 +192,11 @@ impl Duplication {
         let (rw, rh) = ((r.w as usize).min(fw.saturating_sub(rx)), (r.h as usize).min(fh.saturating_sub(ry)));
         if rw < 2 || rh < 2 { return Err("nothing to show".into()); }
         self.crop.resize(rw * rh * 4, 0);
+        let t = Instant::now();
         unsafe {
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).map_err(|e| e.to_string())?;
+            self.took[0] = t.elapsed();
             let pitch = map.RowPitch as usize;
             let src = std::slice::from_raw_parts(map.pData as *const u8, pitch * self.dh);
             if !rotated && self.rotation != DXGI_MODE_ROTATION_ROTATE180 {
@@ -200,8 +222,10 @@ impl Duplication {
             self.ctx.Unmap(&staging, 0);
         }
         self.pointer.draw(&mut self.crop, rw, rh, rx as i32, ry as i32);
+        self.took[1] = t.elapsed() - self.took[0];
         let src = Bgra { width: rw, height: rh, stride: rw * 4, data: &self.crop };
         self.conv.convert(&src, self.w, self.h, out);
+        self.took[2] = t.elapsed() - self.took[0] - self.took[1];
         Ok(())
     }
 }

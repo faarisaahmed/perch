@@ -366,6 +366,9 @@ pub fn selftest() -> Vec<(String, Result<String, String>)> {
             Err(format!("{name}: no picture in 2 s"))
         })()));
     }
+    if let Some(main) = ds.iter().find(|d| d.main) {
+        out.push(("screen picture timings".into(), capture::picture_timings(main)));
+    }
     out.push(("sound outputs".into(), Ok(audio_outputs().into_iter().map(|o| o.1).collect::<Vec<_>>().join(", "))));
     out.push(("process loopback (sound without echo, speaker level)".into(), Ok(if sound_tap_available() { "yes".into() } else { "no (older Windows)".into() })));
     out.push(("privacy curtain".into(), Ok(if curtain_supported() { "available".into() } else { "needs Windows 10 2004+".into() })));

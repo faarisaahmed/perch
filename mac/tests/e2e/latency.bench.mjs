@@ -147,6 +147,13 @@ async function measure(page, preset) {
   await page.eval(`window.__perch.conn.send({ t: 'quality', preset: '${preset}' })`);
   await sleep(4000); // the new capture settles (a new encoder, a keyframe)
   await page.eval(PROBE);
+  // Over the relay: when each frame arrives and is drawn, with its capture time, to tell bunching on the way from
+  // bunching at the source.
+  await page.eval(`(() => { const m = window.__perch.conn.media; if (!m || window.__perch.conn.pc || m.__wrapped) return;
+    m.__wrapped = true; const v = m.video.bind(m), d = m._draw.bind(m); window.__arr = [];
+    m.video = f => { window.__arr?.push({ t: performance.now(), pts: f.ptsUs / 1000, k: 'in' }); v(f); };
+    m._draw = fr => { window.__arr?.push({ t: performance.now(), pts: fr.timestamp / 1000, k: 'draw' }); d(fr); }; })()`);
+  await page.eval(`window.__arr && (window.__arr.length = 0)`);
   const s0 = await page.eval(STATS);
   const t0 = Date.now();
   const series = [];
@@ -161,6 +168,12 @@ async function measure(page, preset) {
     prev = now;
   }
   const st = await page.eval(`(() => { const s = window.__bench; window.__bench = null; return s; })()`);
+  const arr = await page.eval(`(() => { const a = window.__arr; window.__arr = null; return a; })()`);
+  if (arr?.length) {
+    const gaps = (k, f) => { const xs = arr.filter(e => e.k === k).map(f); return xs.slice(1).map((x, i) => x - xs[i]).sort((a, b) => a - b); };
+    const show = g => `p10 ${pct(g, 0.1).toFixed(1)} p50 ${pct(g, 0.5).toFixed(1)} p90 ${pct(g, 0.9).toFixed(1)}, under 4 ms ${g.filter(x => x < 4).length}/${g.length}`;
+    console.log(`          relay gaps (ms): capture times ${show(gaps('in', e => e.pts))}; arrivals ${show(gaps('in', e => e.t))}; draws ${show(gaps('draw', e => e.t))}`);
+  }
   const s1 = await page.eval(STATS);
   const secs = (Date.now() - t0) / 1000;
   const a = st.samples.slice().sort((x, y) => x - y);
