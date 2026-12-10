@@ -61,6 +61,24 @@ mod timings {
 
     #[test]
     #[ignore]
+    fn start_timings() {
+        let (w, h) = (1920, 1080);
+        let frame = moving_bgra(w, h, 0);
+        for n in [1u32, 2, 4, 1, 2, 4] {
+            let t = Instant::now();
+            let mut enc = H264::with_slices(w, h, 60, 6000, None, n).unwrap();
+            let made = t.elapsed().as_secs_f64() * 1000.0;
+            let mut conv = Converter::default();
+            let mut pic = I420::new(w, h);
+            conv.convert(&Bgra { width: w, height: h, stride: w * 4, data: &frame }, w, h, &mut pic);
+            let t = Instant::now();
+            enc.encode(&pic, true, 0).unwrap();
+            println!("{n} slices: made in {made:.1} ms, first keyframe {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    #[test]
+    #[ignore]
     fn scale_timings() {
         for (sw, sh, w, h) in [(2560, 1600, 1920, 1200), (2880, 1800, 1920, 1200), (3840, 2160, 1920, 1080), (2560, 1440, 1920, 1080), (1920, 1080, 1280, 720)] {
             let frames: Vec<Vec<u8>> = (0..2).map(|i| moving_bgra(sw, sh, i)).collect();

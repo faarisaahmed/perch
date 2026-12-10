@@ -186,6 +186,13 @@ impl CaptureController {
             }
         }
         self.teardown();
+        // The encoder is made on its own thread while the screen capture and the sound start: it takes 20 to 30 ms
+        // at 1080p (two slices, media/h264.rs) and needs neither.
+        let started = std::time::Instant::now();
+        let (fps, kbps, max_qp) = (request.fps, request.kbps, request.max_qp);
+        let making = std::thread::Builder::new().name("roost-encoder".into())
+            .spawn(move || { let t = std::time::Instant::now(); H264::new(w, h, fps, kbps, max_qp).map(|e| (e, t.elapsed())) })
+            .expect("encoder thread");
         let mut source = match (self.sources)(&display, request.fps) {
             Ok(s) => s,
             Err(e) => {
@@ -195,14 +202,15 @@ impl CaptureController {
             }
         };
         source.configure(region, w, h);
-        let encoder = match H264::new(w, h, request.fps, request.kbps, request.max_qp) {
+        let source_took = started.elapsed();
+        if request.audio { self.start_audio(); }
+        let (encoder, encoder_took) = match making.join().unwrap_or_else(|_| Err("the encoder thread stopped".into())) {
             Ok(e) => e,
             Err(e) => {
                 self.sink.event(json!({"e": "capture-error", "code": "capture-failed", "message": format!("Couldn't start the video encoder: {e}")}));
                 return;
             }
         };
-        if request.audio { self.start_audio(); }
         let shown = Shown { display: display.clone(), region, window, width: w, height: h, fps: request.fps, audio: request.audio };
         *self.shown.lock().unwrap() = Some(shown);
         let (tx, rx) = mpsc::channel();
@@ -214,8 +222,9 @@ impl CaptureController {
         let thread = std::thread::Builder::new().name("roost-video".into()).spawn(move || {
             run_session(rx, source, encoder, req, display, sink, sources, failures);
         }).expect("video thread");
-        info!("capture started: {source_name} at {w}x{h}, {} fps, {} kbit/s{}, audio {}", request.fps, request.kbps,
-            request.max_qp.map(|q| format!(", detail cap QP {q}")).unwrap_or_default(), request.audio);
+        info!("capture started: {source_name} at {w}x{h}, {} fps, {} kbit/s{}, audio {} (in {} ms: screen {}, encoder {} alongside)",
+            request.fps, request.kbps, request.max_qp.map(|q| format!(", detail cap QP {q}")).unwrap_or_default(), request.audio,
+            started.elapsed().as_millis(), source_took.as_millis(), encoder_took.as_millis());
         self.session = Some(Session { tx, thread: Some(thread), request });
         self.emit_started();
     }
@@ -448,6 +457,26 @@ mod tests {
             Arc::new(|feed, _| Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>)),
             Arc::new(|| vec![system::synthetic_display()]),
             Arc::new(|id| (id == system::SYNTHETIC_WINDOW).then(system::synthetic_window)))
+    }
+
+    /// Measures, doesn't judge: how long `capture` takes to start at 1080p when the screen capture itself takes
+    /// 60 ms to come up. `cargo test --release capture_start_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn capture_start_timing() {
+        for _ in 0..3 {
+            let sink = Arc::new(Collect::default());
+            let s: Arc<dyn Sink> = sink.clone();
+            let mut c = CaptureController::new(s,
+                Arc::new(|_, fps| { std::thread::sleep(Duration::from_millis(60)); Ok(Box::new(system::SyntheticVideo::new(fps)) as Box<dyn VideoSource>) }),
+                Arc::new(|feed, _| Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>)),
+                Arc::new(|| vec![system::synthetic_display()]),
+                Arc::new(|_| None));
+            let t = std::time::Instant::now();
+            c.capture(CaptureRequest { max_edge: 1920, fps: 60, kbps: 6000, ..Default::default() });
+            println!("capture started in {} ms", t.elapsed().as_millis());
+            c.stop("requested", true);
+        }
     }
 
     #[test]
