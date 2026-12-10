@@ -47,6 +47,17 @@ export const LINK_GOOD_AFTER_MS = 6000;
 export const RTT_WINDOW_MS = 20000;
 export const QUEUE_FULL_MS = 60;
 export const QUEUE_HINT_MS = 25;
+// Over the Worker relay (where the viewer's acks say what got through, so a ceiling is the link's real speed, not a
+// passing blip): where this session found the link runs out, stay at HOLD_AT of that for as long as it is remembered
+// (CEILING_MEMORY_MS), then climb again to find out whether the link got faster. Near an old ceiling a smaller queue
+// (QUEUE_PROBE_MS) is enough to say the link has run out again, and the cut is a gentler one. Climbing 3% a second
+// past it and waiting for QUEUE_FULL_MS took a 4 Mbit/s relay link through a 15-second sawtooth (round trip 90 → 190
+// ms, then a cut to 3.3 Mbit/s): picture delay 180 ms at p95, 250 worst. Held at 85% it was 101 and 134, at 90% about
+// 150 and 230: a frame queues behind the last one as a link gets close to full (tests/e2e/latency.bench.mjs,
+// PERCH_BENCH_RELAY=4000,30, December 2026).
+export const QUEUE_PROBE_MS = 35;
+export const HOLD_AT = 0.87;
+const PROBE_CUT = 0.87;
 // Loss above this backs up the browser's estimate too (a few percent comes and goes on any Wi-Fi).
 const LOSS_HINT = 0.03;
 // How long a hint counts for.
@@ -223,10 +234,20 @@ export class BitrateController {
 
   // A queue that is building (or staying full), not one draining after a cut: a full buffer takes a second or two to
   // empty at the link's speed, and cutting again for every reading on the way down took the picture to 640x360.
-  _queueFull() {
+  _queueFull(limit = QUEUE_FULL_MS) {
     const [prev, last] = this.queues.length === 2 ? this.queues : [0, this.queues[0] ?? 0];
-    return Math.min(prev, last) > QUEUE_FULL_MS && last >= prev - 10;
+    return Math.min(prev, last) > limit && last >= prev - 10;
   }
+
+  // Near where the link ran out in this session, even once that is no longer remembered (not a ceiling the viewer
+  // remembered from last time). Also while climbing into rates this link hasn't carried yet (trying), so the first time it runs out shows sooner.
+  _probing() {
+    if (!this.ceilingMeasured) return false;
+    return this.trying || (this.ceiling > 0 && !this.ceilingHinted && this.target >= this.ceiling * 0.95);
+  }
+
+  // The link's speed is measured (the relay's acks), not guessed from loss and the browser's estimate.
+  get ceilingMeasured() { return this.deliveredKbps() !== null; }
 
   _hinted(t) { return t - this.hintAt < HINT_MS; }
 
@@ -238,7 +259,8 @@ export class BitrateController {
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
     this._trackLink(t);
-    const queued = this._queueFull();
+    const probing = this._probing();
+    const queued = this._queueFull(probing ? QUEUE_PROBE_MS : QUEUE_FULL_MS);
     if (fractionLost > 0.1 || queued) {
       // At most once per round trip (and a bit), so one burst of loss reported several times over isn't cut for
       // several times over; for a queue, at most once a second (a round trip is only measured about that often).
@@ -246,12 +268,13 @@ export class BitrateController {
       // Google's congestion control cuts by half the loss rate, or to 85% when packets queue. What really got
       // through (sent, less what was lost) is a better guide still while the screen is busy, and the browser's
       // estimate is believed here, where the link is known to be full. Never below a quarter in one go.
-      let to = fractionLost > 0.1 ? this.target * (1 - 0.5 * fractionLost) : this.target * 0.85;
+      const easy = probing && fractionLost <= 0.1 ? PROBE_CUT : 0.85;
+      let to = fractionLost > 0.1 ? this.target * (1 - 0.5 * fractionLost) : this.target * easy;
       const sent = this.sentKbps();
-      if (sent !== null && !this._appLimited()) to = Math.min(to, sent * (1 - fractionLost) * (queued ? 0.85 : 0.95));
+      if (sent !== null && !this._appLimited()) to = Math.min(to, sent * (1 - fractionLost) * (queued ? easy : 0.95));
       // What the viewer got while packets queued is what the link carries, however much more went in.
       const got = this.deliveredKbps();
-      if (queued && got !== null && got > 0) to = Math.min(to, got * 0.85);
+      if (queued && got !== null && got > 0) to = Math.min(to, got * easy);
       if (this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
       this._cut(t, Math.max(to, this.target * 0.25), why, fractionLost);
@@ -274,10 +297,15 @@ export class BitrateController {
     if (this.trying && (this.lastDecrease > this.lastIncrease || this.target >= this.preset.kbps)) this.trying = false;
     let next = this.target * (this.trying ? 1.1 : this.target < this.preset.kbps ? 1.25 : 1.08);
     if (quiet) next = Math.min(next, this.preset.kbps);
-    // Near where the link last ran out: back quickly to 85% of that, then only 3% a second.
+    // Near where the link last ran out: over the relay no further than HOLD_AT of it while it is remembered; otherwise
+    // back quickly to 85% of that, then only 3% a second (a ceiling remembered from last time: 15%).
     if (this._knowsCeiling(t)) {
-      next = this.target < this.ceiling * 0.85 ? Math.min(next, this.ceiling * 0.85)
-        : Math.min(next, this.target * (this.ceilingHinted ? 1.15 : 1.03));
+      if (!this.ceilingHinted && this.ceilingMeasured) {
+        next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
+      } else {
+        next = this.target < this.ceiling * 0.85 ? Math.min(next, this.ceiling * 0.85)
+          : Math.min(next, this.target * (this.ceilingHinted ? 1.15 : 1.03));
+      }
     }
     // The browser's estimate is a ceiling only while we are really using the link and something backs it up (onRemb).
     if (this.remb && t - this.rembAt < 5000 && !quiet && this._hinted(t)) next = Math.min(next, Math.max(this.target, this.remb));

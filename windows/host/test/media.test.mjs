@@ -10,7 +10,7 @@ import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback } from 'werif
 import { splitAnnexB, groupAccessUnits, packetizeAccessUnit, depacketize, nalType, NAL } from '../src/h264.mjs';
 import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS,
   CEILING_MEMORY_MS, LINK_SLOW_AFTER_MS, LINK_GOOD_AFTER_MS, QUEUE_FULL_MS, rttOf, absSendTime, PLAYOUT_DELAY_URI,
-  ABS_SEND_TIME_URI } from '../src/media.mjs';
+  ABS_SEND_TIME_URI, HOLD_AT } from '../src/media.mjs';
 import { ntpNow } from '../src/rtc.mjs';
 import { QUALITY } from '../../site/js/shared/proto.js';
 
@@ -389,6 +389,28 @@ test('bitrate: above a cautious start the link is climbed a tenth a second, unti
   clock.tick(600); b.onReport({ fractionLost: 0, rtt: 0.32 });
   assert.match(b.why, /queueing/);
   assert.ok(b.target < 3000, `cut: ${b.target}`);
+});
+
+test('bitrate over the relay: once the link has run out it holds below that, and looks again only once it is forgotten', () => {
+  const clock = fakeClock();
+  let sent = 3000, got = 3000;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent, deliveredKbps: () => got, startAt: 3000 });
+  const clean = () => { clock.tick(1100); sent = got = Math.min(b.target, 3900); b.onReport({ fractionLost: 0, rtt: 0.09 }); };
+  for (let i = 0; i < 4; i++) clean();
+  // Climbing into what this link hasn't carried: a 40 ms queue in two readings is enough to say it ran out.
+  sent = 4400; got = 3900;
+  clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.13 });
+  clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.135 });
+  assert.match(b.why, /queueing/);
+  const ceiling = b.room;
+  assert.equal(ceiling, 3900);
+  // Clean from then on: back up to HOLD_AT of where it ran out, and no further while that is remembered.
+  const highs = [];
+  for (let t = 0; t < CEILING_MEMORY_MS - 10000; t += 1100) { clean(); highs.push(b.target); }
+  assert.equal(Math.max(...highs), Math.round(ceiling * HOLD_AT), 'held below the link');
+  // Forgotten: it climbs again (the link may be faster now).
+  for (let i = 0; i < 12; i++) clean();
+  assert.ok(b.target > ceiling, `climbing again: ${b.target}`);
 });
 
 test('bitrate: after a cut, an estimate that only echoes what is sent is not followed down again and again', () => {
