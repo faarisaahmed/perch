@@ -84,7 +84,10 @@ jobs:
       - name: Website and host end to end
         shell: bash
         run: |
-          run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/full.test.mjs; }
+          # A first run that fails can hang on the way out (its test.after waited out the job's hour on 2026-12-11, so
+          # the retry never ran): cut it off at ten minutes, a whole run takes about one.
+          T=; command -v timeout >/dev/null && T="timeout 600"
+          run() { $T node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/full.test.mjs; }
           run || { echo "::warning::end-to-end tests failed once; retrying"; run; }
 
   end-to-end:

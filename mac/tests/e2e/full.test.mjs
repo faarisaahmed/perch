@@ -18,11 +18,11 @@ test.before(async () => {
     site: `${stack.base}connect.html`,
   });
   await app.setupTotp();
-});
+}, { timeout: 120000 });
 test.after(async () => {
   await app?.stop();
   await stack?.close();
-});
+}, { timeout: 30000 });
 test.afterEach(async (t) => {
   // When a test fails, say what the page was showing and what the host last logged.
   for (const p of stack?.pages ?? []) {
