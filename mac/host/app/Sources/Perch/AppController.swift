@@ -301,6 +301,15 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             }
         case "keyframe":
             capture.keyframe()
+        case "warm":
+            // A viewer said hello and is signing in: wake the encoder and ScreenCaptureKit now, unless a picture is
+            // already going (node's _warmCapture). Hours after the last session the first encoder took 125-162 ms.
+            guard !capture.isCapturing else { break }
+            let synthetic = options.synthetic
+            DispatchQueue.global(qos: .userInitiated).async {
+                if let ms = H264Encoder.prepareHardware() { Log.shared.info("video encoder woken for a viewer (\(ms) ms)") }
+            }
+            if !synthetic { Task.detached(priority: .userInitiated) { _ = await ScreenCapturer.prepare() } }
         case "bitrate":
             if let kbps = JSONValue.int(cmd["kbps"]) { capture.setBitrate(kbps: kbps) } else { warn("bitrate without kbps") }
             // The detail cap can move with it (Sharp on a link too slow for it): on the running encoder, no keyframe.

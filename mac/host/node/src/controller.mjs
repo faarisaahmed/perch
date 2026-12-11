@@ -19,6 +19,7 @@ import { silentLog } from './log.mjs';
 // How long the first picture waits for the viewer to say how big its screen is (see _firstCapture).
 export const FIRST_VIEW_WAIT_MS = 400;
 
+const WARM_EVERY_MS = 30000; // the app's encoder warmed again for a viewer's hello at most this often (_warmCapture)
 const ACTIVITY_SHOWN = 50;
 const ECHO_KEEP = 500;
 const BYE_TEXT = {
@@ -433,7 +434,19 @@ export class Controller {
     });
     this.sessions.add(session);
     this._changed();
+    this._warmCapture();
     return session;
+  }
+
+  // A viewer is on its way (its hello is in): the app wakes the video encoder and its look at the displays now, while
+  // the person signs in, if no picture is being sent. After an hour or more of nothing, the first encoder took
+  // 125-162 ms to make against 3-6 ms minutes after another session, and it is on the way to the first picture
+  // (host.log, December 2026: "capture started ... encoder 125"). At most once every WARM_EVERY_MS.
+  _warmCapture() {
+    const t = this.now();
+    if (this.active || this.guests.size || t - (this.warmedAt ?? -Infinity) < WARM_EVERY_MS) return;
+    this.warmedAt = t;
+    this.app.command('warm', {});
   }
 
   // --- the hub, for src/session.mjs ---

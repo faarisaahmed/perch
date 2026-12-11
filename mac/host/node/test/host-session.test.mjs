@@ -280,6 +280,9 @@ test('pairing: nothing is sent and no input reaches the app until the code is ri
   assert.deepEqual({ viewer: sessionCmd.viewer, route: sessionCmd.route }, { viewer: 'Safari on iPhone', route: 'pair' });
   const cap = app.commands.find(c => c.c === 'capture' && c.on);
   assert.deepEqual(cap, { ...cap, display: 1, maxEdge: QUALITY.balanced.maxEdge, fps: 30, kbps: QUALITY.balanced.kbps, audio: true });
+  // The app woke its encoder at the viewer's hello, before the picture was asked for (controller _warmCapture).
+  const warm = app.commands.findIndex(c => c.c === 'warm');
+  assert.ok(warm >= 0 && warm < app.commands.indexOf(cap), 'warm at the hello, before capture');
 
   // The same link can't pair anything else.
   const again = viewer(t, { authenticator: authenticator() });
@@ -287,6 +290,7 @@ test('pairing: nothing is sent and no input reaches the app until the code is ri
   const no = await again.signInPair({ pairId: p.pairId, pairSecret: p.pairSecret, code: () => app.freshCode() });
   assert.deepEqual([no.t, no.reason, no.final], ['denied', 'bad-link', true]);
   assert.equal((await app.call('state')).devices.length, 1);
+  assert.equal(app.commands.filter(c => c.c === 'warm').length, 1, 'no waking while a picture is going');
 
   // The viewer leaving stops capture and the session light.
   const since = app.commands.length;
