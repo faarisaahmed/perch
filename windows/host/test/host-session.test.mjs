@@ -1348,3 +1348,19 @@ test('what the viewer showed goes in the log as one line, at most every 10 s, an
     'viewer showed (20 s): 30 fps at 640x400, 900 kbit/s, loss 0%',
   ]);
 });
+
+test('a viewer out of sight gets no picture, only sound; back, the picture starts again from a keyframe', async (t) => {
+  const ctx = await pairedHost(t);
+  const { v } = await passkey(t, ctx);
+  await v.waitForMedia(m => m.keyframes >= 1 && m.frames >= 5);
+  await sleep(600); // past the keyframe throttle
+  v.send({ t: 'away', on: true });
+  await sleep(200);
+  const f0 = v.media.frames, a0 = v.media.audio;
+  await sleep(1000);
+  assert.equal(v.media.frames, f0, 'no picture while away');
+  assert.ok(v.media.audio - a0 >= 20, `sound goes on (${v.media.audio - a0} packets)`);
+  v.send({ t: 'away', on: false });
+  await v.waitForMedia(m => m.frames >= f0 + 5);
+  assert.equal(v.media.kinds[f0], 'K', 'the first frame back is a keyframe');
+});

@@ -171,6 +171,7 @@ export class SoftViewer {
     const types = depacketize(parts.map(p => p.payload)).map(nalType);
     this.media.frames++;
     this.media.firstFrameNals ??= types;
+    (this.media.kinds ??= []).push(types.includes(5) ? 'K' : 'd'); // each frame: K keyframe, d other
     if (types.includes(5)) {
       this.media.keyframes++;
       if (types.includes(7) && types.includes(8)) this.media.keyframesWithParams++;

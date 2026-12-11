@@ -330,6 +330,36 @@ test('a dropped connection reconnects by itself (a guest link: no sign-in to wai
   assert.deepEqual(page.problems(), []);
 });
 
+test('out of sight, the computer sends no picture (sound goes on); back, the picture comes straight back', async () => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'guest-hidden' });
+  await assertPlaying(page);
+  const bytes = `(async () => { let v = 0, a = 0; (await window.__perch.conn.pc.getStats()).forEach(r => { if (r.type === 'inbound-rtp') { if (r.kind === 'video') v = r.bytesReceived; else a = r.bytesReceived; } }); return { v, a }; })()`;
+  await page.eval(`(() => {
+    window.__vis = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__vis === 'hidden' });
+  })()`);
+  const v0 = await page.eval(bytes);
+  await sleep(2000);
+  const v1 = await page.eval(bytes);
+  await page.eval(`window.__vis = 'hidden'; document.dispatchEvent(new Event('visibilitychange'))`);
+  await sleep(500);
+  const h0 = await page.eval(bytes);
+  await sleep(2000);
+  const h1 = await page.eval(bytes);
+  await page.eval(`window.__backAt = performance.now(); window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'))`);
+  await page.eval(`new Promise(r => { const v = document.getElementById('video'); v.requestVideoFrameCallback(() => { window.__frameAt = performance.now(); r(); }); })`);
+  const back = Math.round(await page.eval('window.__frameAt - window.__backAt'));
+  const kbps = (a, b, k) => Math.round((b[k] - a[k]) * 8 / 2000);
+  console.log(`# in view: video ${kbps(v0, v1, 'v')} kbit/s, sound ${kbps(v0, v1, 'a')}; out of sight: video ${kbps(h0, h1, 'v')} kbit/s, sound ${kbps(h0, h1, 'a')}; back: a new frame after ${back} ms`);
+  assert.equal(h1.v - h0.v, 0, 'no picture out of sight');
+  assert.ok(h1.a > h0.a, 'sound goes on');
+  assert.ok(back < 1000, `picture back after ${back} ms`);
+  await app.call('guestStop');
+  assert.deepEqual(page.problems(), []);
+});
+
 test('back on the page after a while away with the connection dead: found in moments, and back with no countdown', async () => {
   const { link } = await app.call('guestStart', 30);
   const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'guest-away' });

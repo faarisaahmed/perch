@@ -64,6 +64,8 @@ export class Session {
     this.backupAttempt = null;  // the backup attempt counted at opaque1, taken back once the password is proven
     this.lastInputAt = 0;
     this.viewEdge = null;       // the longest edge of the picture on the viewer's screen, in its pixels (if it said)
+    this.away = false;          // the viewer's page is out of sight: no picture sent ('away')
+    this.needKey = false;       // back from away: nothing sent until a keyframe
     this.governor = new ResolutionGovernor();
     this.qpLift = 0;            // how far Sharp's detail cap has given way to a slow link (see QP_MIN_FPS)
     this.qpLiftFor = null;
@@ -592,7 +594,7 @@ export class Session {
 
   _handleReady(msg) {
     // A guest may only keep the connection alive and ask for a fresh picture; everything else is the owner's.
-    if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe') return;
+    if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe' && msg.t !== 'away') return;
     switch (msg.t) {
       case 'ping':
         if (Number.isFinite(msg.n) && Number.isFinite(msg.ts)) this._send({ t: 'pong', n: msg.n, ts: msg.ts });
@@ -700,6 +702,21 @@ export class Session {
       case 'keyframe':
         this.media.askKeyframe('viewer asked');
         return;
+      case 'away': {
+        // The viewer's page is out of sight (another app, another tab) or back. While away no picture goes to it,
+        // only sound: a hidden page shows nothing, a phone stops it, and Chrome freezes a background tab, which then
+        // took a relay session's frames for over a minute without acking one (host.log, December 2026: round trip
+        // 75924 ms). Back: a keyframe, and nothing before it, so the picture starts clean.
+        const on = msg.on === true;
+        if (on === this.away) return;
+        this.away = on;
+        this.log?.info(on ? 'viewer out of sight: picture paused, sound goes on' : 'viewer back: picture resumed');
+        if (!on) {
+          this.needKey = true;
+          this.media?.askKeyframe('viewer back');
+        }
+        return;
+      }
       default:
         return; // newer viewers may send things this host doesn't know; ignore them
     }
@@ -783,7 +800,14 @@ export class Session {
     if (this.state === 'ready') this._send({ t: 'error', code, message });
   }
 
-  pushVideo(frame) { if (this.state === 'ready') this.media.pushVideo(frame); }
+  pushVideo(frame) {
+    if (this.state !== 'ready' || this.away) return;
+    if (this.needKey) {
+      if (!frame.keyframe) return;
+      this.needKey = false;
+    }
+    this.media.pushVideo(frame);
+  }
   pushAudio(frame) { if (this.state === 'ready') this.media.pushAudio(frame); }
 
   // --- ending ---
