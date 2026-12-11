@@ -820,3 +820,22 @@ test('bitrate over the relay: a queue on a still screen is not the link running 
   clock.tick(500); c.onReport({ fractionLost: 0, rtt: 0.25 });
   assert.ok(c.target < 4320, `a stalled link is still cut: ${c.target}`);
 });
+
+test('bitrate: on the home Wi-Fi too, a still screen is not cut for a phone napping', () => {
+  // host.log (December 2026, 0.4.18): a phone on the same Wi-Fi as the Mac, the screen still (73-124 kbit/s going
+  // out), and the round trip 60-95 ms over its usual whenever the phone's Wi-Fi napped: cut four times in four minutes.
+  const clock = fakeClock();
+  let sent = 110, dropping = false;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent, holdingBack: () => dropping });
+  clock.tick(5000);
+  b.target = 4000;
+  b.noteRtt(0.01);
+  for (let i = 0; i < 4; i++) { clock.tick(700); b.onReport({ fractionLost: 0, rtt: 0.08 + i * 0.01 }); }
+  assert.ok(b.target >= 4000, `not cut: ${b.target}`);
+  assert.equal(b.room, 0, 'nothing remembered about the link');
+  // While the pacer is throwing away what it held (the link stalled), a queue still counts.
+  dropping = true;
+  const before = b.target;
+  clock.tick(1100); b.onReport({ fractionLost: 0, rtt: 0.15 });
+  assert.ok(b.target < before, `cut while frames are dropped: ${before} → ${b.target}`);
+});

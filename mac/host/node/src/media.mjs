@@ -92,7 +92,7 @@ export class BitrateController {
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
     deliveredKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false } = {}) {
     this.now = now;
-    this.holdingBack = holdingBack; // true while frames are being dropped because the link can't keep up (WsMediaSender)
+    this.holdingBack = holdingBack; // true while frames are being dropped because the link can't keep up
     this.onTarget = onTarget;
     this.onHold = onHold;   // (why) now and then while a busy picture is held below the preset's bitrate
     this.heldNoteAt = -Infinity;
@@ -336,13 +336,14 @@ export class BitrateController {
     return sent !== null && sent < this.target * 0.6;
   }
 
-  // A still screen over the relay: little going out, and none of it held back. A queue then is not ours (a trickle
-  // can't fill a link): a phone's page acking late, or other traffic on its network. Believing it took a phone's
-  // session from 4.3 Mbit/s to the 300 kbit/s floor on a still screen, twice in a minute, and the viewer remembered
-  // its link as carrying 250-300 kbit/s, so the next sign-in started there too (host.log, December 2026). Once the
-  // screen moves, a link that is really full shows it: frames are held back, or a queue builds while busy.
+  // A still screen: little going out, and none of it held back. A queue then is not ours (a trickle can't fill a
+  // link): a phone's Wi-Fi napping, its page acking late, or other traffic on its network. Believing it took a phone's
+  // relay session from 4.3 Mbit/s to the 300 kbit/s floor on a still screen, twice in a minute, and the viewer
+  // remembered its link as carrying 250-300 kbit/s, so the next sign-in started there too; on the home Wi-Fi the same
+  // phone's naps cut a still screen four times in four minutes (host.log, December 2026). Once the screen moves, a
+  // link that is really full shows it: frames are held back, or a queue builds while busy.
   _stillScreen() {
-    return this.ceilingMeasured && this._appLimited() && !this.holdingBack();
+    return this._appLimited() && !this.holdingBack();
   }
 
   // REMB: the browser's estimate of how much it can receive, in bits per second.
@@ -626,10 +627,12 @@ export class MediaSender {
     this.waitingForKeyframe = true;
     this.lastKeyframeAsk = -Infinity;
     this.quality = QUALITY[quality] ? quality : DEFAULT_QUALITY;
+    this.droppedAt = -Infinity; // when the pacer last dropped what it held because the link couldn't keep up
     this.recent = [];   // [time, bytes] of video packets sent in the last second
     this.recentBytes = 0;
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(),
+      holdingBack: () => this.waitingForKeyframe || now() - this.droppedAt < 1000,
       onTarget: kbps => {
         // Why the picture got sharper or blurrier, in host.log: without it a collapse can't be told from a slow link.
         this.log?.info(`bitrate ${kbps} kbit/s (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)})`);
@@ -641,6 +644,7 @@ export class MediaSender {
       rateKbps: () => this.bitrate.target,
       send: (p, f) => this._sendVideoPacket(p, f),
       onOverflow: (freshKeyframe) => {
+        this.droppedAt = now();
         if (freshKeyframe) return;
         this.waitingForKeyframe = true;
         this.askKeyframe('queue overflow');
