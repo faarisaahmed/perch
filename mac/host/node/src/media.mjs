@@ -111,6 +111,7 @@ export class BitrateController {
     this.startHint = startAt; // kbit/s to start at, at most: the viewer's link as it was last time (startFrom), or
                               // the way of sending's own (WsMediaSender)
     this.ceilingHinted = false; // the ceiling is the viewer's memory of its link, not found in this session
+    this.ceilingGuessed = false; // the ceiling is where the browser's estimate (not loss or a queue) cut the target
     this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
     this.setPreset(preset);
   }
@@ -188,8 +189,9 @@ export class BitrateController {
 
   // The link ran out: remember where, then cut to `kbps`. Where is what was really going out, unless the screen was
   // quiet (then the trickle says nothing about the link, and all there is to go on is the target).
-  _cut(t, kbps, why, lost = 0) {
+  _cut(t, kbps, why, lost = 0, guessed = false) {
     this.why = why;
+    this.ceilingGuessed = guessed;
     this.hintAt = t;
     const sent = this.sentKbps(), got = this.deliveredKbps();
     this.ceiling = got !== null ? Math.min(got, this.target)
@@ -315,7 +317,7 @@ export class BitrateController {
         // (Rounded as the target is: else a target clamped to 2389 for 85% of 2811 counted as below it for ever, and
         // stood there for the ceiling's two minutes.)
         next = this.target < Math.round(this.ceiling * 0.85) ? Math.min(next, this.ceiling * 0.85)
-          : Math.min(next, this.target * (this.ceilingHinted ? 1.15 : 1.03));
+          : Math.min(next, this.target * (this.ceilingHinted || this.ceilingGuessed ? 1.15 : 1.03));
       }
     }
     // The browser's estimate is a ceiling only while we are really using the link and something backs it up (onRemb).
@@ -357,7 +359,12 @@ export class BitrateController {
     // news about the link and is still followed.
     const sent = this.sentKbps();
     if (this.evidenceAt <= this.lastDecrease && sent !== null && this.remb >= sent * REMB_ECHO) return;
-    this._cut(t, Math.max(this.remb * 0.9, this.target * 0.5), `browser estimates ${Math.round(this.remb)} kbit/s`);
+    // Where that leaves the target is only the browser's guess at the link, not where it was seen to run out, so above
+    // 85% of it the climb is 15% a second, not 3%: one Wi-Fi blip with Chrome's estimate at 1.1 Mbit/s took a phone
+    // on the home network from 4.3 to 2.2 Mbit/s, and 3% a second took a minute and a half to get back (host.log,
+    // December 2026). Where the link really is full, the climb soon meets loss or a queue, and that cut is remembered
+    // as before.
+    this._cut(t, Math.max(this.remb * 0.9, this.target * 0.5), `browser estimates ${Math.round(this.remb)} kbit/s`, 0, true);
   }
 
   get link() {

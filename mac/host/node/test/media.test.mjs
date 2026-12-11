@@ -478,7 +478,9 @@ test('bitrate: after a cut, a clean link climbs back past 85% of where it ran ou
     sent = b.target * 0.9;
     b.onReport({ fractionLost: 0, rtt: 0.01 });
   }
-  assert.ok(s <= 60, `back to the preset's ${P.balanced.kbps} kbit/s from ${cut} in ${s} s`);
+  // And as it was only the browser's guess (not loss or a queue), past 85% it climbs 15% a second, not 3%: 67 s
+  // back before, 17 s now.
+  assert.ok(s <= 20, `back to the preset's ${P.balanced.kbps} kbit/s from ${cut} in ${s} s`);
   // A real wall is still remembered: running out again there is cut and then crept up to as before.
   clock.tick(1000);
   sent = b.target * 0.9;
