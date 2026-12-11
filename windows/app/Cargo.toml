@@ -1,6 +1,6 @@
 [package]
 name = "roost"
-version = "0.2.19"
+version = "0.2.20"
 edition = "2021"
 description = "Roost for Windows: tray app, screen and sound capture, encoding and input for the Roost host"
 license = "Apache-2.0"
