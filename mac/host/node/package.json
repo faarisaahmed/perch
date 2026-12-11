@@ -1,6 +1,6 @@
 {
   "name": "perch-host",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "private": true,
   "description": "Perch's Mac host process: rendezvous, WebRTC, sign-in and the local Setup page.",
   "type": "module",
