@@ -366,8 +366,12 @@ final class CaptureSession: @unchecked Sendable {
         t.setEventHandler { [weak self] in
             guard let self else { return }
             let now = hostMicros()
-            let index = Int((now &- start) * UInt64(fps) / 1_000_000)
-            guard index != lastIndex, let pb = pattern.makeFrame(index: index) else { return }
+            // One frame a tick. Working the frame out from the clock alone lost one in eight: a tick a little early
+            // lands on the last frame's number and the next one skips a number (52 fps of 60 in tests/e2e/
+            // latency.bench.mjs, December 2026). After a stall (the Mac slept), jump ahead instead.
+            let due = Int((now &- start) * UInt64(fps) / 1_000_000)
+            let index = due - lastIndex > 2 ? due : lastIndex + 1
+            guard let pb = pattern.makeFrame(index: index) else { return }
             lastIndex = index
             self.frameArrived(pb, pts: now)
         }

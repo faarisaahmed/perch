@@ -631,6 +631,11 @@ export class Connection {
     if (this.mailbox.length < 50) this.mailbox.push(msg);
   }
 
+  // The page found the connection dead before the browser did (no answer after coming back to it: viewer _probe).
+  lost() {
+    if (!this.closed) this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc'));
+  }
+
   _linkState(state) {
     if (this.closed) return;
     if (state === 'connected') {

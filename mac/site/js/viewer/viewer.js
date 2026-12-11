@@ -9,6 +9,7 @@ import { Banners } from './banners.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
+import { Away, PROBE_MS } from './away.js';
 import { touchpadOn } from './touchpad.js';
 import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
@@ -46,6 +47,8 @@ export class Viewer {
     this.timers = [];
     this.listeners = [];
     this.pingN = 0;
+    this.away = new Away(); // coming back to the page after a while (away.js)
+    this.probeN = 0;
     this.pingMs = null;
     this.lastSnap = null;
     this.summary = null;
@@ -149,6 +152,10 @@ export class Viewer {
     // Keep this device's screen on while the Mac is on it (phones dim and lock after a minute or so).
     this._keepAwake();
     this._on(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') this._keepAwake(); });
+    this._on(document, 'visibilitychange', () => {
+      if (this.away.change()) this._probe();
+      if (document.visibilityState === 'visible') this.autoTick?.();
+    });
     if (window.visualViewport) {
       const vv = window.visualViewport;
       const fit = () => {
@@ -201,16 +208,18 @@ export class Viewer {
   }
 
   _autoReconnect(go) {
-    clearInterval(this.autoTimer);
+    const stop = () => { clearInterval(this.autoTimer); this.autoTick = null; };
+    stop();
     const note = this.$('endedAuto');
     note.hidden = !go;
     if (!go) return;
     this.$('endedAutoStop').onclick = () => {
-      clearInterval(this.autoTimer);
+      stop();
       note.hidden = true;
       this.$('btnReconnect').focus();
     };
-    let left = AUTO_RECONNECT_S;
+    // A drop not watched (away.js): straight away, once the page is in view (visibilitychange ticks at once).
+    let left = this.away.unseen() ? 0 : AUTO_RECONNECT_S;
     const tick = () => {
       // Offline, or out of sight: wait (trying now would only fail).
       if (navigator.onLine === false) {
@@ -219,15 +228,17 @@ export class Viewer {
       }
       if (document.visibilityState !== 'visible') return;
       if (left <= 0) {
-        clearInterval(this.autoTimer);
+        stop();
+        this.$('endedAutoText').textContent = 'Reconnecting…';
         go();
         return;
       }
       this.$('endedAutoText').textContent = `Reconnecting by itself in ${left}…`;
       left--;
     };
+    this.autoTick = tick;
     tick();
-    this.autoTimer = setInterval(tick, 1000);
+    if (this.autoTick) this.autoTimer = setInterval(tick, 1000);
   }
 
   destroy() {
@@ -240,6 +251,8 @@ export class Viewer {
     clearTimeout(this.captureNoteTimer);
     clearTimeout(this.escTimer);
     clearInterval(this.autoTimer);
+    this.autoTick = null;
+    clearTimeout(this.probeTimer);
     clearTimeout(this.hideNoteTimer);
     clearTimeout(this.inviteTimer);
     this.pointer?.detach();
@@ -285,6 +298,7 @@ export class Viewer {
   _message(m) {
     if (m.t === 'pong') {
       if (typeof m.ts === 'number') this.pingMs = Math.max(0, performance.now() - m.ts);
+      if (this.probeN && m.n >= this.probeN) { clearTimeout(this.probeTimer); this.probeN = 0; }
     } else if (m.t === 'status') {
       this._rememberLink(m);
       this._applyStatus(m);
@@ -717,6 +731,20 @@ export class Viewer {
 
   _ping() {
     this.session.send({ t: 'ping', n: ++this.pingN, ts: Math.round(performance.now() * 10) / 10 });
+  }
+
+  // Back after a while away (away.js): is the connection still there? No pong in PROBE_MS and it is lost now, not
+  // once the browser gives up on it.
+  _probe() {
+    if (this.over) return;
+    this._ping();
+    this.probeN = this.pingN;
+    clearTimeout(this.probeTimer);
+    this.probeTimer = setTimeout(() => {
+      if (this.over || !this.probeN) return;
+      this.log?.('no answer from the connection after coming back to the page: lost');
+      this.session.lost?.();
+    }, PROBE_MS);
   }
 
   async _checkStall() {

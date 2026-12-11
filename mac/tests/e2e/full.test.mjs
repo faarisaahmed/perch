@@ -330,6 +330,42 @@ test('a dropped connection reconnects by itself (a guest link: no sign-in to wai
   assert.deepEqual(page.problems(), []);
 });
 
+test('back on the page after a while away with the connection dead: found in moments, and back with no countdown', async () => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'guest-away' });
+  await assertPlaying(page);
+  // Away (another app on a phone): the page is hidden. Meanwhile the connection dies without the browser knowing:
+  // nothing sent from here arrives, so the Mac can't answer.
+  await page.eval(`(() => {
+    window.__vis = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__vis === 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.__perch.conn.send = () => {};
+    window.__countdown = false;
+    const text = document.getElementById('endedAutoText');
+    new MutationObserver(() => { if (/in [0-9]/.test(text.textContent)) window.__countdown = true; })
+      .observe(text, { childList: true, characterData: true, subtree: true });
+    // (The card may show and go in one task: reconnecting at once hides it again.)
+    const v = window.__perch.viewer, was = v.ended.bind(v);
+    v.ended = (...a) => { window.__endedAt ??= performance.now(); window.__auto = a[1]?.auto; return was(...a); };
+  })()`);
+  await sleep(5200);
+  await page.eval(`window.__backAt = performance.now(); window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'))`);
+  await page.waitFor(`window.__endedAt !== undefined`, { what: 'the connection found lost', timeoutMs: 6000 });
+  await page.waitFor(`document.getElementById('ended').hidden && !document.getElementById('viewer').hidden`,
+    { what: 'connected again', timeoutMs: 15000 });
+  await assertPlaying(page);
+  const found = Math.round(await page.eval('window.__endedAt - window.__backAt'));
+  const again = Math.round(await page.eval('performance.now() - window.__backAt'));
+  console.log(`# back on the page: lost found after ${found} ms, playing again by ${again} ms`);
+  assert.ok(found < 4000, `found after ${found} ms`);
+  assert.equal(await page.eval('window.__countdown'), false, 'no countdown');
+  assert.equal(await page.eval('window.__auto'), true, 'lost: reconnects by itself');
+  await app.call('guestStop');
+  assert.deepEqual(page.problems(), []);
+});
+
 test('a guest link: the page watches with no sign-in, shows it is view only, and can control nothing', async () => {
   const { link } = await app.call('guestStart', 30);
   assert.match(link, /connect\.html#guest=[A-Za-z0-9_-]+$/);
