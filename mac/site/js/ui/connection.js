@@ -138,6 +138,7 @@ export class Connection {
     this.channels = {};
     this.stream = null;
     this.offerSdp = null;
+    this.nearIp = null;        // this browser's public address, once the relay has said (publicAddress)
     this.answerSdp = null;
     this.bind = null;
     this.hi = null;
@@ -409,9 +410,17 @@ export class Connection {
         const guess = !relayed && fallback ? setTimeout(() => { if (grace === null) done(); },
           this.blockedBefore ? NO_PUBLIC_ADDRESS_AGAIN_MS : NO_PUBLIC_ADDRESS_MS) : null;
         pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') done(); });
+        // On the Mac's own network (nearby.js) this device's own addresses are all a direct connection needs: no
+        // waiting for a public one (an iPhone's STUN answer can take a second and more, host.log December 2026).
+        let local = false;
+        const home = () => {
+          if (grace === null && local && sameNetwork(this.nearIp, this.offerSdp)) grace = setTimeout(done, GATHER_ENOUGH_GRACE_MS);
+        };
+        if (this.publicAddress) Promise.resolve(this.publicAddress).then(ip => { this.nearIp = ip; home(); }, () => {});
         pc.addEventListener('icecandidate', ev => {
           const type = ev.candidate?.type ?? /typ (\w+)/.exec(ev.candidate?.candidate ?? '')?.[1];
           if (grace === null && type === (relayed ? 'relay' : 'srflx')) grace = setTimeout(done, GATHER_ENOUGH_GRACE_MS);
+          if (type === 'host') { local = true; home(); }
         });
       });
     }

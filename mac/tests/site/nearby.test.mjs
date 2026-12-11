@@ -45,7 +45,10 @@ function gatheringPc(cands) {
     async setLocalDescription(d) {
       this.localDescription = { ...d };
       this.iceGatheringState = 'gathering';
-      for (const [ms, line] of cands) setTimeout(() => { this.localDescription.sdp += `a=${line}\r\n`; }, ms);
+      for (const [ms, line] of cands) setTimeout(() => {
+        this.localDescription.sdp += `a=${line}\r\n`;
+        this.dispatchEvent(Object.assign(new Event('icecandidate'), { candidate: { candidate: line } }));
+      }, ms);
     }
     close() {}
   };
@@ -77,4 +80,33 @@ test('no public address at home: a phone on the Mac\'s own network goes direct, 
   r = await run(new Promise(() => {}));
   assert.equal(r.near, false, 'no answer from the relay');
   assert.ok(r.ms >= 380 && r.ms < 700, `waited ${r.ms} ms, not longer`);
+});
+
+test('at home the answer goes once this device\'s own addresses are in, not after waiting a second for a public one', async () => {
+  const host = 'candidate:1 1 udp 2122260223 abcd.local 54321 typ host generation 0';
+  const srflx = 'candidate:2 1 udp 1686052607 203.0.113.9 54321 typ srflx raddr 192.168.1.5 rport 54321';
+  const answer = async (cands, publicAddress) => {
+    const conn = new Connection({ route: 'backup', brokers: [], iceServers: [{ urls: 'stun:stun.example.com' }],
+      PeerConnection: gatheringPc(cands), publicAddress, log: () => {} });
+    conn.relayOffer = 'offer';
+    conn.offerSdp = OFFER;
+    const t0 = Date.now();
+    await conn._answer();
+    const ms = Date.now() - t0;
+    conn.pc.close();
+    return { ms, near: await conn._nearby() };
+  };
+  // Before: a second (no public address from a slow STUN server), then direct anyway on the Mac's network.
+  let r = await answer([[5, host]], Promise.resolve('198.51.100.4'));
+  assert.ok(r.ms >= 950, `away from home it still waits for a public address: ${r.ms} ms`);
+  assert.equal(r.near, false);
+  r = await answer([[5, host]], Promise.resolve('2001:db8:a311:ed00::77'));
+  assert.ok(r.ms < 200, `at home: ${r.ms} ms, not a second`);
+  assert.equal(r.near, true);
+  // The relay's answer coming after the device's addresses: the answer goes then.
+  r = await answer([[5, host]], new Promise(res => setTimeout(res, 300, '203.0.113.9')));
+  assert.ok(r.ms >= 290 && r.ms < 500, `${r.ms} ms`);
+  // A public address that comes in time is still put in the answer as before.
+  r = await answer([[5, host], [20, srflx]], Promise.resolve('198.51.100.4'));
+  assert.ok(r.ms < 200, `${r.ms} ms`);
 });
