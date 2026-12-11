@@ -570,6 +570,26 @@ export class Session {
 
   // --- during a session ---
 
+  // What the viewer showed over the last stretch (its stats.js seenReport, every 20 s): one line in the log, so a
+  // session can be judged by what was on the screen, not only by what was sent. At most one every 10 s.
+  _seen(msg) {
+    const t = this.now();
+    if (t - (this.lastSeenAt ?? -Infinity) < 10000) return;
+    this.lastSeenAt = t;
+    const n = (x, max) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= max ? x : null);
+    const fps = n(msg.fps, 1000), kbps = n(msg.kbps, 1e6);
+    if (fps === null || kbps === null) return;
+    const w = n(msg.w, 1e5), h = n(msg.h, 1e5), loss = n(msg.loss, 100), fz = n(msg.fz, 1e5), fzMs = n(msg.fzMs, 1e7);
+    const jb = n(msg.jb, 1e5), dec = n(msg.dec, 1e5), ping = n(msg.ping, 1e5), secs = n(msg.s, 3600);
+    const parts = [`${fps} fps${w && h ? ` at ${w}x${h}` : ''}, ${kbps} kbit/s`];
+    if (loss !== null) parts.push(`loss ${loss}%`);
+    if (fz !== null) parts.push(`${fz} freeze${fz === 1 ? '' : 's'}${fz && fzMs !== null ? ` (${(fzMs / 1000).toFixed(1)} s)` : ''}`);
+    if (jb !== null) parts.push(`jitter buffer ${jb} ms`);
+    if (dec !== null) parts.push(`decode ${dec} ms`);
+    if (ping !== null) parts.push(`ping ${ping} ms`);
+    this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
+  }
+
   _handleReady(msg) {
     // A guest may only keep the connection alive and ask for a fresh picture; everything else is the owner's.
     if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe') return;
@@ -675,6 +695,8 @@ export class Session {
         if (this.window == null || !(msg.w >= 1 && msg.w <= 20000) || !(msg.h >= 1 && msg.h <= 20000)) return;
         this.hub.fitWindow(this, msg.w, msg.h);
         return;
+      case 'seen':
+        return this._seen(msg);
       case 'keyframe':
         this.media.askKeyframe('viewer asked');
         return;

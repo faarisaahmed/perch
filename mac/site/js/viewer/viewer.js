@@ -6,7 +6,7 @@
 import { PointerInput } from './pointer.js';
 import { KeyboardInput } from './keyboard.js';
 import { Banners } from './banners.js';
-import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute } from './stats.js';
+import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
 import { touchpadOn } from './touchpad.js';
@@ -31,6 +31,7 @@ const DOUBLE_ESC_MS = 600;   // Esc twice within this brings back a hidden point
 const ESC_SEEN_MS = 400;     // an Esc the page saw this recently already went to the Mac
 const AUTO_RECONNECT_S = 3;  // a dropped connection reconnects by itself after this many seconds (once online)
 const PING_MS = 2000;
+const SEEN_EVERY_MS = 20000;   // how often the viewer tells the Mac what it showed (_seen)
 const MAX_CLIP = 30000; // clipboard text, either way (the Mac has the same limit)
 const MAX_CLIP_IMAGE = 20 * 1024 * 1024; // clipboard pictures, either way (the Mac has the same limit)
 const CLIP_PART = 48 * 1024;             // base64 characters per piece of a picture
@@ -727,6 +728,17 @@ export class Viewer {
     if (c && this.stall.check(c.packets, c.frames)) this.session.send({ t: 'keyframe' });
   }
 
+  // Every SEEN_EVERY_MS, what this screen showed, for the Mac's log (stats.js seenReport). Not while the page is
+  // hidden: a hidden page shows nothing, and the stretch starts again when it is back.
+  _seen(snap) {
+    if (document.hidden) { this.seenFrom = null; return; }
+    if (!this.seenFrom) { this.seenFrom = snap; return; }
+    if (snap.t - this.seenFrom.t < SEEN_EVERY_MS) return;
+    const report = seenReport(this.seenFrom, snap, { pingMs: this.pingMs });
+    this.seenFrom = snap;
+    if (report) this.session.send(report);
+  }
+
   async _stats() {
     let report;
     try { report = await this.session.getStats(); } catch { return; }
@@ -734,6 +746,7 @@ export class Viewer {
     if (snap.video) {
       this.summary = summarize(this.lastSnap, snap);
       this.lastSnap = snap;
+      this._seen(snap);
     }
     const sum = this.summary || summarize(null, snap);
     const q = linkQuality({ rttMs: this.pingMs ?? sum.rttMs, lossPct: sum.lossPct, macSaysSlow: this.status.link === 'slow' });

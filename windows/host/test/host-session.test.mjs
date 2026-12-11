@@ -1331,3 +1331,20 @@ test('Sharp on a link too slow for its detail: the cap gives way, then the size;
   assert.equal(b._adjustQp({ fps: 2, kbps: 950, target: 1000 }), false);
   assert.equal(b.captureMaxQp(), undefined);
 });
+
+test('what the viewer showed goes in the log as one line, at most every 10 s, and nonsense is left out', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const lines = [];
+  const s = { now: () => 0, log: { info: m => lines.push(m) } };
+  const seen = msg => Session.prototype._seen.call(s, { t: 'seen', ...msg });
+  seen({ s: 20, fps: 59.5, kbps: 4100, w: 1280, h: 800, loss: 0, fz: 1, fzMs: 400, jb: 14, dec: 2.1, ping: 38 });
+  seen({ fps: 1, kbps: 1 }); // too soon
+  s.now = () => 20000;
+  seen({ fps: 'x', kbps: 1 }); // not a number
+  s.now = () => 40000;
+  seen({ s: 20, fps: 30, kbps: 900, w: 640, h: 400, loss: 0, jb: -5 });
+  assert.deepEqual(lines, [
+    'viewer showed (20 s): 59.5 fps at 1280x800, 4100 kbit/s, loss 0%, 1 freeze (0.4 s), jitter buffer 14 ms, decode 2.1 ms, ping 38 ms',
+    'viewer showed (20 s): 30 fps at 640x400, 900 kbit/s, loss 0%',
+  ]);
+});

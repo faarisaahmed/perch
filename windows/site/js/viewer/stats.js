@@ -18,6 +18,11 @@ export function readStats(report) {
         height: s.frameHeight ?? null,
         decoder: s.decoderImplementation ?? null,
         freezes: s.freezeCount ?? 0,
+        // For seenReport (null where the browser, or the relay's own player, doesn't say).
+        freezeS: s.totalFreezesDuration ?? null,
+        jbDelay: s.jitterBufferDelay ?? null,
+        jbCount: s.jitterBufferEmittedCount ?? null,
+        decodeTime: s.totalDecodeTime ?? null,
       };
     } else if (s.type === 'inbound-rtp' && s.kind === 'audio') {
       snap.audio = { bytes: s.bytesReceived ?? 0, packets: s.packetsReceived ?? 0, lost: s.packetsLost ?? 0 };
@@ -60,6 +65,31 @@ export function summarize(prev, cur) {
     const got = Math.max(0, v.packets - p.packets);
     out.lossPct = lost + got > 0 ? Math.round((lost / (lost + got)) * 1000) / 10 : 0;
   }
+  return out;
+}
+
+// What this viewer showed between two snapshots, for the PC's log (session.mjs 'seen'): until now host.log only had
+// the sending side, so how a session looked on the phone was guesswork. Frames shown a second, kbit/s received, loss %,
+// freezes and the time spent frozen, the jitter buffer's average hold and the average decode (WebRTC only), and the
+// ping. Null when there is nothing to compare.
+export function seenReport(prev, cur, { pingMs = null } = {}) {
+  const v = cur?.video, p = prev?.video;
+  const dt = cur?.t - (prev?.t ?? 0);
+  if (!v || !p || !(dt > 0)) return null;
+  const r1 = n => Math.round(n * 10) / 10;
+  const frames = Math.max(0, v.framesDecoded - p.framesDecoded);
+  const out = { t: 'seen', s: Math.round(dt / 1000), fps: r1((frames * 1000) / dt), kbps: Math.max(0, Math.round(((v.bytes - p.bytes) * 8) / dt)) };
+  if (v.width && v.height) { out.w = v.width; out.h = v.height; }
+  const lost = Math.max(0, v.lost - p.lost), got = Math.max(0, v.packets - p.packets);
+  if (lost + got > 0) out.loss = r1((lost * 100) / (lost + got));
+  if (v.freezeS != null && p.freezeS != null) {
+    out.fz = Math.max(0, v.freezes - p.freezes);
+    out.fzMs = Math.max(0, Math.round((v.freezeS - p.freezeS) * 1000));
+  }
+  const held = v.jbCount != null && p.jbCount != null ? v.jbCount - p.jbCount : 0;
+  if (held > 0 && v.jbDelay != null && p.jbDelay != null) out.jb = Math.max(0, Math.round(((v.jbDelay - p.jbDelay) * 1000) / held));
+  if (frames > 0 && v.decodeTime != null && p.decodeTime != null) out.dec = Math.max(0, r1(((v.decodeTime - p.decodeTime) * 1000) / frames));
+  if (pingMs != null && Number.isFinite(pingMs)) out.ping = Math.round(pingMs);
   return out;
 }
 

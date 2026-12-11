@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '1925f2f693665def',
+    'version': '963565c7ab0b60f4',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -35,7 +35,7 @@ const PAGES = {
       'js/ui/messages.js': '57441a97efa81f32',
       'js/ui/icons.js': '56100b5ee9e5faac',
       'js/blank.js': '5e5a8efe7b050cea',
-      'js/viewer/viewer.js': '1381cf53541a4d75',
+      'js/viewer/viewer.js': '32af433c4de0737f',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
       'js/shared/wsrelay.js': '4b5a60bcc0971cab',
@@ -51,7 +51,7 @@ const PAGES = {
       'js/viewer/pointer.js': 'f016aea1d330da69',
       'js/viewer/keyboard.js': '61fe5d8b72403dd5',
       'js/viewer/banners.js': '852ee82b1337fb7d',
-      'js/viewer/stats.js': '968558226d4c2234',
+      'js/viewer/stats.js': 'ae2d9e5935621ccf',
       'js/viewer/coords.js': '4c2aadbad932c463',
       'js/viewer/touchpad.js': 'c593b43db223220a',
       'js/viewer/stall.js': '0b1b28b37f90b9f3',
@@ -72,7 +72,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '35211974cfcfb0ae',
+    'version': '165ca1fe5a75852d',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -93,7 +93,7 @@ const PAGES = {
       'windows/js/ui/messages.js': '871758b0038b2628',
       'windows/js/ui/icons.js': '728f654cdf4d8202',
       'windows/js/blank.js': 'd3315722cb82dee3',
-      'windows/js/viewer/viewer.js': '253d4fd72e2e8615',
+      'windows/js/viewer/viewer.js': '2576ffc17a1729e5',
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
       'windows/js/shared/wsrelay.js': '4b5a60bcc0971cab',
@@ -111,7 +111,7 @@ const PAGES = {
       'windows/js/viewer/keyboard.js': '604be9808b0476e7',
       'windows/js/viewer/banners.js': '8cbd6550cf89953c',
       'windows/js/viewer/palette.js': 'd9cf1982da2bfa6b',
-      'windows/js/viewer/stats.js': 'e672814e54d96bac',
+      'windows/js/viewer/stats.js': '81c55874c5384cca',
       'windows/js/viewer/coords.js': '8646f841a78e722b',
       'windows/js/viewer/touchpad.js': 'c593b43db223220a',
       'windows/js/viewer/stall.js': '0b1b28b37f90b9f3',
