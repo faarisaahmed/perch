@@ -15,6 +15,7 @@ import { ANCHORS, nearestAnchor, stepAnchor, isVertical, anchorEdge, onRight } f
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
+import { touchpadOn } from './touchpad.js';
 import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
 import { errorMessage } from '../ui/messages.js';
@@ -110,7 +111,7 @@ export class Viewer {
       view: { get: () => this.view, set: v => this.setView(v) },
       layout: { get: () => ({ shape: this._shape(), pan: this.pan }), pan: p => this._setPan(p) },
       size: () => [this.display.width || 0, this.display.height || 0],
-      enabled, onActivity: activity, touchpad: () => this.touchFirst && !!this.prefs.get('touchpad'),
+      enabled, onActivity: activity, touchpad: () => this._touchpad(),
       onSwipe: dir => this._swipe(dir),
       swipesOn: () => this.inputAllowed && this.prefs.get('swipe') in SWIPE_ACTIONS && this.prefs.get('swipe') !== 'off',
       mouseSpeed: () => this.prefs.get('mouseSpeed'),
@@ -917,9 +918,9 @@ export class Viewer {
     on('optCloseApp', 'click', () => this._pressAndClose('closeApp'));
     // Touchpad mode, on phones and tablets.
     $('touchpadWrap').hidden = $('touchpadHelp').hidden = !this.touchFirst || this.guest;
-    $('optTouchpad').checked = !!this.prefs.get('touchpad');
+    $('optTouchpad').checked = this._touchpad();
     on('optTouchpad', 'change', e => this._setTouchpad(e.target.checked));
-    this.root.classList.toggle('touchpad', this.touchFirst && !!this.prefs.get('touchpad'));
+    this.root.classList.toggle('touchpad', this._touchpad());
     $('twMouse').hidden = this.guest;
 
     // Clipboard text both ways, on PCs that offer it.
@@ -1216,7 +1217,7 @@ export class Viewer {
     }
     if (owner && this.touchFirst) {
       add('Mouse and touch', { id: 'touchpad', icon: 'touch', label: 'Touchpad mode', hint: 'Your finger moves the pointer', keywords: 'trackpad',
-        state: () => !!this.prefs.get('touchpad'), run: () => this._setTouchpad(!this.prefs.get('touchpad')) });
+        state: () => this._touchpad(), run: () => this._setTouchpad(!this._touchpad()) });
     }
 
     // The Dock
@@ -1449,6 +1450,9 @@ export class Viewer {
 
   // The rate to start no higher than, or null: only what was learned the same way in the last LINK_HINT_MS.
   _linkHint() { return linkHint(this.prefs, this.session.via ?? 'webrtc'); }
+
+  // Touchpad mode: as chosen, or on by default on a phone (touchpad.js).
+  _touchpad() { return touchpadOn({ pref: this.prefs.get('touchpad'), touchFirst: this.touchFirst }); }
 
   _setQuality(preset) {
     if (!(preset in QUALITY)) return;

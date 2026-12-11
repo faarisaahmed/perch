@@ -789,3 +789,34 @@ test('frame rate: up to 60 only after a few readings with room to spare, back to
   for (let i = 0; i < 4; i++) g.update(2000, 0);
   assert.equal(g.fps, 60);
 });
+
+test('bitrate over the relay: a queue on a still screen is not the link running out, and is not remembered as it', () => {
+  // A phone's session (host.log, December 2026): a still screen sending 30-300 kbit/s of a 4.3 Mbit/s target, the
+  // relay's round trip 60 ms over its usual (the page acking late), and the target cut to the 300 kbit/s floor in two
+  // readings, remembered as the link: the next sign-in started at 300 kbit/s.
+  const clock = fakeClock();
+  let sent = 83, got = 83, holding = false;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent, deliveredKbps: () => got,
+    holdingBack: () => holding });
+  clock.tick(5000);
+  b.target = 4320;
+  b.noteRtt(0.04);
+  for (let i = 0; i < 6; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.109 }); }
+  assert.ok(b.target >= 4320, `not cut: ${b.target}`);
+  assert.equal(b.room, 0, 'and nothing remembered about the link');
+  // Busy, and frames held back because the link can't keep up: that queue is ours, and it is acted on.
+  sent = 4000; got = 2500; holding = true;
+  clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.11 });
+  clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.12 });
+  assert.ok(b.target < 4320, `cut once busy: ${b.target}`);
+  assert.equal(b.room, 2500, 'where it really ran out');
+  // A still screen with frames held back (a stalled link drops them, and little goes out): still a full link.
+  const c = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => 100, deliveredKbps: () => 50,
+    holdingBack: () => true });
+  clock.tick(5000);
+  c.target = 4320;
+  c.noteRtt(0.04);
+  clock.tick(500); c.onReport({ fractionLost: 0, rtt: 0.2 });
+  clock.tick(500); c.onReport({ fractionLost: 0, rtt: 0.25 });
+  assert.ok(c.target < 4320, `a stalled link is still cut: ${c.target}`);
+});

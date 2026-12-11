@@ -9,6 +9,7 @@ import { Banners } from './banners.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
+import { touchpadOn } from './touchpad.js';
 import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
 import { errorMessage } from '../ui/messages.js';
@@ -92,7 +93,7 @@ export class Viewer {
       view: { get: () => this.view, set: v => this.setView(v) },
       layout: { get: () => ({ shape: this._shape(), pan: this.pan }), pan: p => this._setPan(p) },
       size: () => [this.display.width || 0, this.display.height || 0],
-      enabled, onActivity: activity, touchpad: () => this.touchFirst && !!this.prefs.get('touchpad'),
+      enabled, onActivity: activity, touchpad: () => this._touchpad(),
       onSwipe: (dir, from) => this._swipe(dir, from),
       swipesOn: () => this.inputAllowed && this.prefs.get('padSwipe') in SWIPE_ACTIONS && this.prefs.get('padSwipe') !== 'off',
       ctrlHeld: () => !!this.keys?.ctrlHeld(),
@@ -958,12 +959,12 @@ export class Viewer {
     });
     // Touchpad mode, on phones and tablets.
     $('touchpadWrap').hidden = $('touchpadHelp').hidden = !this.touchFirst || this.guest;
-    $('optTouchpad').checked = !!this.prefs.get('touchpad');
+    $('optTouchpad').checked = this._touchpad();
     on('optTouchpad', 'change', e => {
       this.prefs.set('touchpad', e.target.checked);
       this.root.classList.toggle('touchpad', e.target.checked);
     });
-    this.root.classList.toggle('touchpad', this.touchFirst && !!this.prefs.get('touchpad'));
+    this.root.classList.toggle('touchpad', this._touchpad());
 
     // Clipboard text both ways, on Macs that offer it.
     const canClip = !this.guest && !!this.session.caps?.includes('clipboard');
@@ -1254,6 +1255,9 @@ export class Viewer {
 
   // The rate to start no higher than, or null: only what was learned the same way in the last LINK_HINT_MS.
   _linkHint() { return linkHint(this.prefs, this.session.via ?? 'webrtc'); }
+
+  // Touchpad mode: as chosen, or on by default on a phone (touchpad.js).
+  _touchpad() { return touchpadOn({ pref: this.prefs.get('touchpad'), touchFirst: this.touchFirst }); }
 
   _setQuality(preset) {
     if (!(preset in QUALITY)) return;

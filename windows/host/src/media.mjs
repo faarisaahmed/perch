@@ -90,8 +90,9 @@ export class BitrateController {
   // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
-    deliveredKbps = () => null, startAt = 0, onHold = () => {} } = {}) {
+    deliveredKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false } = {}) {
     this.now = now;
+    this.holdingBack = holdingBack; // true while frames are being dropped because the link can't keep up (WsMediaSender)
     this.onTarget = onTarget;
     this.onHold = onHold;   // (why) now and then while a busy picture is held below the preset's bitrate
     this.heldNoteAt = -Infinity;
@@ -194,6 +195,8 @@ export class BitrateController {
     this.ceilingGuessed = guessed;
     this.hintAt = t;
     const sent = this.sentKbps(), got = this.deliveredKbps();
+    // A still screen's trickle says nothing about where the link runs out (see _stillScreen): nothing learned.
+    if (this._stillScreen()) { this.lastDecrease = t; this._set(kbps); return; }
     this.ceiling = got !== null ? Math.min(got, this.target)
       : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
@@ -265,7 +268,7 @@ export class BitrateController {
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
     this._trackLink(t);
     const probing = this._probing();
-    const queued = this._queueFull(probing ? QUEUE_PROBE_MS : QUEUE_FULL_MS);
+    const queued = this._queueFull(probing ? QUEUE_PROBE_MS : QUEUE_FULL_MS) && !this._stillScreen();
     if (fractionLost > 0.1 || queued) {
       // At most once per round trip (and a bit), so one burst of loss reported several times over isn't cut for
       // several times over; for a queue, at most once a second (a round trip is only measured about that often).
@@ -331,6 +334,15 @@ export class BitrateController {
   _appLimited() {
     const sent = this.sentKbps();
     return sent !== null && sent < this.target * 0.6;
+  }
+
+  // A still screen over the relay: little going out, and none of it held back. A queue then is not ours (a trickle
+  // can't fill a link): a phone's page acking late, or other traffic on its network. Believing it took a phone's
+  // session from 4.3 Mbit/s to the 300 kbit/s floor on a still screen, twice in a minute, and the viewer remembered
+  // its link as carrying 250-300 kbit/s, so the next sign-in started there too (host.log, December 2026). Once the
+  // screen moves, a link that is really full shows it: frames are held back, or a queue builds while busy.
+  _stillScreen() {
+    return this.ceilingMeasured && this._appLimited() && !this.holdingBack();
   }
 
   // REMB: the browser's estimate of how much it can receive, in bits per second.

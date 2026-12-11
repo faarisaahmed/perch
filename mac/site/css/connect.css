@@ -126,6 +126,8 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { .toolbar { transition: none; } }
 .tb-mac { display: inline-flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; font-weight: 600; font-size: .95rem; max-width: 220px; }
 .tb-name { overflow: hidden; text-overflow: ellipsis; }
+/* On a phone the buttons take the room and the name gives way (down to its dot): the bar never scrolls sideways. */
+.tb-mac, .tb-name { min-width: 0; }
 .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 0 3px rgba(74, 222, 128, .2); }
 .dot.fair { background: #f5b84a; box-shadow: 0 0 0 3px rgba(245, 184, 74, .2); }
 .dot.poor { background: #ff6b5b; box-shadow: 0 0 0 3px rgba(255, 107, 91, .2); }
@@ -231,6 +233,9 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .menu[hidden] { display: none; }
 /* Longer than a small phone's screen: it scrolls rather than running off the bottom. */
 .menu { max-height: calc(100dvh - env(safe-area-inset-top) - 70px); overflow-y: auto; overscroll-behavior: contain; }
+/* Up and down only: on an iPhone something in it ran a little wide and the whole menu slid sideways, half off. */
+.menu { overflow-x: hidden; touch-action: pan-y; }
+.menu > * { min-width: 0; max-width: 100%; }
 .menu .btn { text-align: left; }
 .viewer.tb-bottom .menu { top: auto; bottom: calc(env(safe-area-inset-bottom) + 58px); }
 .viewer.tb-left .menu { top: 12px; right: auto; left: 64px; }
@@ -420,13 +425,15 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
   .screen .lead { font-size: 1rem; }
 }
 @media (max-width: 440px) { .mac-go .icon:last-child { display: none; } }
-@media (max-width: 400px) {
-  .tb-mac { max-width: 84px; }
-  .tb-btn { width: 40px; }
-}
+@media (max-width: 480px) { .tb-btn { width: 40px; } }
+@media (max-width: 400px) { .tb-mac { max-width: 84px; } }
 @media (max-width: 360px) {
   .tb-mac { max-width: 56px; padding: 0 4px 0 4px; }
   .tb-btn { width: 36px; }
+}
+@media (max-width: 340px) {
+  .toolbar { gap: 0; padding-left: 4px; padding-right: 4px; }
+  .tb-btn { width: 34px; }
 }
 
 /* A captured mouse: the page's pointer is gone (the browser hides it); the Mac's own pointer is in the picture. */

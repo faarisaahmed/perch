@@ -445,6 +445,7 @@ export class WsMediaSender {
     this.recent = [];
     this.recentBytes = 0;
     this.window = { sent: 0, dropped: 0 };
+    this.droppedAt = -Infinity; // when a frame was last dropped because the link couldn't keep up
     this.inflight = [];     // [pts, sent at, bytes] of the frames not yet acked, oldest first
     this.acked = [];        // [time, bytes] acked in the last second
     this.ackedBytes = 0;
@@ -455,7 +456,7 @@ export class WsMediaSender {
     this.totals = { videoFrames: 0, dropped: 0, keyframes: 0, audioPackets: 0 };
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
-      startAt: RELAY_START_KBPS,
+      startAt: RELAY_START_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
       onTarget: kbps => {
         // As MediaSender does: why the picture got sharper or blurrier, in host.log.
         this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
@@ -529,6 +530,7 @@ export class WsMediaSender {
       if (!this.waitingForKeyframe) this.log?.debug('relay backed up: dropping frames until it catches up');
       this.window.dropped++;
       this.totals.dropped++;
+      this.droppedAt = t;
       this.waitingForKeyframe = true;
       return;
     }

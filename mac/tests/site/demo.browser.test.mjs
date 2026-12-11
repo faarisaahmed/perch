@@ -15,6 +15,10 @@ const demoUrl = (params = {}) => `${stack.base}connect.html?${new URLSearchParam
 // Messages the viewer sent since `from` (an index into the demo's list).
 const messages = (page, from = 0) => page.eval(`window.__perch.demoMessages.slice(${from})`);
 const count = page => page.eval('window.__perch.demoMessages.length');
+
+// Touchpad mode is on by default on a phone: tests of tapping right where the finger is turn it off, as in More.
+const directTouch = page => page.eval(`(() => { const t = document.getElementById('optTouchpad'); t.checked = false;
+  t.dispatchEvent(new Event('change')); })()`);
 const PASTE_WAIT = 400; // viewer.js PASTE_WAIT_MS: how long ⌘V waits for the browser's paste event
 const without = (list, ...types) => list.filter(m => !types.includes(m.t));
 
@@ -816,6 +820,7 @@ test('phone: tapping a text box on the Mac brings up the keyboard (Android) or a
     const h = v.videoHeight * s; const top = r.top + (r.height - h) / 2; return { top, h }; })()`);
   let page = await openPage(stack, demoUrl({ log: '0' }), { view: PHONE, ua: UA.android, name: 'android-kbd' });
   await ready(page);
+  await directTouch(page);
   let p = await pic();
   await page.tap(195, p.top + p.h * 0.2);
   await page.waitFor(`document.activeElement === document.getElementById('softkbd')`, { what: 'the keyboard, by itself' });
@@ -829,6 +834,7 @@ test('phone: tapping a text box on the Mac brings up the keyboard (Android) or a
 
   page = await openPage(stack, demoUrl({ log: '0' }), { view: PHONE, ua: UA.iphone, name: 'iphone-kbd' });
   await ready(page);
+  await directTouch(page);
   p = await pic();
   await page.tap(195, p.top + p.h * 0.2);
   await page.waitFor(`document.getElementById('kbdFab').classList.contains('invite')`, { what: 'the "Tap to type" button' });
@@ -847,14 +853,22 @@ test('phone: tapping a text box on the Mac brings up the keyboard (Android) or a
   await page.close();
 });
 
-test('phone: touchpad mode moves the Mac\u2019s pointer by how far the finger goes, and taps click where it is', async () => {
+test('phone: touchpad mode (on by default) moves the Mac\u2019s pointer by how far the finger goes, and taps click where it is', async () => {
   const page = await openPage(stack, demoUrl({ log: '0' }), { view: PHONE, ua: UA.iphone, name: 'touchpad' });
+  await ready(page);
+  // Nothing chosen yet (the tests before turned it off for tapping where the finger is).
+  await page.eval(`(() => { const k = 'perch.prefs.v1', p = JSON.parse(localStorage.getItem(k) ?? '{}'); delete p.touchpad;
+    localStorage.setItem(k, JSON.stringify(p)); setTimeout(() => location.reload(), 0); })()`);
+  await sleep(300);
   await ready(page);
   await page.eval(`window.__perch.viewer._showToolbar()`);
   await page.click('#tbMore');
   assert.equal(await page.eval(`document.getElementById('touchpadWrap').hidden`), false);
-  await page.click('#optTouchpad');
-  assert.equal(await page.eval(`JSON.parse(localStorage.getItem('perch.prefs.v1')).touchpad`), true, 'remembered');
+  // On by default on a phone (nobody taps a menu item on a Mac's screen that small), without anything chosen.
+  assert.equal(await page.eval(`document.getElementById('optTouchpad').checked`), true, 'on by default');
+  assert.equal(await page.eval(`JSON.parse(localStorage.getItem('perch.prefs.v1') ?? '{}').touchpad`), undefined);
+  // The bar fits a phone across: no sideways scrolling (the Mac's name gives way), and nor does the menu.
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('.toolbar, #moreMenu')].map(e => e.scrollWidth - e.clientWidth)`), [0, 0]);
   await page.eval(`window.__perch.viewer._toggleMenu(false)`);
   const [sw] = await page.eval(`window.__perch.viewer.pointer.shownSize()`);
   // Wherever the finger is, the Mac's pointer starts from where it was (the middle) and moves by the same amount.
@@ -881,6 +895,7 @@ test('phone: touchpad mode moves the Mac\u2019s pointer by how far the finger go
 test('phone: taps, double taps, long press, two-finger scroll, pinch zoom, the phone keyboard', async () => {
   const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone });
   await ready(page);
+  await directTouch(page);
   assert.equal(await page.eval(`document.getElementById('viewer').classList.contains('touch')`), true);
   assert.equal(await page.eval(`document.getElementById('tbKeyboard').hidden`), false, 'keyboard button on a phone');
   await page.shot('viewer-demo-toolbar-phone');
