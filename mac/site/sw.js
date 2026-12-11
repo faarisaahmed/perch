@@ -14,13 +14,13 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '7bc00b81705a9a32',
+    'version': 'ceba90406ef00178',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
       'img/apple-touch-icon.png': '0b462695cbc92f58',
       'js/connect.js': 'b53b04c02fef0253',
-      'js/ui/app.js': 'f34ecbfe09a94b1c',
+      'js/ui/app.js': '441a5fad5d212099',
       'js/ui/env.js': '1d181bcf8ad24ce3',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
       'js/ui/prefs.js': 'b6a2edab6607529e',
@@ -32,10 +32,10 @@ const PAGES = {
       'js/ui/screens.js': 'be74215157d4ecd9',
       'js/ui/passkey.js': '542a1e96312b18e7',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
-      'js/ui/messages.js': '7c981e82bcaac03e',
+      'js/ui/messages.js': '0657b218279ac9e9',
       'js/ui/icons.js': '56100b5ee9e5faac',
       'js/blank.js': '5e5a8efe7b050cea',
-      'js/viewer/viewer.js': '80c6e99133bd00ac',
+      'js/viewer/viewer.js': 'be81fe91d4a5fde8',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
       'js/shared/wsrelay.js': '4b5a60bcc0971cab',
@@ -73,13 +73,13 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '62209f14566f10ef',
+    'version': '488a9fdb893da15d',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
       'windows/js/connect.js': '6eb45117cf16950d',
-      'windows/js/ui/app.js': '86c771f5016603a0',
+      'windows/js/ui/app.js': '910a760ffc2c05dc',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
       'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
@@ -91,10 +91,10 @@ const PAGES = {
       'windows/js/ui/screens.js': '6660e2fdbf3f6408',
       'windows/js/ui/passkey.js': 'd9f5eb50957f1069',
       'windows/js/ui/quick.js': 'f3b3088c8bcfca8f',
-      'windows/js/ui/messages.js': '871758b0038b2628',
+      'windows/js/ui/messages.js': '4ed26d5324e07850',
       'windows/js/ui/icons.js': '728f654cdf4d8202',
       'windows/js/blank.js': 'd3315722cb82dee3',
-      'windows/js/viewer/viewer.js': 'a93531d6642b87bf',
+      'windows/js/viewer/viewer.js': 'a4374d093edc15c0',
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
       'windows/js/shared/wsrelay.js': '4b5a60bcc0971cab',

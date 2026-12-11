@@ -1364,3 +1364,15 @@ test('a viewer out of sight gets no picture, only sound; back, the picture start
   await v.waitForMedia(m => m.frames >= f0 + 5);
   assert.equal(v.media.kinds[f0], 'K', 'the first frame back is a keyframe');
 });
+
+test('a viewer asking for an update with none to install is told so, and the session goes on', async (t) => {
+  const ctx = await pairedHost(t);
+  const { v, end } = await passkey(t, ctx);
+  assert.equal(end.t, 'ready');
+  assert.equal(end.update, undefined, 'nothing newer known (tests never ask GitHub): nothing offered');
+  v.send({ t: 'update' });
+  const m = await v.next(['update'], 5000);
+  assert.equal(m.ok, false);
+  assert.match(m.message, /no update/);
+  assert.equal((await ctx.app.call('state')).session !== null, true, 'still connected');
+});

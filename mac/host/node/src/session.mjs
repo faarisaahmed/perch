@@ -717,6 +717,12 @@ export class Session {
         }
         return;
       }
+      case 'update':
+        // Install the update the 'ready' message offered (or restart into it): Perch quits and opens again.
+        Promise.resolve().then(() => this.hub.updateFromViewer(this)).then(
+          offer => this._send({ t: 'update', ok: true, version: offer.version, restart: !!offer.restart }),
+          e => this._send({ t: 'update', ok: false, message: String(e?.message ?? e).slice(0, 200) }));
+        return;
       default:
         return; // newer viewers may send things this host doesn't know; ignore them
     }

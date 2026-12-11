@@ -221,6 +221,13 @@ export function failureMessage(kind, { route, detail } = {}) {
 const guestOver = () => msg('This guest link has stopped working',
   'It ran out or was switched off. Ask the person who sent it for a new one.', 'home');
 
+// The session ended because Perch is updating, as asked from this viewer ({version, restart}).
+export function updatingMessage(u) {
+  return u?.restart
+    ? msg('Perch is restarting on your Mac', `It finishes updating to ${u.version} and opens again in a few seconds. Then reconnect.`)
+    : msg('Perch is updating on your Mac', `It installs ${u?.version ?? 'the update'} and opens again by itself, in about a minute. Then reconnect.`);
+}
+
 export function messageFor(err, route) {
   if (route === 'guest') {
     const r = err?.reason;

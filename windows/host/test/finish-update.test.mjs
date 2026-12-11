@@ -180,3 +180,26 @@ test('without a relay of its own a PC gets no extra sign-in site', async () => {
   assert.deepEqual(r.auth.sites().map(x => x.origin), ['https://just-rice.github.io']);
   r.done();
 });
+
+test('the owner\'s viewer is offered the update, and may start it from afar', async () => {
+  const r = await rig();
+  assert.equal(r.c.updateOffer(), null, 'nothing newer: nothing offered');
+  r.latest.release = { version: '0.3.3', url: 'https://github.com/Just-Rice/perch/releases/tag/roost-v0.3.3', notes: '' };
+  await r.c.checkForUpdates();
+  assert.deepEqual(r.c.updateOffer(), { version: '0.3.3' });
+  assert.deepEqual(await r.c.updateFromViewer({ label: 'Chrome on Chromebook' }), { version: '0.3.3' });
+  assert.equal(r.installs.length, 1, 'the install script was started');
+  assert.match(r.lastActivity(), /Updating to Roost 0\.3\.3 \(asked for by Chrome on Chromebook\)/);
+  r.done();
+});
+
+test('a newer copy already on disk: the viewer is offered a restart', async () => {
+  const r = await rig();
+  r.disk.version = '0.3.3';
+  await r.c.refreshInstalled();
+  assert.deepEqual(r.c.updateOffer(), { version: '0.3.3', restart: true });
+  await r.c.updateFromViewer({ label: 'Safari on iPhone' });
+  assert.deepEqual(r.commands, ['relaunch']);
+  assert.equal(r.installs.length, 0);
+  r.done();
+});

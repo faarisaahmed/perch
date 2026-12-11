@@ -1191,3 +1191,17 @@ test('phone: the Key deck’s scroll buttons — a tap is one step, holding keep
   assert.deepEqual(page.problems(), []);
   await page.close();
 });
+
+test('a newer Roost for the PC: offered over the picture, and started from here after a second tap', async () => {
+  const page = await openPage(stack, demoUrl({ update: '9.9.9' }));
+  await ready(page);
+  const note = `document.querySelector('#banners [data-id="update"]')`;
+  await page.waitFor(`!!${note}`, { what: 'the update note' });
+  assert.match(await page.eval(`${note}.textContent`), /Roost 9\.9\.9 is out/);
+  await page.eval(`${note}.querySelector('button.btn').click()`);
+  assert.match(await page.eval(`${note}.textContent`), /Update Roost now\?/, 'a second tap first: the session ends');
+  assert.equal(await page.eval(`document.getElementById('demoLog').textContent.includes('"t":"update"')`), false, 'nothing sent yet');
+  await page.eval(`${note}.querySelector('button.btn').click()`);
+  await page.waitFor(`/Roost is updating/.test(${note}.textContent)`, { what: '"Roost is updating…"' });
+  assert.equal(await page.eval(`document.getElementById('demoLog').textContent.includes('"t":"update"')`), true, 'asked for once');
+});

@@ -193,3 +193,36 @@ test('without a relay of its own a Mac gets no extra sign-in site', async () => 
   assert.deepEqual(r.auth.sites().map(x => x.origin), ['https://just-rice.github.io']);
   r.done();
 });
+
+test('the owner\'s viewer is offered the update, and may start it from afar', async () => {
+  const r = await rig();
+  assert.equal(r.c.updateOffer(), null, 'nothing newer: nothing offered');
+  r.latest.release = { version: '0.3.3', url: 'https://github.com/Just-Rice/perch/releases/tag/v0.3.3', notes: '' };
+  await r.c.checkForUpdates();
+  assert.deepEqual(r.c.updateOffer(), { version: '0.3.3' });
+  const offer = await r.c.updateFromViewer({ label: 'Chrome on Chromebook' });
+  assert.deepEqual(offer, { version: '0.3.3' });
+  assert.equal(r.installs.length, 1, 'the install script was started');
+  assert.match(r.lastActivity(), /Updating to Perch 0\.3\.3 \(asked for by Chrome on Chromebook\)/);
+  r.done();
+});
+
+test('a newer copy already on disk: the viewer is offered a restart, but only into one signed like this one', async () => {
+  const r = await rig();
+  r.disk.version = '0.3.3';
+  await r.c.refreshInstalled();
+  assert.deepEqual(r.c.updateOffer(), { version: '0.3.3', restart: true });
+  await r.c.updateFromViewer({ label: 'Safari on iPhone' });
+  assert.deepEqual(r.commands, ['relaunch']);
+  assert.equal(r.installs.length, 0);
+
+  const s = await rig();
+  s.disk.version = '0.3.3';
+  s.disk.signer = 'identifier "io.github.just-rice.perch" and certificate root = H"0000"';
+  await s.c.refreshInstalled();
+  assert.equal(s.c.updateOffer(), null, 'signed otherwise: Screen Recording would be lost, and can\'t be given back from afar');
+  await assert.rejects(s.c.updateFromViewer({ label: 'x' }), /no update/);
+  assert.deepEqual(s.commands, []);
+  r.done();
+  s.done();
+});

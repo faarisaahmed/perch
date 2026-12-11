@@ -104,6 +104,8 @@ export function startDemo(app) {
     displays: DISPLAYS, quality: 'balanced', audio: params.get('sound') === 'blocked', input: params.get('viewonly') !== '1',
     locked: params.get('locked') === '1',
     levels: { speakers: 1, stream: 1, speakersAvailable: true },
+    // ?update=<version> (&restart=1): the PC offers an update, as a real one does when a newer Roost is out.
+    ...(params.get('update') ? { update: { version: params.get('update'), ...(params.get('restart') === '1' ? { restart: true } : {}) } } : {}),
   };
   // Two pretend windows for "show one window"; choosing one makes the picture that window's size and shape.
   const WINDOWS = [
@@ -144,6 +146,7 @@ export function startDemo(app) {
         this.clipParts = [];
         setTimeout(() => this.onmessage({ t: 'clip-set', ok }), 30);
       }
+      if (m.t === 'update' && ready.update) setTimeout(() => this.onmessage({ t: 'update', ok: true, ...ready.update }), 30);
       if (m.t === 'windows') setTimeout(() => this.onmessage({ t: 'windows', list: WINDOWS }), 20);
       if (m.t === 'window') {
         shown = WINDOWS.find(w => w.id === m.id) ?? null;

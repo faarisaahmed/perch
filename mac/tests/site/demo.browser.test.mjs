@@ -1259,3 +1259,24 @@ test('phone: the keys bar’s scroll buttons — a tap is one step, holding keep
   assert.deepEqual(page.problems(), []);
   await page.close();
 });
+
+test('a newer Perch for the Mac: offered over the picture, and started from here after a second tap', async () => {
+  const page = await openPage(stack, demoUrl({ update: '9.9.9' }));
+  await ready(page);
+  const note = `document.querySelector('#banners [data-id="update"]')`;
+  await page.waitFor(`!!${note}`, { what: 'the update note' });
+  assert.match(await page.eval(`${note}.textContent`), /Perch 9\.9\.9 is out/);
+  await page.eval(`${note}.querySelector('button.btn').click()`);
+  assert.match(await page.eval(`${note}.textContent`), /Update Perch now\?/, 'a second tap first: the session ends');
+  assert.equal(await page.eval(`document.getElementById('demoLog').textContent.includes('"t":"update"')`), false, 'nothing sent yet');
+  await page.eval(`${note}.querySelector('button.btn').click()`);
+  await page.waitFor(`/Perch is updating/.test(${note}.textContent)`, { what: '"Perch is updating…"' });
+  assert.equal(await page.eval(`document.getElementById('demoLog').textContent.includes('"t":"update"')`), true, 'asked for once');
+});
+
+test('no update offered: no note', async () => {
+  const page = await openPage(stack, demoUrl());
+  await ready(page);
+  await sleep(300);
+  assert.equal(await page.eval(`!!document.querySelector('#banners [data-id="update"]')`), false);
+});

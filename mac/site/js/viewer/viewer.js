@@ -49,6 +49,7 @@ export class Viewer {
     this.pingN = 0;
     this.away = new Away(); // coming back to the page after a while (away.js)
     this.probeN = 0;
+    this.updating = null;      // {version, restart}: Perch is updating, as asked from here (its quitting is that)
     this.pingMs = null;
     this.lastSnap = null;
     this.summary = null;
@@ -138,6 +139,7 @@ export class Viewer {
     this._wireShape();
 
     this._applyStatus({ locked: this.ready.locked, input: this.ready.input });
+    this._offerUpdate(this.ready.update);
     // "fast" is Smooth's old name (a Mac or a saved choice from before may still say it).
     const q = choiceOf(this.prefs.get('quality'));
     this.$('tbQuality').value = q in QUALITY && !this.guest ? q : choiceOf(this.ready.quality);
@@ -332,9 +334,51 @@ export class Viewer {
       } else {
         this.banners.hide('fit');
       }
+    } else if (m.t === 'update') {
+      this._updateStarted(m);
     } else if (m.t === 'error') {
       const e = errorMessage(m.code, m.message);
       this.banners.show('error', { kind: 'bad', icon: 'warn', title: e.title + '.', body: e.body });
+    }
+  }
+
+  // A newer Perch for this Mac ('ready' says: {version, restart}). With automatic updates off (the default) the Mac
+  // otherwise stays on the version it was installed with until someone is at it. Two taps: the session ends while
+  // Perch updates.
+  _offerUpdate(u, sure = false) {
+    if (this.guest || !u || typeof u.version !== 'string' || !/^[0-9][0-9A-Za-z.+-]{0,30}$/.test(u.version)) return;
+    if (sure) {
+      this.banners.show('update', { kind: 'info', icon: 'refresh',
+        title: u.restart ? 'Restart Perch now?' : 'Update Perch now?',
+        body: u.restart ? 'This session ends for a few seconds while Perch restarts.' : 'This session ends while Perch updates, about a minute.',
+        action: { label: u.restart ? 'Restart' : 'Update now', onClick: () => this._askUpdate(u) }, dismissible: true });
+      return;
+    }
+    this.banners.show('update', { kind: 'info', icon: 'refresh',
+      title: u.restart ? `Perch ${u.version} is installed on your Mac.` : `Perch ${u.version} is out.`,
+      body: u.restart ? 'Restart Perch to finish updating.' : 'Your Mac has an older one. Update it from here.',
+      action: { label: u.restart ? 'Restart Perch' : 'Update', onClick: () => this._offerUpdate(u, true) }, dismissible: true });
+  }
+
+  _askUpdate(u) {
+    if (this.over) return;
+    // (Known now: Perch may quit before its answer gets here.)
+    this.updating = { version: u.version, restart: !!u.restart };
+    this.session.send({ t: 'update' });
+    this.banners.show('update', { kind: 'info', icon: 'refresh', title: 'Starting the update…' });
+  }
+
+  // The Mac's answer to 'update'. Started: the session ends soon (Perch quits), and the ended screen says why.
+  _updateStarted(m) {
+    if (m.ok === true) {
+      this.updating = { version: typeof m.version === 'string' ? m.version.slice(0, 32) : '', restart: m.restart === true };
+      this.banners.show('update', { kind: 'info', icon: 'refresh',
+        title: this.updating.restart ? 'Perch is restarting…' : 'Perch is updating…',
+        body: this.updating.restart ? 'Reconnect in a few seconds.' : 'Reconnect in about a minute.' });
+    } else {
+      this.updating = null;
+      this.banners.show('update', { kind: 'bad', icon: 'warn', title: "Perch couldn't update.",
+        body: typeof m.message === 'string' ? m.message.slice(0, 200) : '', dismissible: true });
     }
   }
 

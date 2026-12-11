@@ -11,7 +11,7 @@ import { signIn, loadOpaque, backupEarly } from './signin.js';
 import { Screens } from './screens.js';
 import { getAssertion, webauthnAvailable, webauthnErrorKind } from './passkey.js';
 import { prepareQuick, quickRequest } from './quick.js';
-import { failureMessage, messageFor } from './messages.js';
+import { failureMessage, messageFor, updatingMessage } from './messages.js';
 import { fillIcons, icon } from './icons.js';
 import { openInBlankTab } from '../blank.js';
 import { Viewer } from '../viewer/viewer.js';
@@ -513,7 +513,9 @@ function startViewer(app, conn, hi, ready, again) {
   conn.onclose = (err) => {
     if (app.conn === conn) app.conn = null;
     if (err.kind === 'bye' && err.reason === 'removed' && again.mac) app.macs.forget(again.mac.hostId);
-    const m = messageFor(err, again.route);
+    // (Roost quitting to update, as asked from this viewer: said as that.)
+    const updating = viewer.updating && (err.kind === 'lost' || (err.kind === 'bye' && err.reason === 'quit'));
+    const m = updating ? updatingMessage(viewer.updating) : messageFor(err, again.route);
     viewer.ended(m, { canReconnect: m.action !== 'home' && !(err.kind === 'bye' && err.reason === 'removed') });
   };
   viewer.mount();

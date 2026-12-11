@@ -539,7 +539,37 @@ export class Controller {
       quality, audio: true, input: !!this.permissions.accessibility, locked: !!this.locked,
       ...(this.workerRelay.base ? { relay: this.workerRelay.base } : {}),
       levels: this.levels(),
+      ...(this.updateOffer() ? { update: this.updateOffer() } : {}),
     };
+  }
+
+  // What the owner's viewer may offer to do from afar (session 'update'): restart into a newer copy already on disk,
+  // or install the newest release. With automatic updates off (the default) a Mac otherwise stays on the version it
+  // was installed with until someone is at it, and none of what was made faster since reaches it (the owner's Mac ran
+  // 0.4.18 while 0.4.25 was out, December 2026). Only a copy signed like this one is restarted into: Screen Recording
+  // and Accessibility belong to the signer, and can't be given back from afar.
+  updateOffer() {
+    if (this.installed?.version) return this.installed.sameSigner === true ? { version: this.installed.version, restart: true } : null;
+    if (this.update?.version && this.updater?.installUpdate) return { version: this.update.version };
+    return null;
+  }
+
+  // The signed-in owner asked for it from the viewer. Perch quits and opens again, which ends the session: the viewer
+  // signs in again once it is back.
+  async updateFromViewer(session) {
+    const offer = this.updateOffer();
+    if (!offer) throw new Error('There is no update to install.');
+    const who = session.label || 'a viewer';
+    if (offer.restart) {
+      this.store.activity('settings', `Perch restarted to finish updating to ${offer.version} (asked for by ${who})`);
+      this.log.info(`restarting into ${offer.version}, asked for by the viewer`);
+      this.app.command('relaunch', {});
+      return offer;
+    }
+    this.store.activity('settings', `Updating to Perch ${offer.version} (asked for by ${who})`);
+    this.log.info(`updating to ${offer.version}, asked for by the viewer`);
+    await this.installUpdate();
+    return offer;
   }
 
   // Whoever sets the picture's size and bitrate: the owner's own viewer, or else the first guest.
