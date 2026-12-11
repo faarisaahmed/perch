@@ -14,19 +14,20 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'bf6209a9ce490007',
+    'version': 'bf4c5f13708f1c9b',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
       'img/apple-touch-icon.png': '0b462695cbc92f58',
       'js/connect.js': '90ff2068fd7a412e',
-      'js/ui/app.js': '7232b22b67c42d4d',
+      'js/ui/app.js': 'f34ecbfe09a94b1c',
       'js/ui/env.js': '1d181bcf8ad24ce3',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
       'js/ui/prefs.js': 'b6a2edab6607529e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '96c396551c7b1374',
-      'js/ui/connection.js': '19b454783d3dba92',
+      'js/ui/connection.js': 'aa945e9cf59932f1',
+      'js/ui/nearby.js': '5fe2dd63d3a473e1',
       'js/ui/signin.js': '135db4dc45a0ab86',
       'js/ui/screens.js': 'be74215157d4ecd9',
       'js/ui/passkey.js': '542a1e96312b18e7',
@@ -71,19 +72,20 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'ee9c35ea236bacd7',
+    'version': '5f94fd38972a6af9',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
       'windows/js/connect.js': '379c1c8f6cedcb4d',
-      'windows/js/ui/app.js': '387e1bdef810d76d',
+      'windows/js/ui/app.js': '86c771f5016603a0',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
       'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '9aad8da10f03e2af',
-      'windows/js/ui/connection.js': 'ebb4ee4e61a191e1',
+      'windows/js/ui/connection.js': '34130c5329c6fda9',
+      'windows/js/ui/nearby.js': '5fe2dd63d3a473e1',
       'windows/js/ui/signin.js': '5a9bf865c44673a4',
       'windows/js/ui/screens.js': '6660e2fdbf3f6408',
       'windows/js/ui/passkey.js': 'd9f5eb50957f1069',

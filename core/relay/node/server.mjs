@@ -1,7 +1,7 @@
 // The relay as a plain Node.js server (for Perch and Roost alike): the same protocol as the Cloudflare Worker (../src/index.js), for running
 // on your own computer behind a tunnel (for example zrok) as a second relay. See README.md.
 //
-//   GET  /v1/info                         {perch: "relay", roost: "relay", v, claimed}  (each project checks its own)
+//   GET  /v1/info                         {perch: "relay", roost: "relay", v, claimed, ip}  (each project checks its own)
 //   POST /v1/claim  {secret}              the first computer to call this owns the relay (or RELAY_SECRET, if set)
 //   GET  /v1/check?auth=…                 200 when auth = HMAC(secret, "perch relay check v1")
 //   GET  /v1/room/<room>?role=mac&auth=…  WebSocket; auth = HMAC(secret, "perch relay room v1" ‖ room)
@@ -161,7 +161,11 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://relay');
     const path = url.pathname;
-    if (path === '/v1/info') return json(res, { perch: 'relay', roost: 'relay', v: VERSION, claimed: !!(await ownerSecret()) });
+    if (path === '/v1/info') {
+      // ip: the caller's public address, as the tunnel in front of this relay saw it (Cloudflare's, then zrok's).
+      const fwd = req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+      return json(res, { perch: 'relay', roost: 'relay', v: VERSION, claimed: !!(await ownerSecret()), ip: fwd || undefined });
+    }
     if (path === '/v1/public') return json(res, { url: publicUrl });
     if (path === '/v1/claim' && req.method === 'POST') {
       if (FIXED_SECRET) return json(res, { ok: false, error: 'This relay has a fixed secret (RELAY_SECRET).' }, 409);

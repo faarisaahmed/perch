@@ -20,6 +20,7 @@ import { readOffer, makeAnswer, newEcdh, sessionKeys, roomUrl, Channel as RelayC
 import { RelayMedia, relayMediaSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
+import { sameNetwork } from './nearby.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
 } from '../shared/rendezvous.js';
@@ -47,6 +48,12 @@ const GATHER_RELAY_MAX_MS = 6000;      // ...longer when the Mac sent a relay: r
 // address). Measured: public addresses in 15–55 ms, "complete" at 120–140 ms, and all of 3 s where a server is slow.
 const GATHER_ENOUGH_GRACE_MS = 50;
 const HI_TIMEOUT_MS = 20000;           // from answer sent to the Mac's hi on the control channel
+// Gone direct on the PC's own network with no public address (nearby.js): there the hi comes in well under a second,
+// so after this the relay is tried instead, not after HI_TIMEOUT_MS (a guest Wi-Fi that keeps devices apart).
+const NEAR_HI_TIMEOUT_MS = 5000;
+// How long the answer may wait for this browser's public address from the relay (asked for at the start of the
+// sign-in, so it is almost always there already).
+const NEAR_WAIT_MS = 400;
 const LOST_AFTER_MS = 8000;            // "disconnected" this long counts as lost
 const POINTER_BACKLOG = 64 * 1024;     // drop pointer moves while this much is still waiting to go out
 
@@ -112,14 +119,15 @@ export class Connection {
   constructor({ route, hostId, sigKey, macName, pairId, guestId = null, guestSecret = null, label, brokers, iceServers, pin = null,
     certificate = null, log = () => {}, onStage = () => {}, PeerConnection = globalThis.RTCPeerConnection,
     transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null,
-    blockedBefore = false, onNetwork = () => {}, rendezvous = null }) {
+    blockedBefore = false, onNetwork = () => {}, rendezvous = null, publicAddress = null }) {
     // early: {hello(), offer(first)} for a sign-in that starts at the meeting point (signin.js backupEarly): more for the
     // hello, and a look at the offer before connecting that may throw (a wrong password), which cancels with the PC.
     Object.assign(this, { route, hostId, sigKey, macName, pairId, guestId, guestSecret, label, brokers, iceServers, pin, certificate,
-      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork, rendezvous });
+      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork, rendezvous, publicAddress });
     // rendezvous: broker connections already made for this sign-in (ui/warm.js), to use instead of connecting now.
     // blockedBefore: the last sign-in found this network blocking direct connections; onNetwork(blocked) is told what
-    // this one found, for the next.
+    // this one found, for the next. publicAddress: a promise of this browser's public address, as the PC's relay
+    // sees it (nearby.js), or null.
     this.sid = toB64url(randomBytes(16));
     this.rdv = null;
     this.pc = null;
@@ -229,7 +237,7 @@ export class Connection {
       await this._answerRelay();
     } else {
       await this._answer({ whileGathering: early });
-      if (this.relayOffer && this.transport === 'auto' && looksBlocked(this.answerSdp, this.iceServers)) {
+      if (this.relayOffer && this.transport === 'auto' && looksBlocked(this.answerSdp, this.iceServers) && !(await this._nearby())) {
         // Not even a STUN server answered: this network blocks what WebRTC needs. Don't wait for it to fail.
         this.log('this network seems to block direct connections: using the PC’s Worker relay');
         this.relayWhy = { reason: 'blocked', cands: candidateCounts(this.answerSdp) };
@@ -247,7 +255,7 @@ export class Connection {
     else this._closeEarlyRelay();
 
     this.onStage('checking');
-    const hi = await this.next(['hi'], HI_TIMEOUT_MS, 'webrtc');
+    const hi = await this.next(['hi'], this.near ? NEAR_HI_TIMEOUT_MS : HI_TIMEOUT_MS, 'webrtc');
     // The rendezvous has done its job; don't keep three WebSockets open for the whole session.
     this.rdv.close();
     this.rdv = null;
@@ -413,6 +421,18 @@ export class Connection {
     await gathered;
     this._check();
     this.answerSdp = pc.localDescription.sdp;
+  }
+
+  // No public address turned up, but this browser is on the PC's own network (its public address, as the relay
+  // saw it, is the PC's): a direct connection needs none there, so don't go by the relay.
+  async _nearby() {
+    if (!this.publicAddress) return false;
+    const ip = await Promise.race([this.publicAddress, new Promise(r => setTimeout(r, NEAR_WAIT_MS, null))]).catch(() => null);
+    this._check();
+    if (!sameNetwork(ip, this.offerSdp)) return false;
+    this.near = true;
+    this.log('no public address turned up, but this is the PC’s own network: connecting directly');
+    return true;
   }
 
   // --- the Worker relay ---

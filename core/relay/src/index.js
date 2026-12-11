@@ -5,7 +5,8 @@
 // names for each connection. Everything in them is end-to-end encrypted by the project (site/js/shared/wsrelay.js), so this
 // Worker can't see the screen, the sound, the sign-in or the input.
 //
-//   GET  /v1/info                         {perch: "relay", roost: "relay", v, claimed}  (each project checks its own)
+//   GET  /v1/info                         {perch: "relay", roost: "relay", v, claimed, ip}  (each project checks its own;
+//                                         ip: the caller's public address)
 //   POST /v1/claim  {secret}              the first computer to call this owns the relay (or RELAY_SECRET, if set)
 //   GET  /v1/check?auth=…                 200 when auth = HMAC(secret, "perch relay check v1")
 //   GET  /v1/room/<room>?role=mac&auth=…  WebSocket; auth = HMAC(secret, "perch relay room v1" ‖ room)
@@ -301,7 +302,10 @@ export default {
 
     if (path === '/v1/info') {
       const secret = await ownerSecret(env);
-      return json({ perch: 'relay', roost: 'relay', v: VERSION, claimed: !!secret });
+      // ip: the address this request came from, so a page can tell it is on its computer's own network (and connect
+      // directly, not through here) when no STUN answer came in time (site/js/ui/nearby.js).
+      const ip = request.headers.get('CF-Connecting-IP') || undefined;
+      return json({ perch: 'relay', roost: 'relay', v: VERSION, claimed: !!secret, ip });
     }
 
     if (path === '/v1/claim' && request.method === 'POST') {

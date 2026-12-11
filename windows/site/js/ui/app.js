@@ -6,6 +6,7 @@ import { Prefs } from './prefs.js';
 import { deviceLabel, isAppleDevice, isTouchFirst, passkeyFriendly, platformAuthenticatorAvailable } from './device.js';
 import { parsePairHash, parseGuestHash, parseUserHandle } from './pairlink.js';
 import { Connection, RoostError } from './connection.js';
+import { publicAddress } from './nearby.js';
 import { signIn, loadOpaque, backupEarly } from './signin.js';
 import { Screens } from './screens.js';
 import { getAssertion, webauthnAvailable, webauthnErrorKind } from './passkey.js';
@@ -317,6 +318,10 @@ async function runSession(app, target) {
   const known = named && relayBase(named, { allowLocal: env.allowLocalRelay }) === named ? relayBroker(named) : null;
   const brokers = [...new Set([own, known, ...env.brokers].filter(Boolean))];
   const rendezvous = app.warm.take(brokers);
+  // This browser's public address, as the relay serving this page sees it, asked for now: a sign-in that finds no
+  // public address can still go direct on the PC's own network (nearby.js), and by the time the answer is made this
+  // is in. (Only this page's own relay: the page may fetch from its own address alone.)
+  const publicAddr = own ? publicAddress(location.origin) : null;
   // Backup sign-in: the password is checked at the meeting point, before connecting (signin.js backupEarly). If the
   // password library can't be had right now, it is checked over the connection instead, as before.
   const early = route === 'backup' && target.password
@@ -329,7 +334,7 @@ async function runSession(app, target) {
     certificate: target.quick?.cert ?? null,
     brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
     transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
-    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, rendezvous,
+    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, rendezvous, publicAddress: publicAddr,
     onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
   });
   app.conn = conn;
