@@ -26,7 +26,7 @@ const BYE_TEXT = {
   'signed-in-elsewhere': 'another device signed in', paused: 'Perch was paused', quit: 'Perch quit', idle: 'no input for a while',
   removed: 'the device was removed', disconnected: 'disconnected', bye: 'the viewer left', denied: 'sign-in refused',
 };
-const CAPTURE_ERRORS = ['no-screen-permission', 'capture-failed'];
+const CAPTURE_ERRORS = ['no-screen-permission', 'capture-failed', 'lid-closed'];
 const MAX_GUESTS = 3;
 // Finishing updates by itself (tick()): only once nobody has been connected, signing in, pairing or holding a guest
 // link for this long; a restart that didn't take isn't tried again for the same version for half an hour, an update

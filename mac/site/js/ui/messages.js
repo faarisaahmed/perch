@@ -154,6 +154,10 @@ export function errorMessage(code, text) {
     case 'no-screen-permission':
       return msg("Your Mac hasn't allowed screen recording",
         'On the Mac, open System Settings › Privacy & Security › Screen & System Audio Recording (just “Screen Recording” on older macOS), turn on Perch, then reconnect.');
+    case 'lid-closed':
+      // (An older page shows the Mac's own words for it: "Something went wrong on your Mac", then the text.)
+      return msg("Your Mac's lid is closed",
+        'With the lid closed and no other display connected, macOS turns the screen off, so there is nothing to show. Open the lid, or connect a display (an HDMI dummy plug works too). Perch keeps the Mac awake either way.');
     case 'capture-failed':
       return msg("Your Mac couldn't share its screen",
         'Try reconnecting. If it keeps happening, quit Perch on the Mac and open it again.');

@@ -1,39 +1,17 @@
 // The connect page's first script. It has no imports on purpose, so nothing else runs before this check.
 //
-// Perch must never run inside another website's frame: that site could lay invisible buttons over ours, or watch and
-// steer the session. GitHub Pages can't send a frame-blocking header (and CSP frame-ancestors doesn't work from a
-// <meta> tag), so the page checks for itself:
-//   - every frame around this page must be readable from here, which only same-origin ones are (our own about:blank
-//     and blob: tabs, made by js/blank.js or by About:Blank Lab on just-rice.github.io, are);
-//   - a sandboxed frame without allow-same-origin has the opaque origin 'null' and is refused too.
+// Perch runs inside any page that frames it, so a launcher can hold it: another website, a local .html file, or an
+// about:blank or blob: tab made by a launcher (js/blank.js, About:Blank Lab and the like). The parent's address doesn't
+// matter, so a file:// page or an about:blank tab with an opaque origin works too.
+//
+// The one frame it refuses is a sandboxed one without allow-same-origin: that gives Perch itself the opaque origin
+// 'null', where it can't keep anything or sign in. Inside another site, passkeys don't work (the Mac refuses passkeys
+// made inside a cross-origin frame, so another page can't use them); the backup password does. Remembered computers
+// aren't shared with the top-level site either, since browsers keep a frame's storage apart.
 // The rest of the page (js/ui/app.js) is only loaded once the check passes.
 
-// Perch may also run inside a launcher made with Google Sites' "Embed code" (e.g. one that opens Perch in an
-// about:blank tab). Those embeds are served from the addresses below, which every Google Site shares, so this trusts
-// any Google Site. Only Chrome-based browsers list the frames' origins (location.ancestorOrigins); elsewhere such a
-// launcher is still refused. Passkeys don't work there (the Mac refuses cross-origin passkeys); the backup password does.
-const TRUSTED_FRAMERS = [/^https:\/\/sites\.google\.com$/, /^https:\/\/[a-z0-9-]+\.googleusercontent\.com$/];
-
-function trustedFramers() {
-  const list = location.ancestorOrigins;
-  if (!list || list.length === 0) return false;
-  return Array.from(list).every(o => o === window.origin || TRUSTED_FRAMERS.some(re => re.test(o)));
-}
-
 function allowedHere() {
-  if (window.origin === 'null') return false;
-  if (window !== window.top && trustedFramers()) return true;
-  try {
-    let w = window;
-    while (w !== w.top) {
-      w = w.parent;
-      // Both of these throw a SecurityError for a window on another origin.
-      if (typeof w.location.href !== 'string' || w.origin !== window.origin) return false;
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  return window.origin !== 'null';
 }
 
 function refuse() {
@@ -45,7 +23,7 @@ function refuse() {
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.textContent = real ? 'just-rice.github.io/perch' : url;
-  p.replaceChildren("Perch can't run inside another website. Open it directly: ", link);
+  p.replaceChildren("Perch can't run inside a sandboxed frame. Open it directly, or let the frame keep its origin (allow-same-origin): ", link);
   document.getElementById('boot').classList.add('refused');
   document.title = 'Perch: open it directly';
 }

@@ -1,4 +1,5 @@
-// The connect page refuses to run inside another website's frame, and keeps working in Roost's own about:blank and
+// The connect page runs inside any page's frame (another website, a local file, a launcher), refuses only an
+// opaque-origin sandbox, and keeps working in Roost's own about:blank and
 // blob: tabs (js/blank.js, the front page, About:Blank Lab-style launchers). Headless Chrome, real clicks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,23 +47,22 @@ test('opened directly: runs', async () => {
   await page.close();
 });
 
-test('inside a frame on another website: refused, with a link to open Roost directly', async () => {
+test('inside a frame on another website: works, so any page can launch Roost', async () => {
   const src = stack.connectUrl();
   const page = await openPage(stack, `${stack.otherOrigin}__test/framer.html?src=${encodeURIComponent(src)}`);
   const st = await frameState(page, '/connect.html');
-  assert.equal(st.refused, true, JSON.stringify(st));
-  assert.equal(st.home, false);
-  assert.match(st.text, /^Roost can't run inside another website\. Open it directly:/);
-  assert.equal(st.link, src.split('#')[0]);
-  await page.shot('frame-guard-refused-desktop-light');
+  assert.equal(st.refused, false, JSON.stringify(st));
+  assert.equal(st.home, true);
+  assert.equal(st.top, false);
   await page.close();
 });
 
-test('inside our own frame that is itself inside another website: refused (the guard checks every level)', async () => {
+test('inside our own frame that is itself inside another website: works', async () => {
   const inner = `${stack.base}__test/inner.html?src=${encodeURIComponent(stack.connectUrl())}`;
   const page = await openPage(stack, `${stack.otherOrigin}__test/framer.html?src=${encodeURIComponent(inner)}`);
   const st = await frameState(page, '/connect.html');
-  assert.equal(st.refused, true, JSON.stringify(st));
+  assert.equal(st.refused, false, JSON.stringify(st));
+  assert.equal(st.home, true);
   await page.close();
 });
 
@@ -71,6 +71,8 @@ test('inside a sandboxed frame (opaque origin), even on our own site: refused', 
   const st = await frameState(page, '/connect.html');
   assert.equal(st.origin, 'null');
   assert.equal(st.refused, true, JSON.stringify(st));
+  assert.match(st.text, /^Roost can't run inside a sandboxed frame\./);
+  await page.shot('frame-guard-refused-desktop-light');
   await page.close();
 });
 

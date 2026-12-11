@@ -14,12 +14,12 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '09053559ab0027ac',
+    'version': '7bc00b81705a9a32',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
       'img/apple-touch-icon.png': '0b462695cbc92f58',
-      'js/connect.js': '90ff2068fd7a412e',
+      'js/connect.js': 'b53b04c02fef0253',
       'js/ui/app.js': 'f34ecbfe09a94b1c',
       'js/ui/env.js': '1d181bcf8ad24ce3',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
@@ -32,7 +32,7 @@ const PAGES = {
       'js/ui/screens.js': 'be74215157d4ecd9',
       'js/ui/passkey.js': '542a1e96312b18e7',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
-      'js/ui/messages.js': '57441a97efa81f32',
+      'js/ui/messages.js': '7c981e82bcaac03e',
       'js/ui/icons.js': '56100b5ee9e5faac',
       'js/blank.js': '5e5a8efe7b050cea',
       'js/viewer/viewer.js': '80c6e99133bd00ac',
@@ -73,12 +73,12 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '0c3e0e7e0e130e63',
+    'version': '62209f14566f10ef',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
-      'windows/js/connect.js': '379c1c8f6cedcb4d',
+      'windows/js/connect.js': '6eb45117cf16950d',
       'windows/js/ui/app.js': '86c771f5016603a0',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',

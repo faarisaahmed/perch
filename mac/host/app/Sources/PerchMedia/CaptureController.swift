@@ -615,7 +615,12 @@ public final class CaptureController: @unchecked Sendable {
     private func start(_ request: CaptureRequest, generation gen: Int) async {
         guard isLatest(gen) else { return }
         guard var display = Displays.find(request.displayID, synthetic: synthetic) else {
-            onEvent?(["e": "capture-error", "code": "capture-failed", "message": "This Mac has no display to capture."])
+            if !synthetic && Displays.lidClosed {
+                onEvent?(["e": "capture-error", "code": "lid-closed",
+                          "message": "The Mac's lid is closed and no other display is connected, so its screen is off."])
+            } else {
+                onEvent?(["e": "capture-error", "code": "capture-failed", "message": "This Mac has no display to capture."])
+            }
             return
         }
         if let wanted = request.displayID, wanted != display.id {

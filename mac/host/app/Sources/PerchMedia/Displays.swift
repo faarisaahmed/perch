@@ -3,6 +3,7 @@
 import Foundation
 import CoreGraphics
 import AppKit
+import IOKit
 
 public struct DisplayInfo: Equatable {
     public let id: UInt32
@@ -40,9 +41,14 @@ public enum Displays {
         guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [] }
         let screenNames = names ? Self.screenNames() : [:]
         let main = CGMainDisplayID()
+        let lid = lidClosed
         return ids.prefix(Int(count)).compactMap { id in
             // Switched off (but still plugged in): nothing to show.
             if CGDisplayIsActive(id) == 0 && CGDisplayIsAsleep(id) == 0 { return nil }
+            // A MacBook's own screen with the lid closed: asleep, and no waking it. Left in, it stayed the main
+            // display, so every sign-in waited 10 s for it to wake and then failed, even with another screen there
+            // to show (host.log, December 2026, a MacBook kept awake with its lid shut).
+            if lid && CGDisplayIsBuiltin(id) != 0 && CGDisplayIsActive(id) == 0 { return nil }
             // A display mirroring another shows the same picture; list only the one it mirrors.
             if CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay { return nil }
             let b = CGDisplayBounds(id)
@@ -51,6 +57,15 @@ public enum Displays {
             return DisplayInfo(id: id, name: screenNames[id] ?? (id == main ? "Main display" : "Display \(id)"),
                                bounds: b, pixelWidth: pw, pixelHeight: ph, isMain: id == main)
         }
+    }
+
+    /// Whether a MacBook's lid is closed (IOPMrootDomain's AppleClamshellState). False on a Mac without a lid.
+    public static var lidClosed: Bool {
+        let root = IOServiceGetMatchingService(0, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        let v = IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        return (v as? Bool) ?? false
     }
 
     public static func list(synthetic: Bool, names: Bool = false) -> [DisplayInfo] {
