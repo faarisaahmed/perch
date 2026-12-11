@@ -1,7 +1,7 @@
 // Sign-in checks with real WebAuthn responses (software ES256 authenticator), pairing links, TOTP and OPAQUE.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -14,13 +14,14 @@ import { SoftAuthenticator, FLAG } from './soft-authenticator.mjs';
 import { toB64url, fromB64url, equalBytes } from '../../../site/js/shared/bytes.js';
 import { bindProof } from '../../../site/js/shared/bind.js';
 import { APP_ORIGIN, RP_ID, CONNECT_URL, PAIR_TTL_MS } from '../../../site/js/shared/proto.js';
+import { tempDir } from './tmp.mjs';
 
 const config = { origins: [APP_ORIGIN], rpId: RP_ID, site: CONNECT_URL };
 const homes = [];
 test.after(() => { for (const h of homes) rmSync(h, { recursive: true, force: true }); });
 
 async function setup({ withTotp = true } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'perch-auth-'));
+  const home = tempDir('perch-auth-');
   homes.push(home);
   const store = await Store.open({ home, secrets: 'file' });
   let clock = 1_800_000_000_000;
@@ -360,10 +361,9 @@ test('extra sites: accepted only once added, each with passkeys of its own', asy
 test('a Mac with its own relay Worker: new pairing links point at the relay\u2019s site; older devices keep theirs', async () => {
   const { Auth } = await import('../src/auth.mjs');
   const { Store } = await import('../src/store.mjs');
-  const { mkdtempSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const store = await Store.open({ home: mkdtempSync(join(tmpdir(), 'perch-worker-site-')), secrets: 'file' });
+  const store = await Store.open({ home: tempDir('perch-worker-site-'), secrets: 'file' });
   const config = { origins: ['https://just-rice.github.io'], rpId: 'just-rice.github.io', site: 'https://just-rice.github.io/perch/connect.html' };
   const auth = new Auth({ store, config });
   await auth.init();

@@ -4,7 +4,6 @@
 // runs the real one.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
@@ -13,9 +12,10 @@ import { WorkerRelay, WsPeer, WsMediaSender, openEarly, relayDay, RELAY_60_BUDGE
 import { Session } from '../src/session.mjs';
 import { FpsGovernor } from '../src/media.mjs';
 import * as W from '../../../site/js/shared/wsrelay.js';
+import { tempDir } from './tmp.mjs';
 
 const BASE = 'https://perch-relay.someone.workers.dev';
-const store = async () => Store.open({ home: mkdtempSync(join(tmpdir(), 'perch-wsrelay-')), secrets: 'file' });
+const store = async () => Store.open({ home: tempDir('perch-wsrelay-'), secrets: 'file' });
 
 // A stand-in relay Worker: /v1/info, /v1/claim, /v1/check, with the same rules as relay/src/index.js.
 function fakeWorker({ claimedBy = null, down = false, notPerch = false } = {}) {

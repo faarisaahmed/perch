@@ -2,9 +2,10 @@
 // starting the install script (with a fake spawn, never for real). Run: node --test test/updater.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tempDir } from './tmp.mjs';
 import {
   checkForUpdate, installUpdate, installCommand, installedVersion, powershellPath, parseVersion, compareVersions,
   RELEASES_API, INSTALL_SCRIPT_URL,
@@ -179,7 +180,7 @@ test('Windows PowerShell is started by its full path when Windows says where it 
 });
 
 test('the install script: install.ps1 from the installed copy, or else from the website', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'roost-install-'));
+  const dir = tempDir('roost-install-');
   const local = join(dir, 'install.ps1');
   const withIt = installCommand({ installDir: dir, env: WIN_ENV, exists: p => p === local });
   assert.deepEqual(withIt, {
@@ -234,7 +235,7 @@ test('installUpdate copes with whatever the caller hands it', () => {
 });
 
 test('the version on disk comes from the install folder\'s VERSION file', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'roost-version-'));
+  const dir = tempDir('roost-version-');
   assert.equal(await installedVersion(dir), null, 'no VERSION file (yet)');
   writeFileSync(join(dir, 'VERSION'), '0.2.1\r\n');
   assert.equal(await installedVersion(dir), '0.2.1');

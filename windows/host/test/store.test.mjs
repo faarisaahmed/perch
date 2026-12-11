@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { statSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, DpapiSecrets, DPAPI_FILE } from '../src/store.mjs';
 import { lockedFor, recordFailure, recordSuccess, freshLimit, MAX_FAILS } from '../src/limits.mjs';
 import { MAC_NAME_RE } from '../../site/js/shared/rendezvous.js';
+import { tempDir } from './tmp.mjs';
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'roost-store-'));
+const tmp = () => tempDir('roost-store-');
 
 test('a new store makes an identity and keeps it across reopening', async () => {
   const home = tmp();
@@ -98,7 +99,7 @@ if (verb === 'read') {
 `;
 
 function fakeRoostExe() {
-  const dir = mkdtempSync(join(tmpdir(), 'roost-exe-'));
+  const dir = tempDir('roost-exe-');
   const exe = join(dir, 'roost.exe.mjs');
   writeFileSync(exe, FAKE_EXE);
   // Runs the "exe" with node: execFile(exe, args) becomes execFile(node, [exe, ...args]).

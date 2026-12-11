@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, readFileSync } from 'node:fs';
+import { statSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
 import { lockedFor, recordFailure, recordSuccess, freshLimit, MAX_FAILS } from '../src/limits.mjs';
 import { MAC_NAME_RE } from '../../../site/js/shared/rendezvous.js';
+import { tempDir } from './tmp.mjs';
 
-const tmp = () => mkdtempSync(join(tmpdir(), 'perch-store-'));
+const tmp = () => tempDir('perch-store-');
 
 test('a new store makes an identity and keeps it across reopening', async () => {
   const home = tmp();

@@ -9,6 +9,34 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function randomPort() { return 20000 + Math.floor(Math.random() * 30000); }
 
+// A test run that is killed (a timeout, Ctrl-C, a stopped task) never gets to close() its Chrome, which then ran on
+// for days: 15 headless Chromes left on the developer's Mac, 20-130 minutes of CPU each, on battery (December 2026).
+// So Chrome goes when this process does: at once on a normal exit or a signal, and otherwise (SIGKILL) a tiny
+// watcher notices within a second or two and closes it (and its throwaway profile).
+const launched = new Set();
+let guarded = false;
+function outliveGuard(proc, dir) {
+  launched.add(proc);
+  proc.once('exit', () => launched.delete(proc));
+  if (!guarded) {
+    guarded = true;
+    process.once('exit', () => { for (const p of launched) try { p.kill('SIGKILL'); } catch {} });
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      process.once(sig, () => {
+        for (const p of launched) try { p.kill('SIGKILL'); } catch {}
+        process.kill(process.pid, sig); // then as the signal would have done
+      });
+    }
+  }
+  if (process.platform === 'win32' || !proc.pid) return;
+  const rm = dir ? `; rm -rf '${dir.replace(/'/g, "'\\''")}'` : '';
+  const watch = spawn('/bin/sh', ['-c',
+    `while kill -0 ${process.pid} 2>/dev/null && kill -0 ${proc.pid} 2>/dev/null; do sleep 1; done; ` +
+    `if kill -0 ${proc.pid} 2>/dev/null; then kill ${proc.pid}; sleep 3; kill -9 ${proc.pid} 2>/dev/null; fi${rm}`],
+  { detached: true, stdio: 'ignore' });
+  watch.unref();
+}
+
 export async function launchChrome({ port = randomPort(), userDataDir, extraArgs = [], baseDir } = {}) {
   const dir = userDataDir || mkdtempSync(path.join(baseDir || tmpdir(), 'chrome-prof-'));
   const args = [
@@ -24,6 +52,7 @@ export async function launchChrome({ port = randomPort(), userDataDir, extraArgs
     'about:blank',
   ];
   const proc = spawn(CHROME, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  outliveGuard(proc, userDataDir ? null : dir);
   let stderr = '';
   proc.stderr.on('data', (d) => { stderr += d; if (stderr.length > 20000) stderr = stderr.slice(-10000); });
   let version;

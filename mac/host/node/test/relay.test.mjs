@@ -2,12 +2,12 @@
 // both sides run on relay settings (site/js/shared/relay.js). Cloudflare itself is replaced by a stand-in fetch.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
 import { Relay } from '../src/relay.mjs';
 import { cleanIceServers, hasRelay } from '../../../site/js/shared/relay.js';
+import { tempDir } from './tmp.mjs';
 
 const KEY = { keyId: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', apiToken: 'tok_' + 'x'.repeat(60) };
 const CLOUDFLARE = {
@@ -29,7 +29,7 @@ function fakeCloudflare({ status = 201, body = CLOUDFLARE, fail = false } = {}) 
   return { calls, fetchImpl };
 }
 
-const store = async () => Store.open({ home: mkdtempSync(join(tmpdir(), 'perch-relay-')), secrets: 'file' });
+const store = async () => Store.open({ home: tempDir('perch-relay-'), secrets: 'file' });
 
 test('saving a key checks it with Cloudflare first, keeps the token secret, and hands out relay logins', async () => {
   const s = await store();

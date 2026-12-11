@@ -210,6 +210,8 @@ mod tests {
         assert_eq!((pic.width, pic.height), (320, 180));
         let t = Instant::now();
         assert!(s.next(&mut pic, Duration::from_millis(100)).unwrap());
-        assert!(t.elapsed() <= Duration::from_millis(60));
+        // The next frame comes a frame's time later (33 ms), not at the 100 ms limit. (60 ms was too tight for a busy
+        // CI machine, whose Windows timers can run a whole 15.6 ms tick late more than once: 27/28 on arm64, December 2026.)
+        assert!(t.elapsed() < Duration::from_millis(95));
     }
 }
