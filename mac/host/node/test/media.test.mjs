@@ -731,7 +731,7 @@ test('sender: loss is judged over at least 50 packets, from the reports\' runnin
   m.stop();
 });
 
-test('picture size: steps down when the link can\'t carry it, back up slowly, never past the viewer\'s screen', () => {
+test('picture size: steps down when the link can\'t carry it, back up without flapping, never past the viewer\'s screen', () => {
   assert.equal(ladderAtLeast(1170), 1280);
   assert.equal(ladderAtLeast(1920), 1920);
   assert.equal(ladderAtLeast(5000), 2880);
@@ -747,18 +747,32 @@ test('picture size: steps down when the link can\'t carry it, back up slowly, ne
   assert.equal(g.update(1000, 1920), undefined);
   assert.equal(g.update(600, 1920), undefined);
   assert.equal(g.update(600, 1920), 960);
-  // Back up one step at a time, only after five good readings in a row with room to spare.
-  for (let i = 0; i < 4; i++) assert.equal(g.update(6000, 1920), undefined);
-  assert.equal(g.update(6000, 1920), 1280);
-  for (let i = 0; i < 4; i++) g.update(6000, 1920);
-  assert.equal(g.update(6000, 1920), 1600);
-  for (let i = 0; i < 4; i++) g.update(6000, 1920);
-  assert.equal(g.update(6000, 1920), null, 'at the top again: no limit');
+  // Back up after three good readings in a row with room to spare, straight to the largest size that has it.
+  for (let i = 0; i < 2; i++) assert.equal(g.update(6000, 1920), undefined);
+  assert.equal(g.update(6000, 1920), null, 'at the top again: no limit, not one step at a time');
+  // Down again soon after that step up: the link is dipping, so five readings before the next step up.
+  g.update(1000, 1920);
+  assert.equal(g.update(1000, 1920), 1280);
+  for (let i = 0; i < 4; i++) assert.equal(g.update(2500, 1920), undefined);
+  assert.equal(g.update(2500, 1920), 1600, 'the largest with a quarter to spare at 2.5 Mbit/s');
+  // Half a minute after the last step down, three readings again.
+  for (let i = 0; i < 15; i++) g.update(1600, 1920);
+  for (let i = 0; i < 2; i++) assert.equal(g.update(6000, 1920), undefined);
+  assert.equal(g.update(6000, 1920), null);
   // Barely enough for the next size is not enough to step up (it would step straight back down).
   const h = new ResolutionGovernor();
   h.update(1000, 1920); h.update(1000, 1920);
   for (let i = 0; i < 20; i++) assert.equal(h.update(1600, 1920), undefined, 'needs a quarter to spare for 1600');
   assert.equal(h.cap, 1280);
+  // Real session (host.log 03:38, relay, iPhone): started at 300 kbit/s, so 640 wide, climbing 15% a second to
+  // 4 Mbit/s. One step at a time after five readings each, 1280 came back 24 s in; now 10 s, in one resize.
+  const p = new ResolutionGovernor();
+  let t = 300, changes = [];
+  for (let s = 0; s <= 30; s += 2, t = Math.min(4000, t * 1.15 ** 2)) {
+    const r = p.update(t, 1280);
+    if (r !== undefined) changes.push([s, r]);
+  }
+  assert.deepEqual(changes, [[2, 640], [10, null]]);
   // 60 frames a second needs half as much again.
   const f = new ResolutionGovernor({ fps: 60 });
   f.update(3000, 1920);

@@ -399,20 +399,24 @@ export function ladderAtLeast(px) {
   return EDGE_LADDER.find(e => e >= px) ?? EDGE_LADDER.at(-1);
 }
 
+const UP_CALM_READINGS = 15; // half a minute of status readings
+
 // Chooses the picture size the link can carry at full frame rate. Fed the bitrate target every couple of seconds:
-// steps down after two readings in a row say the current size needs more than the link gives, and back up one step
-// at a time only after five readings in a row with a quarter to spare, so it doesn't flap.
+// steps down after two readings in a row say the current size needs more than the link gives, and back up after
+// three readings in a row with a quarter to spare (five soon after a step down), so it doesn't flap.
 export class ResolutionGovernor {
   constructor({ fps = 30 } = {}) {
     this.setFps(fps);
     this.cap = null;   // longest edge allowed right now, or null for "no limit from the link"
     this.down = 0;
     this.up = 0;
+    this.sinceDown = Infinity; // readings since the last step down that undid a step up
+    this.raised = false;       // stepped up this session (so a step down after it is the link dipping)
   }
 
   setFps(fps) { this.factor = fps > 30 ? 1.5 : 1; }
 
-  reset() { this.cap = null; this.down = this.up = 0; }
+  reset() { this.cap = null; this.down = this.up = 0; this.sinceDown = Infinity; this.raised = false; }
 
   need(edge) { return (EDGE_NEEDS_KBPS[edge] ?? 0) * this.factor; }
 
@@ -424,10 +428,12 @@ export class ResolutionGovernor {
     const top = steps.at(-1);
     const current = Math.min(this.cap ?? top, top);
     const fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
+    this.sinceDown++;
     if (fit < current) {
       this.up = 0;
       if (++this.down < 2) return undefined;
       this.down = 0;
+      if (this.raised) this.sinceDown = 0;
       this.cap = fit;
       return this.cap;
     }
@@ -435,9 +441,14 @@ export class ResolutionGovernor {
     if (this.cap !== null && current < top) {
       const next = steps[steps.indexOf(current) + 1] ?? top;
       if (this.need(next) * 1.25 <= targetKbps) {
-        if (++this.up < 5) return undefined;
+        // Three good readings (six seconds), or five within half a minute of a step down that undid a step up, so a
+        // link that keeps dipping isn't resized (a keyframe each time) back and forth. Then straight to the largest size the link
+        // has room for, not one step at a time: a slow start climbing to 4 Mbit/s waited 10 s at each of 640 and 960.
+        if (++this.up < (this.sinceDown < UP_CALM_READINGS ? 5 : 3)) return undefined;
         this.up = 0;
-        this.cap = next >= top ? null : next;
+        this.raised = true;
+        const best = steps.filter(e => this.need(e) * 1.25 <= targetKbps).at(-1);
+        this.cap = best >= top ? null : best;
         return this.cap;
       }
     }
