@@ -32,6 +32,7 @@ const EDGE_ZONE_PX = 6;      // a tucked-away Dock comes back when the mouse tou
 const DRAG_PX = 5;           // a press on the Dock's grip that moves further than this is a drag
 const DOUBLE_ESC_MS = 600;   // Esc twice within this brings back a hidden pointer
 const PING_MS = 2000;
+const AUTO_RECONNECT_S = 3;  // a dropped connection reconnects by itself after this many seconds (once online)
 const SEEN_EVERY_MS = 20000;   // how often the viewer tells the PC what it showed (_seen)
 const MAX_CLIP = 30000; // clipboard text, either way (the PC has the same limit)
 const MAX_CLIP_IMAGE = 20 * 1024 * 1024; // clipboard pictures, either way (the PC has the same limit)
@@ -191,7 +192,8 @@ export class Viewer {
   }
 
   // The session ended (the PC said bye, the network went): freeze the picture and say what happened.
-  ended(m, { canReconnect = true } = {}) {
+  // auto: the connection dropped, and onAuto() reconnects by itself after a short countdown (which can be stopped).
+  ended(m, { canReconnect = true, auto = false, onAuto } = {}) {
     this.gone = true;
     if (this.over) return;
     this._releaseAlt();
@@ -213,10 +215,47 @@ export class Viewer {
     this.$('clipSheet').hidden = true;
     this._inviteKeyboard(null);
     this.$('endedTitle').focus();
+    this._autoReconnect(auto && canReconnect && onAuto ? onAuto : null);
+  }
+
+  _autoReconnect(go) {
+    const stop = () => { clearInterval(this.autoTimer); this.autoTick = null; };
+    stop();
+    const note = this.$('endedAuto');
+    note.hidden = !go;
+    if (!go) return;
+    this.$('endedAutoStop').onclick = () => {
+      stop();
+      note.hidden = true;
+      this.$('btnReconnect').focus();
+    };
+    // A drop not watched (away.js): straight away, once the page is in view (visibilitychange ticks at once).
+    let left = this.away.unseen() ? 0 : AUTO_RECONNECT_S;
+    const tick = () => {
+      // Offline, or out of sight: wait (trying now would only fail).
+      if (navigator.onLine === false) {
+        this.$('endedAutoText').textContent = 'Reconnecting once this device is back online.';
+        return;
+      }
+      if (document.visibilityState !== 'visible') return;
+      if (left <= 0) {
+        stop();
+        this.$('endedAutoText').textContent = 'Reconnecting…';
+        go();
+        return;
+      }
+      this.$('endedAutoText').textContent = `Reconnecting by itself in ${left}…`;
+      left--;
+    };
+    this.autoTick = tick;
+    tick();
+    if (this.autoTick) this.autoTimer = setInterval(tick, 1000);
   }
 
   destroy() {
     clearTimeout(this.probeTimer);
+    clearInterval(this.autoTimer);
+    this.autoTick = null;
     this.gone = true;
     this._letSleep();
     this._releaseAlt();
@@ -1942,6 +1981,9 @@ export class Viewer {
     $('hideCursorWrap').hidden = $('hideCursorHelp').hidden = !!this.touchFirst || this.guest;
     this._on($('optHideCursor'), 'change', e => this._setHideCursor(e.target.checked));
     if (this.prefs.get('hideCursor')) this._setHideCursor(true, { note: false });
+
+    $('optAutoReconnect').checked = !!this.prefs.get('autoReconnect');
+    this._on($('optAutoReconnect'), 'change', e => this.prefs.set('autoReconnect', e.target.checked));
   }
 
   _renderKeys() {

@@ -313,6 +313,37 @@ test('"Sign in with a passkey" on a browser that doesn\'t remember the PC asks f
   }
 });
 
+// Roost had no reconnecting by itself: a drop left the Disconnected card and its button. Now, as Perch has since
+// December 2026, a dropped connection comes back by itself after a 3-second countdown (which "Don't" stops).
+test('a dropped connection reconnects by itself (a guest link: no sign-in to wait on)', async (t) => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'guest-drop' });
+  await assertPlaying(page);
+  // The network goes: the connection is lost, as when the Wi-Fi drops.
+  const t0 = Date.now();
+  await page.eval(`window.__roost.conn._shutdown({ kind: 'lost' })`);
+  await page.waitFor(`!document.getElementById('ended').hidden`, { what: 'the ended card' });
+  assert.match(await page.text('#endedAutoText'), /Reconnecting by itself/);
+  await page.waitFor(`!document.getElementById('viewer').hidden && document.getElementById('ended').hidden`,
+    { what: 'connected again', timeoutMs: 20000 });
+  await assertPlaying(page);
+  t.diagnostic(`dropped: picture back by itself after ${Date.now() - t0} ms (before: the Disconnected card, until a tap)`);
+  // "Don't" stops it.
+  await page.eval(`window.__roost.conn._shutdown({ kind: 'lost' })`);
+  await page.waitFor(`!document.getElementById('ended').hidden`, { what: 'the ended card again' });
+  await page.click('#endedAutoStop');
+  await sleep(4500);
+  assert.equal(await page.eval(`document.getElementById('ended').hidden`), false, 'stopped: still the card');
+  assert.equal(await page.eval(`document.getElementById('endedAuto').hidden`), true);
+  await page.click('#btnReconnect');
+  await page.waitFor(`!document.getElementById('viewer').hidden && document.getElementById('ended').hidden`,
+    { what: 'connected again by the button', timeoutMs: 20000 });
+  await app.call('guestStop');
+  await page.waitFor(`!document.getElementById('ended').hidden`, { what: 'the ended card' });
+  assert.equal(await page.eval(`document.getElementById('endedAuto').hidden`), true, 'ended on purpose: no countdown');
+  assert.deepEqual(page.problems(), []);
+});
+
 test('a guest link: the page watches with no sign-in, shows it is view only, and can control nothing', async () => {
   const { link } = await app.call('guestStart', 30);
   assert.match(link, /connect\.html#guest=[A-Za-z0-9_-]+$/);

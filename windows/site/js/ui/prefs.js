@@ -20,6 +20,7 @@ export function defaultPrefs({ apple = false } = {}) {
     // When this browser's network last looked blocked to direct connections (ms since 1970), or 0 (connection.js).
     netBlocked: 0,
     captureOnClick: false, hideCursor: false, touchpad: false,
+    autoReconnect: true, // a session whose connection dropped connects again by itself
     // The Dock: where it sits (one of dock.js ANCHORS), what it does when not in use ('stay', 'orb' or 'hide'), whether
     // the picture keeps clear of it, and whether it was shrunk to the orb by hand. null: the device decides (a mouse:
     // at the top, staying, picture clear of it; a touch screen: at the bottom, shrinking to the orb).
@@ -53,7 +54,7 @@ export class Prefs {
         if (br && typeof br.name === 'string' && typeof br.relay === 'string') this.values.backupRelay = { name: br.name.slice(0, 40), relay: br.relay.slice(0, 200) };
         if (Number.isFinite(saved.volume)) this.values.volume = Math.min(1, Math.max(0, saved.volume));
         for (const k of ['swapCtrlCmd', 'muted', 'stats', 'captureOnClick', 'hideCursor', 'touchpad', 'clipSync', 'dockRoom',
-          'dockOrb', 'dockNoted']) if (typeof saved[k] === 'boolean') this.values[k] = saved[k];
+          'dockOrb', 'dockNoted', 'autoReconnect']) if (typeof saved[k] === 'boolean') this.values[k] = saved[k];
         if (isAnchor(saved.dockAt)) this.values.dockAt = saved.dockAt;
         if (IDLE.includes(saved.dockIdle)) this.values.dockIdle = saved.dockIdle;
         if (Array.isArray(saved.keysBar)) this.values.keysBar = saved.keysBar.slice(0, 80);

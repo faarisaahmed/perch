@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="2231ae217132d32e">
+<meta name="perch-build" content="ca648d4422dd00e9">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -430,6 +430,7 @@
       <section class="tw" id="twLink" aria-labelledby="twLinkHead">
         <h3 id="twLinkHead"><span data-icon="stats" aria-hidden="true"></span>Connection</h3>
         <label class="switch"><input type="checkbox" role="switch" id="optStats"><span>Show connection details</span></label>
+        <label class="switch" id="autoReconnectWrap"><input type="checkbox" role="switch" id="optAutoReconnect"><span>Reconnect by itself if the connection drops</span></label>
       </section>
     </div>
   </aside>
@@ -511,6 +512,8 @@
       <span class="panel-ico" data-icon="power" aria-hidden="true"></span>
       <h2 id="endedTitle" tabindex="-1">Disconnected</h2>
       <p id="endedBody"></p>
+      <p id="endedAuto" class="fine" role="status" hidden><span id="endedAutoText"></span>
+        <button type="button" id="endedAutoStop" class="btn small quiet">Don't</button></p>
       <div class="stack">
         <button type="button" id="btnReconnect" class="btn primary big" data-icon="refresh">Reconnect</button>
         <button type="button" id="btnEndHome" class="btn quiet">Back to start</button>

@@ -74,16 +74,16 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '2231ae217132d32e',
+    'version': 'ca648d4422dd00e9',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
       'windows/js/connect.js': '6eb45117cf16950d',
-      'windows/js/ui/app.js': '910a760ffc2c05dc',
+      'windows/js/ui/app.js': '5aec76f467d0bba9',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
-      'windows/js/ui/prefs.js': '82ad4d892bf22bdd',
+      'windows/js/ui/prefs.js': '6d094e2192ea2d2f',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '9aad8da10f03e2af',
       'windows/js/ui/connection.js': '9cfabb9c213453ab',
@@ -95,7 +95,7 @@ const PAGES = {
       'windows/js/ui/messages.js': '4ed26d5324e07850',
       'windows/js/ui/icons.js': '728f654cdf4d8202',
       'windows/js/blank.js': 'd3315722cb82dee3',
-      'windows/js/viewer/viewer.js': 'a4374d093edc15c0',
+      'windows/js/viewer/viewer.js': '2086787b168b71c8',
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
       'windows/js/shared/wsrelay.js': '4b5a60bcc0971cab',
