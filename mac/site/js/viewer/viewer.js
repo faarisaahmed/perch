@@ -252,7 +252,6 @@ export class Viewer {
     this.resizeObserver?.disconnect();
     cancelAnimationFrame(this.placeFrame);
     this._letGoOfMouse();
-    clearTimeout(this.captureNoteTimer);
     clearTimeout(this.escTimer);
     clearInterval(this.autoTimer);
     this.autoTick = null;
@@ -351,13 +350,18 @@ export class Viewer {
       this.banners.show('update', { kind: 'info', icon: 'refresh',
         title: u.restart ? 'Restart Perch now?' : 'Update Perch now?',
         body: u.restart ? 'This session ends for a few seconds while Perch restarts.' : 'This session ends while Perch updates, about a minute.',
-        action: { label: u.restart ? 'Restart' : 'Update now', onClick: () => this._askUpdate(u) }, dismissible: true });
+        action: { label: u.restart ? 'Restart' : 'Update now', onClick: () => this._askUpdate(u) }, dismissible: true, ms: 15000 });
       return;
     }
+    // Offered once on this device for each version, not at every sign-in: someone who stays on the version they
+    // have (or updates at the Mac) was shown it over the picture every session.
+    const seen = `${u.version}${u.restart ? ' restart' : ''}`;
+    if (this.prefs.get('updateNoted') === seen) return;
+    this.prefs.set('updateNoted', seen);
     this.banners.show('update', { kind: 'info', icon: 'refresh',
       title: u.restart ? `Perch ${u.version} is installed on your Mac.` : `Perch ${u.version} is out.`,
       body: u.restart ? 'Restart Perch to finish updating.' : 'Your Mac has an older one. Update it from here.',
-      action: { label: u.restart ? 'Restart Perch' : 'Update', onClick: () => this._offerUpdate(u, true) }, dismissible: true });
+      action: { label: u.restart ? 'Restart Perch' : 'Update', onClick: () => this._offerUpdate(u, true) }, dismissible: true, ms: 12000 });
   }
 
   _askUpdate(u) {
@@ -416,13 +420,15 @@ export class Viewer {
       }
     }
     if ('link' in st) {
-      if (st.link === 'slow') {
+      // Once a session: on Wi-Fi that comes and goes the note came back each time the link did, over the picture.
+      if (st.link === 'slow' && !this.slowNoted) {
+        this.slowNoted = true;
         const smooth = this.$('tbQuality').value === 'smooth';
         this.banners.show('slow', { kind: 'warn', icon: 'warn', title: 'The connection is slow.',
           body: smooth ? 'The picture may lag or look blurry.' : 'The picture may lag. Smooth keeps it moving by sending a smaller picture.',
           action: smooth ? undefined : { label: 'Use Smooth', onClick: () => this._setQuality('smooth') },
           dismissible: true });
-      } else {
+      } else if (st.link !== 'slow') {
         this.banners.hide('slow');
       }
     }
@@ -598,7 +604,7 @@ export class Viewer {
       // (or shows the text to copy by hand).
       this.pendingMirror = { write, note };
       this.banners.show('clip', { kind: 'info', icon: 'copy', title: 'Copied on your Mac.',
-        body: 'This browser didn\u2019t put it on this device\u2019s clipboard yet.', dismissible: true,
+        body: 'This browser didn\u2019t put it on this device\u2019s clipboard yet.', dismissible: true, ms: 10000,
         action: { label: 'Copy it here', onClick: () => { this.pendingMirror = null; this.banners.hide('clip'); this._copyFromMac(); } } });
       clearTimeout(this.clipNoteTimer);
     });
@@ -997,16 +1003,14 @@ export class Viewer {
       $('tbCapture').setAttribute('aria-pressed', String(locked));
       $('tbCapture').setAttribute('aria-label', locked ? 'Let go of the mouse' : 'Capture the mouse');
       this.root.classList.toggle('captured', locked);
-      clearTimeout(this.captureNoteTimer);
       if (locked) {
         this.letGo = false;
         this._hideToolbar(true);
-        this.banners.hide('recapture');
         // Said once a session: capturing again after every Esc would bring it back each time.
         if (this.captureNoted) return;
         this.captureNoted = true;
-        this.banners.show('capture', { kind: 'info', icon: 'pointer', title: 'The mouse is captured.', body: this._captureHint(), dismissible: true });
-        this.captureNoteTimer = setTimeout(() => this.banners.hide('capture'), this.keysLocked ? 5000 : 9000);
+        this.banners.show('capture', { kind: 'info', icon: 'pointer', title: 'The mouse is captured.', body: this._captureHint(),
+          dismissible: true, ms: this.keysLocked ? 5000 : 4000 });
         return;
       }
       this.banners.hide('capture');
@@ -1402,19 +1406,9 @@ export class Viewer {
       if (this.prefs.get('escToMac') && !((this.escSeen ?? -Infinity) >= at - ESC_SEEN_MS)) {
         for (const m of pressMessages('Escape', 'Escape', 0)) this.session.sendInput(m);
       }
-      if (this.prefs.get('captureOnClick')) return; // a click on the picture captures it again; nothing to say
-      // Capturing again took a trip to the toolbar each time: offer the click instead, once a session.
-      if (this.recaptureOffered) return;
-      this.recaptureOffered = true;
-      this.banners.show('recapture', { kind: 'info', icon: 'pointer', title: 'The mouse is free.',
-        body: 'Capture it again with a click on the screen, from now on?', dismissible: true,
-        action: { label: 'Yes', onClick: () => {
-          this.prefs.set('captureOnClick', true);
-          this.$('optCaptureClick').checked = true;
-          this.banners.hide('recapture');
-        } } });
-      clearTimeout(this.captureNoteTimer);
-      this.captureNoteTimer = setTimeout(() => this.banners.hide('recapture'), 8000);
+      // (No offer here to capture by a click from now on: many would rather not capture at all, as a captured mouse
+      // can feel laggier, and being asked after every session pushed it. "Capture the mouse automatically" in More
+      // is there for those who want it.)
     }, 80);
   }
 

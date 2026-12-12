@@ -150,7 +150,7 @@ test('desktop: capturing the mouse, as games do: the Mac\u2019s pointer moves by
   await page.close();
 });
 
-test('desktop: Esc that lets go of a captured mouse goes to the Mac too, and a click captures it again', async () => {
+test('desktop: Esc that lets go of a captured mouse goes to the Mac too, nothing asks to capture again, and the option captures by a click', async () => {
   const page = await openPage(stack, demoUrl());
   await ready(page);
   await floatingBar(page);
@@ -167,13 +167,16 @@ test('desktop: Esc that lets go of a captured mouse goes to the Mac too, and a c
   await page.eval(`window.__perch.viewer._capture()`);
   await page.waitFor(`document.getElementById('viewer').classList.contains('captured')`, { what: 'captured' });
 
-  // The browser lets go (Esc): the Mac gets an Esc press, and the page offers to capture by a click from now on.
+  // The browser lets go (Esc): the Mac gets an Esc press, and nothing over the picture pushes capturing again.
   let n = await count(page);
   await page.eval(`window.__browserLetsGo()`);
-  await page.waitFor(`!!document.querySelector('#banners [data-id="recapture"]')`, { what: 'the offer to capture by a click' });
+  await page.waitFor(`!document.getElementById('viewer').classList.contains('captured')`, { what: 'let go by the browser' });
+  await sleep(200);
   assert.deepEqual(escs(await messages(page, n)), [true, false]);
-  await page.eval(`document.querySelector('#banners [data-id="recapture"] button.btn').click()`);
-  assert.equal(await page.eval(`document.getElementById('optCaptureClick').checked`), true);
+  assert.equal(await page.eval(`document.querySelectorAll('#banners .banner').length`), 0, 'no offer to capture by a click');
+  assert.equal(await page.eval(`window.__perch.viewer.prefs.get('captureOnClick')`), false, 'still off');
+  // Turned on in More, a click on the picture captures.
+  await page.eval(`(() => { const b = document.getElementById('optCaptureClick'); b.checked = true; b.dispatchEvent(new Event('change')); })()`);
   assert.equal(await page.eval(`JSON.parse(localStorage.getItem('perch.prefs.v1')).captureOnClick`), true, 'remembered');
 
   // A click on the picture captures the mouse, and that's all it does: no click on the Mac.
@@ -193,7 +196,6 @@ test('desktop: Esc that lets go of a captured mouse goes to the Mac too, and a c
   await page.eval(`(() => { window.__perch.viewer.escSeen = performance.now(); window.__browserLetsGo(); })()`);
   await sleep(200);
   assert.deepEqual(escs(await messages(page, n)), []);
-  assert.equal(await page.eval(`document.querySelectorAll('#banners [data-id="recapture"]').length`), 0, 'offered once');
   await page.eval(`localStorage.removeItem('perch.prefs.v1')`);
   assert.deepEqual(page.problems(), []);
   await page.close();
@@ -1272,6 +1274,14 @@ test('a newer Perch for the Mac: offered over the picture, and started from here
   await page.eval(`${note}.querySelector('button.btn').click()`);
   await page.waitFor(`/Perch is updating/.test(${note}.textContent)`, { what: '"Perch is updating…"' });
   assert.equal(await page.eval(`document.getElementById('demoLog').textContent.includes('"t":"update"')`), true, 'asked for once');
+  // Offered once on this device for each version: the next session doesn't show it again.
+  const again = await openPage(stack, demoUrl({ update: '9.9.9' }));
+  await ready(again);
+  await sleep(300);
+  assert.equal(await again.eval(`!!document.querySelector('#banners [data-id="update"]')`), false, 'not again for 9.9.9');
+  await again.eval(`localStorage.removeItem('perch.prefs.v1')`);
+  await again.close();
+  await page.close();
 });
 
 test('no update offered: no note', async () => {
