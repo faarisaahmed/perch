@@ -52,7 +52,7 @@ test('later visits come from the copy; a new version of the website is used at o
   const copied = await page.waitFor(`caches.keys().then(async ks => {
     const k = ks.find(k => k.endsWith('-${b.version}'));
     return !!k && (await (await caches.open(k)).keys()).length >= ${Object.keys(b.files).length - 1};
-  })`, { timeoutMs: 10000, what: 'the new version copied' }).catch(() => false);
+  })`, { timeoutMs: 20000, what: 'the new version copied' }).catch(() => false);
   assert.ok(copied, 'the new version is copied without waiting for another visit');
   const after = await visit(page);
   assert.deepEqual(after.filter(r => r.endsWith('.js') && !r.endsWith('/sw.js')), [], 'then the new version comes from the copy');

@@ -15,7 +15,13 @@ test('no reply: checks went out and nothing came back, on any pair', () => {
     'nothing sent yet (only checks from the other side): says nothing');
   assert.equal(noReplyYet(report(pair({ requestsSent: 5, responsesReceived: 0, requestsReceived: 2 }))), false,
     'the other side\'s checks are getting here');
-  assert.equal(noReplyYet(report(pair({ state: 'succeeded', requestsSent: 9, responsesReceived: 0 }))), false);
+  // The encrypted link, where the browser counts it: nothing back over it is nothing back, whatever the checks did.
+  const link = o => ({ type: 'transport', iceState: 'connected', dtlsState: 'connecting', bytesReceived: 0, ...o });
+  assert.equal(noReplyYet(report(link(), pair({ state: 'succeeded', requestsSent: 5, responsesReceived: 5, requestsReceived: 1 }))), true,
+    'the checks got through but nothing after them (as Chrome showed with the bigger packets lost)');
+  assert.equal(noReplyYet(report(link({ iceState: 'checking', dtlsState: 'new' }), pair({ requestsSent: 40, responsesReceived: 0 }))), true);
+  assert.equal(noReplyYet(report(link({ bytesReceived: 1200 }), pair({ requestsSent: 5, responsesReceived: 5 }))), false, 'the handshake is coming');
+  assert.equal(noReplyYet(report(link({ dtlsState: 'connected', bytesReceived: 0 }))), false);
   assert.equal(noReplyYet(report(pair({}))), null, 'a browser whose stats don\'t count checks: the usual waits');
   assert.equal(noReplyYet(report()), null);
   assert.equal(noReplyYet(null), null);

@@ -328,3 +328,70 @@ test('saving the relay made its address one of this Mac\u2019s sign-in sites, an
   assert.ok(link.startsWith(`${relayUrl}/connect#pair=`), link);
   await app.call('pairCancel');
 });
+
+// A Mac with its own relay, whose every packet goes through a pretend link (PERCH_TEST_NETEM): the backup sign-in
+// (as on a Chromebook, without the 6-digit code), timed from the password to the picture, and the way it went.
+async function signInThrough(netem, name) {
+  const ownRelay = await startRelay();
+  const mac = await startHost({
+    broker: stack.broker.url, origin: `http://localhost:${stack.port}`, rpId: 'localhost', site: `${stack.base}connect.html`,
+    env: { PERCH_TEST_NETEM: netem },
+  });
+  try {
+    await mac.setupTotp();
+    await mac.call('workerRelaySet', ownRelay.url);
+    const opaque = await import('../../site/js/vendor/opaque/index.js');
+    await opaque.ready;
+    const password = 'amber-otter-quietly-sings-loud';
+    const { clientRegistrationState, registrationRequest } = opaque.client.startRegistration({ password });
+    const { registrationResponse } = await mac.call('backupRegisterStart', registrationRequest);
+    const { registrationRecord } = opaque.client.finishRegistration({ clientRegistrationState, registrationResponse, password });
+    await mac.call('backupRegisterFinish', registrationRecord);
+    await mac.call('updateSettings', { codeWithBackup: false });
+    const { macName } = await mac.call('state');
+    const page = await openPage(stack, `${stack.base}connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}`, { name });
+    await page.waitScreen('home');
+    await page.click('#btnBackup');
+    await page.waitScreen('backup');
+    await page.eval(`document.getElementById('macName').value = ''`);
+    await page.click('#macName');
+    await page.type(macName);
+    await page.click('#password');
+    await page.type(password);
+    const t0 = Date.now();
+    await page.click('#btnBackupGo');
+    await page.waitScreen('viewer', { timeoutMs: 30000 });
+    await page.waitFor(`document.getElementById('video').videoWidth > 16`, { timeoutMs: 15000, what: 'the picture' });
+    const ms = Date.now() - t0;
+    const via = await page.eval(`window.__perch.conn.via`);
+    const transport = (await mac.call('state')).session?.transport;
+    await page.click('#tbBye');
+    await mac.waitFor(async () => !(await mac.call('state')).session, { what: 'session over' });
+    return { ms, via, transport };
+  } finally {
+    await mac.stop();
+    ownRelay.proc.kill();
+    rmSync(ownRelay.state, { recursive: true, force: true });
+  }
+}
+
+// A direct path that hears nothing back (a Chromebook's reconnect after its Wi-Fi blinked, host.log, 12 December 2026:
+// two direct attempts, 18 s and 16 s each, before the relay). Here everything the Mac sends over the connection is lost
+// on the way but the answers to the browser's checks (PERCH_TEST_NETEM loss=1 doesn't reach those): the browser calls
+// it connected, and nothing more ever comes, while the relay works. The page should give up on direct 5 s after its
+// answer (deadpath.js) and go by the relay, not wait the 20 s for the hi it took before.
+test('a direct path that hears nothing back: by the relay in about 5 s, not 20', { skip: skip || !!DEPLOYED }, async (t) => {
+  const r = await signInThrough('loss=1', 'deadpath');
+  t.diagnostic(`dead direct path: ${r.ms} ms from the password to the picture, by the ${r.via}`);
+  assert.equal(r.via, 'relay', 'the viewer went by the relay');
+  assert.equal(r.transport, 'relay');
+  assert.ok(r.ms < 10000, `${r.ms} ms to the picture (before: 20.7 s, the hi's 20 s wait, then the relay)`);
+});
+
+// ...but a slow direct path that works stays direct: 150 ms each way and jitter, the Mac's relay there all the same.
+test('a slow direct path that works stays direct, though the Mac has a relay', { skip: skip || !!DEPLOYED }, async (t) => {
+  const r = await signInThrough('delay=150,jitter=60', 'slowpath');
+  t.diagnostic(`slow direct path: ${r.ms} ms from the password to the picture, ${r.via}`);
+  assert.equal(r.via, 'webrtc', 'direct');
+  assert.equal(r.transport, 'webrtc');
+});
