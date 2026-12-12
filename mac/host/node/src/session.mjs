@@ -827,6 +827,12 @@ export class Session {
   end(reason, { sendBye = true } = {}) {
     if (this.state === 'ended') return;
     const wasReady = this.state === 'ready';
+    // Answered, but the connection never came up: said in host.log, as two reconnects in a row that went nowhere (the
+    // third went by the Worker relay, 35 s after the drop) left no line at all to tell why (December 2026).
+    if (this.state === 'connecting') {
+      this.log?.info(`never connected ${this.transport === 'relay' ? 'over the Worker relay' : 'directly'} (${reason}, ` +
+        `${((this.now() - this.createdAt) / 1000).toFixed(1)} s after the hello)`);
+    }
     this.state = 'ended';
     this.endReason = reason;
     this.ws?.early?.close();

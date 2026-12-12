@@ -228,6 +228,12 @@ export class Signaling {
       this.log?.info(`answer ${msg.sid.slice(0, 6)}: over the Worker relay (${reason}; viewer addresses: host ${n('host')}, ` +
         `STUN ${n('srflx')}, TURN ${n('relay')})`);
     }
+    else if (entry.offer?.ws || this.hub.relay?.active) {
+      // The direct answer too, beside the offer's line: what the viewer could be reached at, for a session that then
+      // never connects (session.mjs says so).
+      const n = (typ) => (msg.sdp.match(new RegExp(` typ ${typ}\\b`, 'g')) ?? []).length;
+      this.log?.info(`answer ${msg.sid.slice(0, 6)}: direct (viewer addresses: host ${n('host')}, STUN ${n('srflx')}, TURN ${n('relay')})`);
+    }
     // A newer viewer reports its screen size as soon as it is signed in; only then does the first picture wait for it.
     entry.session.viewSoon = msg.view === 1;
     // Over the relay, a newer viewer takes sound inside the video messages (shared/wsrelay.js VIDEO bit 1).
