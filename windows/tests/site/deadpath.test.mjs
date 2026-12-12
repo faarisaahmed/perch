@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { noReplyYet, NO_REPLY_MS } from '../../site/js/ui/deadpath.js';
+import { Connection } from '../../site/js/ui/connection.js';
+
+const pair = o => ({ type: 'candidate-pair', state: 'in-progress', nominated: false, ...o });
+const report = (...stats) => new Map(stats.map((s, i) => [String(i), s]));
+
+test('no reply: checks went out and nothing came back, on any pair', () => {
+  assert.equal(noReplyYet(report(pair({ requestsSent: 40, responsesReceived: 0, requestsReceived: 0 }),
+    pair({ requestsSent: 38, responsesReceived: 0, requestsReceived: 0 }), { type: 'local-candidate' })), true);
+  assert.equal(noReplyYet(report(pair({ requestsSent: 40, responsesReceived: 0, requestsReceived: 0 }),
+    pair({ requestsSent: 3, responsesReceived: 1, requestsReceived: 0 }))), false, 'one pair heard back');
+  assert.equal(noReplyYet(report(pair({ requestsSent: 0, responsesReceived: 0, requestsReceived: 2 }))), null,
+    'nothing sent yet (only checks from the other side): says nothing');
+  assert.equal(noReplyYet(report(pair({ requestsSent: 5, responsesReceived: 0, requestsReceived: 2 }))), false,
+    'the other side\'s checks are getting here');
+  assert.equal(noReplyYet(report(pair({ state: 'succeeded', requestsSent: 9, responsesReceived: 0 }))), false);
+  assert.equal(noReplyYet(report(pair({}))), null, 'a browser whose stats don\'t count checks: the usual waits');
+  assert.equal(noReplyYet(report()), null);
+  assert.equal(noReplyYet(null), null);
+});
+
+// A stand-in for the peer connection while the hi is awaited: getStats says what the checks heard.
+function statsPc(stats) {
+  return { closed: false, async getStats() { return report(...stats); }, close() { this.closed = true; } };
+}
+
+test('a direct attempt that hears nothing back goes by the Worker relay after 5 s, not the 16–20 s of before', async () => {
+  // Real reconnect (host.log, 12 December 2026): two direct attempts after a Wi-Fi blink, 18 s and 16 s each, before
+  // the relay; the third, by the relay, signed in in 0.6 s.
+  assert.equal(NO_REPLY_MS, 5000);
+  const run = (stats, opts = {}) => {
+    const conn = new Connection({ route: 'backup', brokers: [], log: () => {}, ...opts });
+    conn.relayOffer = 'offer';
+    conn.pc = statsPc(stats);
+    const t0 = Date.now();
+    const hi = conn.next(['hi'], 20000, 'webrtc').then(() => 'hi', e => ({ kind: e.kind, ms: Date.now() - t0 }));
+    if (conn.via !== 'relay' && conn.relayOffer && conn.transport === 'auto' && !conn.near) conn._watchForReply();
+    return { conn, hi };
+  };
+  const dead = run([pair({ requestsSent: 60, responsesReceived: 0, requestsReceived: 0 })]);
+  const slow = run([pair({ requestsSent: 60, responsesReceived: 2, requestsReceived: 1 })]);
+  const unknown = run([pair({})]);
+  const r = await dead.hi;
+  assert.equal(r.kind, 'webrtc', 'so the page tries the relay (app.js)');
+  assert.ok(r.ms >= NO_REPLY_MS - 50 && r.ms < NO_REPLY_MS + 500, `gave up after ${r.ms} ms`);
+  assert.equal(dead.conn.pc.closed, true);
+  await new Promise(res => setTimeout(res, 100));
+  assert.equal(slow.conn.closed, false, 'a path that answers is given its full wait');
+  assert.equal(unknown.conn.closed, false, 'stats that don\'t say: the full wait, as before');
+  slow.conn.close(); unknown.conn.close();
+});

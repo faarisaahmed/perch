@@ -21,6 +21,7 @@ import { RelayMedia, relayMediaSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
+import { noReplyYet, NO_REPLY_MS } from './deadpath.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
 } from '../shared/rendezvous.js';
@@ -256,6 +257,7 @@ export class Connection {
     else this._closeEarlyRelay();
 
     this.onStage('checking');
+    if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto' && !this.near) this._watchForReply();
     const hi = await this.next(['hi'], this.near ? NEAR_HI_TIMEOUT_MS : HI_TIMEOUT_MS, 'webrtc');
     // The rendezvous has done its job; don't keep three WebSockets open for the whole session.
     this.rdv.close();
@@ -634,6 +636,20 @@ export class Connection {
   // The page found the connection dead before the browser did (no answer after coming back to it: viewer _probe).
   lost() {
     if (!this.closed) this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc'));
+  }
+
+  // A direct attempt that hears nothing back at all (deadpath.js) goes by the PC's Worker relay after NO_REPLY_MS,
+  // not after the 16–20 s the browser (or the wait for the hi) takes to give up.
+  _watchForReply() {
+    const pc = this.pc;
+    setTimeout(async () => {
+      if (this.closed || this.pc !== pc || !pc) return;
+      let stats;
+      try { stats = await pc.getStats(); } catch { return; }
+      if (this.closed || this.pc !== pc || noReplyYet(stats) !== true) return;
+      this.log(`no reply to any direct connection check in ${NO_REPLY_MS / 1000} s: trying the PC’s Worker relay`);
+      this._shutdown(new RoostError('webrtc', { message: 'no reply to direct connection checks' }));
+    }, NO_REPLY_MS);
   }
 
   _linkState(state) {
