@@ -79,16 +79,18 @@ test.before(async () => {
   });
   await app.setupTotp();
 });
+// Windows keeps the relay's files locked until its process has really gone, so wait for that, then retry.
+async function stopRelay(r) {
+  const gone = r.proc.exitCode !== null ? null : new Promise(res => r.proc.once('exit', res));
+  r.proc.kill();
+  await Promise.race([gone, new Promise(res => setTimeout(res, 5000))]);
+  try { rmSync(r.state, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
+}
+
 test.after(async () => {
   await app?.stop();
   await stack?.close();
-  if (relay) {
-    // Windows keeps the relay's files locked until its process has really gone, so wait for that, then retry.
-    const gone = relay.proc.exitCode !== null ? null : new Promise(r => relay.proc.once('exit', r));
-    relay.proc.kill();
-    await Promise.race([gone, new Promise(r => setTimeout(r, 5000))]);
-    try { rmSync(relay.state, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch {}
-  }
+  if (relay) await stopRelay(relay);
 });
 test.afterEach(async (t) => {
   for (const p of stack?.pages ?? []) {
@@ -375,8 +377,7 @@ async function signInThrough(netem, name) {
     return { ms, via, transport };
   } finally {
     await pc.stop();
-    ownRelay.proc.kill();
-    rmSync(ownRelay.state, { recursive: true, force: true });
+    await stopRelay(ownRelay);
   }
 }
 
