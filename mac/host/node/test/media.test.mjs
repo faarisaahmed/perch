@@ -536,6 +536,38 @@ test('bitrate: the viewer\'s memory of its link sets the start, below where it r
   assert.equal(d.target, 5000, 'a link that carried the preset\'s own rate changes nothing');
 });
 
+test('bitrate: a queue met at the floor is climbed past quickly, not 3% a second (nor held there over the relay)', () => {
+  // A start at the floor (the last session ended in a bad patch), one Wi-Fi blip there, then a clean link.
+  for (const relay of [false, true]) {
+    const clock = fakeClock();
+    const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => b.target * 0.9,
+      deliveredKbps: () => relay ? b.target * 0.9 : null });
+    b.startFrom(350);
+    assert.equal(b.target, FLOOR_KBPS);
+    clock.tick(3000);
+    b.onReport({ fractionLost: 0, rtt: 0.01 });
+    clock.tick(1000);
+    b.onReport({ fractionLost: 0, rtt: 0.13 });
+    clock.tick(1000);
+    b.onReport({ fractionLost: 0, rtt: 0.13 });
+    assert.equal(b.room > 0, true, 'the blip was taken as running out');
+    for (let i = 0; i < 25; i++) { clock.tick(1100); b.onReport({ fractionLost: 0, rtt: 0.01 }); }
+    assert.ok(b.target >= 1500, `${relay ? 'relay' : 'webrtc'}: ${b.target} kbit/s half a minute later (3% a second: ~600)`);
+  }
+  // Higher up, where the link ran out is still believed: 3% a second past 85% of it.
+  const clock = fakeClock();
+  const c = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => c.target * 0.9 });
+  clock.tick(3000);
+  c.onReport({ fractionLost: 0, rtt: 0.01 });
+  clock.tick(1000);
+  c.onReport({ fractionLost: 0, rtt: 0.13 });
+  clock.tick(1000);
+  c.onReport({ fractionLost: 0, rtt: 0.13 });
+  const after = c.target;
+  for (let i = 0; i < 10; i++) { clock.tick(1100); c.onReport({ fractionLost: 0, rtt: 0.01 }); }
+  assert.ok(c.target <= Math.max(after, c.room * 0.85) * 1.03 ** 10 + 1, `${after} -> ${c.target}`);
+});
+
 test('bitrate: going to 60 frames a second tries the link a step at a time, and a quiet screen is left alone', () => {
   const clock = fakeClock();
   let sent = 3000;

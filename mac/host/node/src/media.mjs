@@ -201,6 +201,11 @@ export class BitrateController {
       : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
     this.ceilingHinted = false;
+    // Near the floor a queue or a little loss says more about Wi-Fi than about the link, and the 3% a second climb
+    // past such a ceiling (HOLD_AT over the relay) is a picture held blurry for minutes on a link that is fine again: a
+    // laptop that started at 300 kbit/s (its last session ended in a bad patch), met one Wi-Fi blip there, and took
+    // three and a half minutes to reach 3 Mbit/s (host.log, December 2026). Climbed past as a guess is, 15% a second.
+    if (this.ceiling < FLOOR_KBPS * 2) this.ceilingGuessed = true;
     this.lastDecrease = t;
     this._set(kbps);
   }
@@ -314,7 +319,7 @@ export class BitrateController {
     // Near where the link last ran out: over the relay no further than HOLD_AT of it while it is remembered; otherwise
     // back quickly to 85% of that, then only 3% a second (a ceiling remembered from last time: 15%).
     if (this._knowsCeiling(t)) {
-      if (!this.ceilingHinted && this.ceilingMeasured) {
+      if (!this.ceilingHinted && !this.ceilingGuessed && this.ceilingMeasured) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
         // (Rounded as the target is: else a target clamped to 2389 for 85% of 2811 counted as below it for ever, and
