@@ -24,6 +24,7 @@ export function defaultPrefs({ apple = false } = {}) {
     // When this browser's network last looked blocked to direct connections (ms since 1970), or 0 (connection.js).
     netBlocked: 0,
     captureOnClick: false, hideCursor: false,
+    updateNoted: '', // the newer Perch for the Mac last offered over the picture ("1.2.3", "1.2.3 restart"): once each
     escToMac: true, // the Esc that lets go of a captured mouse goes on to the Mac too
     autoReconnect: true, // a session whose connection dropped connects again by itself
     // The toolbar: which edge it sits on, where along that edge (0..1), and whether it hides itself when not in use
@@ -54,6 +55,7 @@ const CHECKS = {
   volume: range(0, 1),
   muted: bool, stats: bool, captureOnClick: bool, escToMac: bool, autoReconnect: bool, hideCursor: bool, tbAutoHide: bool,
   clipSync: bool, tbHideNoted: bool,
+  updateNoted: v => (typeof v === 'string' ? v.slice(0, 48) : undefined),
   tbEdge: v => (['top', 'bottom', 'left', 'right'].includes(v) ? v : undefined),
   tbPos: range(0, 1),
   keysBar: v => (Array.isArray(v) ? v.slice(0, 80) : undefined),

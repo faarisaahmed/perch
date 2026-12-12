@@ -353,13 +353,18 @@ export class Viewer {
       this.banners.show('update', { kind: 'info', icon: 'refresh',
         title: u.restart ? 'Restart Roost now?' : 'Update Roost now?',
         body: u.restart ? 'This session ends for a few seconds while Roost restarts.' : 'This session ends while Roost updates, about a minute.',
-        action: { label: u.restart ? 'Restart' : 'Update now', onClick: () => this._askUpdate(u) }, dismissible: true });
+        action: { label: u.restart ? 'Restart' : 'Update now', onClick: () => this._askUpdate(u) }, dismissible: true, ms: 15000 });
       return;
     }
+    // Offered once on this device for each version, not at every sign-in: someone who stays on the version they
+    // have (or updates at the PC) was shown it over the picture every session.
+    const seen = `${u.version}${u.restart ? ' restart' : ''}`;
+    if (this.prefs.get('updateNoted') === seen) return;
+    this.prefs.set('updateNoted', seen);
     this.banners.show('update', { kind: 'info', icon: 'refresh',
       title: u.restart ? `Roost ${u.version} is installed on your PC.` : `Roost ${u.version} is out.`,
-      body: u.restart ? 'Restart Roost to finish updating.' : 'Your Mac has an older one. Update it from here.',
-      action: { label: u.restart ? 'Restart Roost' : 'Update', onClick: () => this._offerUpdate(u, true) }, dismissible: true });
+      body: u.restart ? 'Restart Roost to finish updating.' : 'Your PC has an older one. Update it from here.',
+      action: { label: u.restart ? 'Restart Roost' : 'Update', onClick: () => this._offerUpdate(u, true) }, dismissible: true, ms: 12000 });
   }
 
   _askUpdate(u) {
@@ -417,13 +422,15 @@ export class Viewer {
       }
     }
     if ('link' in st) {
-      if (st.link === 'slow') {
+      // Once a session: on Wi-Fi that comes and goes the note came back each time the link did, over the picture.
+      if (st.link === 'slow' && !this.slowNoted) {
+        this.slowNoted = true;
         const smooth = this.quality === 'smooth';
         this.banners.show('slow', { kind: 'warn', icon: 'warn', title: 'The connection is slow.',
           body: smooth ? 'The picture may lag or look blurry.' : 'The picture may lag. Smooth keeps it moving by sending a smaller picture.',
           action: smooth ? undefined : { label: 'Use Smooth', onClick: () => this._setQuality('smooth') },
           dismissible: true });
-      } else {
+      } else if (st.link !== 'slow') {
         this.banners.hide('slow');
       }
     }
@@ -949,13 +956,15 @@ export class Viewer {
       this.root.classList.toggle('captured', locked);
       if (locked) {
         this._closeOverlays();
+        // Said once a session: capturing again after every Esc brought it back over the picture each time.
+        if (this.captureNoted) return;
+        this.captureNoted = true;
         // In full screen Chrome and Edge lock the keyboard: Esc goes to the PC, and holding it lets go. Otherwise the
         // browser keeps its own shortcuts (Ctrl+W, Ctrl+Tab), which is worth saying.
         this.banners.show('capture', { kind: 'info', icon: 'pointer', title: 'The mouse is captured.',
           body: this.keysLocked ? 'It moves only your PC’s pointer. Esc goes to your PC; hold Esc to let go.'
-            : `It moves only your PC’s pointer. Press Esc to let go. ${browserKeysNote(this.apple, 'your PC')}`, dismissible: true });
-        clearTimeout(this.captureNoteTimer);
-        this.captureNoteTimer = setTimeout(() => this.banners.hide('capture'), this.keysLocked ? 4000 : 8000);
+            : `It moves only your PC’s pointer. Press Esc to let go. ${browserKeysNote(this.apple, 'your PC')}`,
+          dismissible: true, ms: this.keysLocked ? 5000 : 4000 });
       } else {
         this.banners.hide('capture');
       }

@@ -1204,4 +1204,13 @@ test('a newer Roost for the PC: offered over the picture, and started from here 
   await page.eval(`${note}.querySelector('button.btn').click()`);
   await page.waitFor(`/Roost is updating/.test(${note}.textContent)`, { what: '"Roost is updating…"' });
   assert.equal(await page.eval(`document.getElementById('demoLog').textContent.includes('"t":"update"')`), true, 'asked for once');
+
+  // Offered once on this device for each version: the next session doesn't show it again.
+  const again = await openPage(stack, demoUrl({ update: '9.9.9' }));
+  await ready(again);
+  await sleep(300);
+  assert.equal(await again.eval(`!!document.querySelector('#banners [data-id="update"]')`), false, 'not again for 9.9.9');
+  await again.eval(`localStorage.removeItem('roost.prefs.v1')`);
+  await again.close();
+  await page.close();
 });

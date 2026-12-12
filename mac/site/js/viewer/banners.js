@@ -2,15 +2,23 @@
 // status message that repeats every few seconds updates its note instead of piling up new ones.
 import { icon } from '../ui/icons.js';
 
+// How long a note that can be closed stays up by itself. A note that waited for its × was a note that waited for the
+// mouse to be let go of first, while it was captured: the "Perch … is out" offer and "The connection is slow" stayed
+// over the picture all session until then (December 2026). States (locked, view only, reconnecting) have no × and
+// stay while they last.
+export const NOTE_MS = 6000;
+
 export class Banners {
   constructor(root) {
     this.root = root;
     this.items = new Map(); // id -> element
+    this.timers = new Map(); // id -> the timeout that takes its note away
   }
 
   // kind: info | warn | bad. action: {label, onClick}. dismissible: show a close button (it comes back only if the
-  // situation changes, e.g. the link becomes slow again after being good).
-  show(id, { kind = 'info', icon: iconName = 'info', title, body = '', action, dismissible = false }) {
+  // situation changes, e.g. the link becomes slow again after being good). ms: how long it stays up by itself, 0 for
+  // as long as it lasts (the default: NOTE_MS for a note with a ×, as long as it lasts for one without).
+  show(id, { kind = 'info', icon: iconName = 'info', title, body = '', action, dismissible = false, ms }) {
     const key = `${kind}|${title}|${body}|${action?.label || ''}`;
     const el = this.items.get(id);
     if (el?.dataset.key === key || this.dismissed.get(id) === key) return;
@@ -53,9 +61,23 @@ export class Banners {
     }
     if (el) el.replaceWith(fresh); else this.root.append(fresh);
     this.items.set(id, fresh);
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    const life = ms ?? (dismissible ? NOTE_MS : 0);
+    if (life > 0) {
+      // Gone by itself, as if never shown: the same note can come again (a second try at the microphone that fails).
+      this.timers.set(id, setTimeout(() => {
+        if (this.items.get(id) !== fresh) return;
+        fresh.remove();
+        this.items.delete(id);
+        this.timers.delete(id);
+      }, life));
+    }
   }
 
   hide(id) {
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
     this.items.get(id)?.remove();
     this.items.delete(id);
     this.dismissed.delete(id); // if it comes back later, show it again
@@ -64,6 +86,8 @@ export class Banners {
   has(id) { return this.items.has(id); }
 
   clear() {
+    for (const t of this.timers.values()) clearTimeout(t);
+    this.timers.clear();
     this.root.replaceChildren();
     this.items.clear();
     this.dismissed.clear();
