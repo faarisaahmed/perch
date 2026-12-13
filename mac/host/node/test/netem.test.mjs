@@ -24,3 +24,16 @@ test('netem: a slow link queues packets behind each other, drops past its buffer
   const last = got.at(-1)[1];
   assert.ok(last >= 100 && last < 140, `the last one waited its turn: ${last.toFixed(0)} ms`);
 });
+
+test('netem: a blink loses everything for its length, once (or every blinkEvery ms)', () => {
+  let t = 0;
+  const got = [];
+  const send = netemSend(d => { got.push(d[0]); }, parseNetem('blink=300,blinkAt=1000'), { now: () => t });
+  for (let i = 0; i < 30; i++) { t = i * 100; send(Buffer.from([i])); }
+  assert.deepEqual([...Array(30).keys()].filter(i => !got.includes(i)), [10, 11, 12], 'gone from 1000 to 1300 ms');
+  assert.equal(send.stats.blinked, 3);
+  t = 0; got.length = 0;
+  const again = netemSend(d => { got.push(d[0]); }, parseNetem('blink=100,blinkAt=500,blinkEvery=1000'), { now: () => t });
+  for (let i = 0; i < 30; i++) { t = i * 100; again(Buffer.from([i])); }
+  assert.deepEqual([...Array(30).keys()].filter(i => !got.includes(i)), [5, 15, 25]);
+});

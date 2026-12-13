@@ -197,10 +197,17 @@ export class BitrateController {
     const sent = this.sentKbps(), got = this.deliveredKbps();
     // A still screen's trickle says nothing about where the link runs out (see _stillScreen): nothing learned.
     if (this._stillScreen()) { this.lastDecrease = t; this._set(kbps); return; }
+    const before = this._knowsCeiling(t) && !this.ceilingHinted ? this.ceiling : 0;
     this.ceiling = got !== null ? Math.min(got, this.target)
       : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
     this.ceilingHinted = false;
+    // The browser's estimate cutting again where the link last ran out in this session is no blip: it is the link.
+    // Climbing past it at 15% a second as a guess (see onRemb) put 1.2 Mbit/s more than an 8 Mbit/s link carries into
+    // its buffer each step, and the estimate cut it at the same place every four seconds: a busy picture's delay at
+    // p95 156-168 ms against a median of 40-51 (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=8000, December
+    // 2026). Found twice, it is climbed past as any ceiling is: back to 85% quickly, then 3% a second.
+    if (guessed && before > 0 && this.ceiling >= before * 0.8 && this.ceiling <= before * 1.25) this.ceilingGuessed = false;
     // Near the floor a queue or a little loss says more about Wi-Fi than about the link, and the 3% a second climb
     // past such a ceiling (HOLD_AT over the relay) is a picture held blurry for minutes on a link that is fine again: a
     // laptop that started at 300 kbit/s (its last session ended in a bad patch), met one Wi-Fi blip there, and took

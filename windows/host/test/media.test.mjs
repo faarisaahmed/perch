@@ -885,3 +885,31 @@ test('bitrate: on the home Wi-Fi too, a still screen is not cut for a phone napp
   clock.tick(1100); b.onReport({ fractionLost: 0, rtt: 0.15 });
   assert.ok(b.target < before, `cut while frames are dropped: ${before} → ${b.target}`);
 });
+
+test('bitrate: the browser\'s estimate cutting at the same place again is the link, and is not overshot by 15% steps', () => {
+  // A busy screen on a link of `cap` kbit/s with a 250 ms buffer (a fluid model of PERCH_TEST_NETEM rate=…): Chrome's
+  // estimate is 85% of what arrives while a queue builds, 1.5 times it otherwise. Each estimate cut was taken as a
+  // guess and climbed past at 15% a second, a step that filled the buffer: on the real 8 Mbit/s bench the picture's
+  // delay was 156-168 ms at p95 against 40-51 at the median (tests/e2e/latency.bench.mjs, December 2026).
+  for (const cap of [4000, 8000]) {
+    const clock = fakeClock();
+    let sent = 0;
+    const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent });
+    let q = 0, prevQ = 0, worst = 0, through = 0, n = 0;
+    for (let step = 0; step < 900; step++) { // 100 ms each
+      clock.tick(100);
+      sent = b.target * 0.97;
+      const over = Math.max(0, q + (sent - cap) * 0.1 - cap * 0.25);
+      q = Math.min(cap * 0.25, Math.max(0, q + (sent - cap) * 0.1)); // kbit waiting in the buffer
+      if (step % 10 !== 9) continue;
+      const qms = q / cap * 1000;
+      b.onReport({ fractionLost: Math.min(1, over / (sent * 0.1)), rtt: 0.03 + qms / 1000 });
+      const got = Math.min(sent, cap);
+      b.onRemb(Math.round((qms > prevQ + 5 || qms > 40 ? got * 0.85 : got * 1.5) * 1000));
+      prevQ = qms;
+      if (step > 400) { worst = Math.max(worst, qms); through += got; n++; } // once it has found the link (twice)
+    }
+    assert.ok(worst < 120, `${cap} kbit/s: the buffer never fills past 120 ms (${Math.round(worst)} ms)`);
+    assert.ok(through / n > cap * 0.85, `${cap} kbit/s: still uses the link (${Math.round(through / n)} kbit/s)`);
+  }
+});

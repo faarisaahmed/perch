@@ -13,9 +13,13 @@
 //   stall=0      every so often (about every `stallEvery` ms) the link stops for up to this many ms, then delivers
 //                everything at once: what a phone's Wi-Fi does when it naps between beacons.
 //   stallEvery=400
+//   blink=0      once, `blinkAt` ms after the first packet, the link loses everything for this many ms (then every
+//                `blinkEvery` ms again, if that is set): Wi-Fi dropping for a moment, to see how the picture recovers.
+//   blinkAt=10000
+//   blinkEvery=0
 export function parseNetem(spec) {
   if (!spec) return null;
-  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, stall: 0, stallEvery: 400 };
+  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0 };
   for (const part of String(spec).split(',')) {
     const [k, v] = part.split('=').map(s => s.trim());
     if (!k) continue;
@@ -30,10 +34,19 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
   let free = 0;          // when the link has finished sending what it already has (ms)
   let lastArrival = 0;   // arrivals keep their order
   let stallUntil = 0, nextStall = now() + o.stallEvery * random();
-  const stats = { sent: 0, dropped: 0, lost: 0 };
+  const stats = { sent: 0, dropped: 0, lost: 0, blinked: 0 };
+  let first = null;
+  const blinking = t => {
+    if (!o.blink) return false;
+    first ??= t;
+    const since = t - first - o.blinkAt;
+    if (since < 0) return false;
+    return (o.blinkEvery > 0 ? since % o.blinkEvery : since) < o.blink;
+  };
   const wrapped = data => {
     const t = now();
     stats.sent++;
+    if (blinking(t)) { stats.blinked++; return Promise.resolve(); }
     if (o.loss && random() < o.loss) { stats.lost++; return Promise.resolve(); }
     let leave = t;
     if (o.rate > 0) {
