@@ -48,6 +48,8 @@ export const LOSS_WINDOW_MS = 500;
 // (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM blinkLoss=0.2, December 2026). The rest are answered from here.
 export const RESEND_HISTORY = 2048;
 export const RESEND_MAX_AGE_MS = 1000;
+export const RESEND_QUIET_MS = 3000; // ... not within this long of the link being full
+export const RESEND_SHARE = 0.05;    // ... and at most this share of the bitrate
 const WERIFT_HISTORY = 128;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
@@ -743,6 +745,8 @@ export class MediaSender {
     this.counters = { since: now(), bytes: 0, frames: 0 };
     this.totals = { videoPackets: 0, videoFrames: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
     this.history = new Array(RESEND_HISTORY); // what werift sent for each sequence number: { pkt, at, resentAt }
+    this.resendSince = -Infinity;
+    this.resendBytes = 0;
     this.subs = [];
     if (video?.onPictureLossIndication) {
       this.subs.push(video.onPictureLossIndication.subscribe(() => {
@@ -832,13 +836,24 @@ export class MediaSender {
   _resend(lost) {
     const transport = this.video.dtlsTransport;
     if (!transport?.sendRtp) return;
+    // Not while the link is full, or was a moment ago: there the loss is its buffer overflowing, and old packets sent
+    // again on top of the new ones (not paced) only overflow it more. On a full 4 Mbit/s link that took the frames that
+    // got sent from 2,700-2,960 a run to 1,360-2,160 and the picture from 51-60 fps to 26-43; with only a queue right
+    // now held against it (it comes and goes between overflows), still 10-15 s frozen a minute in two runs of four
+    // instead of 0-3 (tests/e2e/latency.bench.mjs, December 2026). werift still sends again what it has, as before.
+    // And never more than RESEND_SHARE of the bitrate: Wi-Fi's bursts needed under 1%.
     const t = this.now();
+    if (this.bitrate.queueMs >= QUEUE_HINT_MS || t - this.bitrate.fullAt < RESEND_QUIET_MS) return;
+    if (t - this.resendSince >= 1000) { this.resendSince = t; this.resendBytes = 0; }
+    const budget = this.bitrate.target * 1000 / 8 * RESEND_SHARE;
     const gap = Math.max(20, (this.bitrate.rtt || 0) * 1000);
     for (const seq of lost) {
       const held = this.video.rtpCache?.[seq % WERIFT_HISTORY];
       if (held?.header?.sequenceNumber === seq) continue;
       const h = this.history[seq % RESEND_HISTORY];
       if (!h || h.pkt.header.sequenceNumber !== seq || t - h.at > RESEND_MAX_AGE_MS || t - h.resentAt < gap) continue;
+      if (this.resendBytes + h.pkt.payload.length > budget) break;
+      this.resendBytes += h.pkt.payload.length;
       h.resentAt = t;
       this.totals.resent++;
       transport.sendRtp(h.pkt.payload, h.pkt.header)?.catch?.(() => {});

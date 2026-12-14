@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback, GenericNack } from 'werift';
 import { splitAnnexB, groupAccessUnits, packetizeAccessUnit, depacketize, nalType, NAL } from '../src/h264.mjs';
-import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS, RESEND_MAX_AGE_MS,
+import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS, RESEND_MAX_AGE_MS, RESEND_QUIET_MS, RESEND_SHARE,
   CEILING_MEMORY_MS, LINK_SLOW_AFTER_MS, LINK_GOOD_AFTER_MS, QUEUE_FULL_MS, rttOf, absSendTime, PLAYOUT_DELAY_URI,
   ABS_SEND_TIME_URI, HOLD_AT } from '../src/media.mjs';
 import { ntpNow } from '../src/rtc.mjs';
@@ -801,6 +801,24 @@ test('sender: packets werift no longer has are sent again from our own history, 
   nack([seqs[200]]);
   assert.deepEqual(video.dtlsTransport.resent, [old, old], 'not once it is older than a second');
   assert.equal(m.totals.resent, 2);
+  // Packets queueing: the link is full, and nothing more is piled on it.
+  for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(100), marker: false }, { ts: i });
+  const fresh = video.sent.map(p => p.header.sequenceNumber);
+  m.bitrate.noteRtt(0.02); t += 100; m.bitrate.noteRtt(0.12); t += 100; m.bitrate.noteRtt(0.13);
+  nack([fresh.at(-400)]);
+  assert.equal(m.totals.resent, 2, 'not while packets queue');
+  // The queue gone, but the link was full a moment ago: not yet either. Three seconds on, again, within a budget.
+  m.bitrate.fullAt = t;
+  m.bitrate.queues = [0, 0];
+  for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: i });
+  const big = video.sent.map(p => p.header.sequenceNumber).slice(-600, -200);
+  nack(big);
+  assert.equal(m.totals.resent, 2, 'not within three seconds of the link being full');
+  t += RESEND_QUIET_MS;
+  for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: i });
+  nack(video.sent.map(p => p.header.sequenceNumber).slice(-600, -200));
+  const share = Math.floor(m.bitrate.target * 1000 / 8 * RESEND_SHARE / 1000);
+  assert.equal(m.totals.resent, 2 + share, `no more than ${RESEND_SHARE * 100}% of the bitrate: ${share} packets of 1000 bytes`);
   m.stop();
 });
 
