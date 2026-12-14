@@ -18,6 +18,9 @@
 // PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
 // is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
 // PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
+// After the picture: mouse moves and wheel turns from the page to the Mac's echo of them (input, scroll).
+// PERCH_BENCH_WHEELTRACE=1 also says when each wheel turn reached the page: about 28 ms of the ~31 is Chrome's own,
+// which lines wheel events up with its frames (there is no raw wheel event, as there is for the mouse).
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
 // decoder's picture, that to its painting, and the gap between arrivals.
 import { spawn, execFileSync } from 'node:child_process';
@@ -257,6 +260,30 @@ async function measure(page, preset) {
 
 // Mouse moves from Chrome (as a real mouse would make them) to the app, which with --echo-input reports each one
 // with the time it would have moved the Mac's pointer. Returns the delays in ms, or null without Accessibility.
+// The same for scrolling: a wheel turn in the page to the Mac's echo of it.
+async function measureScroll(page, n = 20) {
+  const box = await page.eval(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await page.mouse('mouseMoved', box.x, box.y);
+  if (process.env.PERCH_BENCH_WHEELTRACE) await page.eval(`(() => { window.__wheelAt = []; addEventListener('wheel', () => window.__wheelAt.push(Date.now()), { capture: true, passive: true }); })()`);
+  await sleep(200);
+  const from = Date.now();
+  const sent = [];
+  for (let i = 0; i < n; i++) {
+    sent.push(Date.now());
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: 40 });
+    await sleep(100);
+  }
+  await sleep(300);
+  if (process.env.PERCH_BENCH_WHEELTRACE) {
+    const got = await page.eval('window.__wheelAt || []');
+    console.log('wheel in page after (ms): ' + got.slice(-n).map((t, i) => t - sent[i]).join(' '));
+  }
+  const r = await api('test/input-echo');
+  const echoes = (r.result ?? r).filter(e => e.t === 'w' && e.at >= from);
+  if (!echoes.length) return null;
+  return echoes.slice(-n).map((e, i, a) => e.at - sent[sent.length - a.length + i]).sort((x, y) => x - y);
+}
+
 async function measureInput(page, n = 40) {
   const box = await page.eval(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; })()`);
   const from = Date.now();
@@ -399,6 +426,8 @@ try {
     const d = await measureInput(page);
     console.log(d ? `input     mouse move to the Mac: ${pct(d, 0.5)} ms median, ${pct(d, 0.95)} p95, ${d.at(-1)} worst (${d.length} moves)`
       : 'input     not measured (this terminal has no Accessibility permission, so the session is view only)');
+    const w = await measureScroll(page);
+    if (w) console.log(`scroll    wheel to the Mac: ${pct(w, 0.5)} ms median, ${pct(w, 0.95)} p95, ${w.at(-1)} worst (${w.length} turns)`);
   }
   if (process.env.PERCH_BENCH_AGAIN) {
     // Signing in again from the home screen (a remembered Mac), as people mostly do, with the meeting point that far

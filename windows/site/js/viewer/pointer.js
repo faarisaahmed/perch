@@ -40,7 +40,6 @@ export class PointerInput {
     // A "fill" picture is moved around with two fingers on a touch screen, as a zoomed one is.
     this.gestures = new TouchGestures({ isZoomed: () => isZoomed(this.view.get()) || this._fills() });
     this.pendingMove = null;
-    this.frame = 0;
     this.gestureTimer = null;
     this.buttons = new Set();
     this.listeners = [];
@@ -107,7 +106,7 @@ export class PointerInput {
   detach() {
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
     this.listeners = [];
-    cancelAnimationFrame(this.frame);
+    clearTimeout(this.wheelTimer);
     clearTimeout(this.moveTimer);
     clearTimeout(this.gestureTimer);
   }
@@ -238,14 +237,20 @@ export class PointerInput {
     if (!this.moveTimer) this.moveTimer = setTimeout(() => { this.moveTimer = 0; this._flushMove(); }, wait);
   }
 
+  // Scrolling goes as moves do: at once, or when the gap since the last is up (the turns in between added together).
+  // Waiting for the next screen refresh made a wheel turn take 35 ms to reach the Mac, against 2 for a move.
   _schedule() {
-    if (this.frame) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = 0;
+    const send = () => {
+      this.wheelTimer = 0;
       this._flushMove();
       const w = this.wheel.take();
-      if (w) this.session.sendInput(w);
-    });
+      if (!w) return;
+      this.wheelAt = performance.now();
+      this.session.sendInput(w);
+    };
+    const wait = MOVE_GAP_MS - (performance.now() - (this.wheelAt ?? -Infinity));
+    if (wait <= 0) { clearTimeout(this.wheelTimer); send(); return; }
+    if (!this.wheelTimer) this.wheelTimer = setTimeout(send, wait);
   }
 
   _flushMove() {
