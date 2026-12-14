@@ -822,6 +822,28 @@ test('sender: packets werift no longer has are sent again from our own history, 
   m.stop();
 });
 
+test('sender: what arrived, from the browser\'s reports, is where a full link ran out (not what was sent into it)', () => {
+  const video = fakeSender(1111);
+  let t = 10000;
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t });
+  m.start();
+  for (let i = 0; i < 100; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: i });
+  const rr = (highestSequence, packetsLost) =>
+    video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence, packetsLost, fractionLost: 0 }] });
+  rr(1000, 0);
+  assert.equal(m.receivedKbps(), null, 'one report says nothing yet');
+  t += 300;
+  rr(1150, 20);
+  assert.equal(m.receivedKbps(), null, 'nor under half a second of them');
+  t += 700;
+  rr(1500, 50);
+  // 500 more packets in a second, 50 of them lost: 450 of 1000 bytes, 3.6 Mbit/s.
+  assert.equal(Math.round(m.receivedKbps()), 3600);
+  assert.equal(Math.round(m.bitrate.receivedKbps()), 3600, 'what the bitrate control sees');
+  assert.equal(m.bitrate.ceilingMeasured, false, 'not the relay\'s measured ceiling, held under');
+  m.stop();
+});
+
 test('sender: with packets queueing, loss is the buffer overflowing and is judged at once', () => {
   const video = fakeSender(1111);
   let t = 10000;

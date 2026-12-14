@@ -108,8 +108,11 @@ export class BitrateController {
   // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
-    deliveredKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false } = {}) {
+    deliveredKbps = () => null, receivedKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false } = {}) {
     this.now = now;
+    // receivedKbps: what the browser's reports say arrived over WebRTC (packets received times their size), or null.
+    // Used as deliveredKbps is for where the link ran out, but not as a measured ceiling to be held under (the relay's).
+    this.receivedKbps = receivedKbps;
     this.holdingBack = holdingBack; // true while frames are being dropped because the link can't keep up
     this.onTarget = onTarget;
     this.onHold = onHold;   // (why) now and then while a busy picture is held below the preset's bitrate
@@ -217,12 +220,27 @@ export class BitrateController {
     // 115-200 kbit/s (host.log, December 2026).
     if (this._clamp(kbps) >= this.target) return;
     this.why = why;
+    const wasGuessed = this.ceilingGuessed;
     this.ceilingGuessed = guessed;
     this.hintAt = t;
-    const sent = this.sentKbps(), got = this.deliveredKbps();
+    // (Over WebRTC, what the browser says arrived: the burst sent into a full link and still in its buffer is not what
+    // the link carries. Remembered as what was sent, a 4 Mbit/s link's ceiling was 4.4 Mbit/s, held at 87% of that it was
+    // still too much, and the climb past it overflowed the buffer every 7-15 s (tests/e2e/latency.bench.mjs,
+    // PERCH_TEST_NETEM rate=4000, December 2026).)
+    const sent = this.sentKbps(), got = this.deliveredKbps() ?? this.receivedKbps();
     // A still screen's trickle says nothing about where the link runs out (see _stillScreen): nothing learned.
     if (this._stillScreen()) { this.lastDecrease = t; this._set(kbps); return; }
     const before = this._knowsCeiling(t) && !this.ceilingHinted && !this.ceilingWifi ? this.ceiling : 0;
+    // Wi-Fi losing a burst with the link's ceiling found twice: the target comes down, and what is known about the link
+    // stays. Remembered in its place, the burst wiped the ceiling found, and the next time the link filled was a first
+    // time again: a sawtooth past it every 7 s, as if never found. (One found only once is let go of as before: kept,
+    // the climb back from each burst was the 3% a second past a ceiling, and the bursts won.)
+    if (wifi && before > 0 && this.ceilingFound) {
+      this.ceilingGuessed = wasGuessed;
+      this.lastDecrease = t;
+      this._set(kbps);
+      return;
+    }
     this.ceilingWifi = wifi;
     // (Wi-Fi losing packets says nothing about how much the link carries: what got through is less only by what was
     // lost. Remembered as where the target was, else each burst counted as the link found again 18% lower.)
@@ -238,7 +256,13 @@ export class BitrateController {
     // Found again where it was found last (by whatever said so), with the target up there at the time, is where the
     // link is: held below it as over the relay. (A hiccup while held below isn't the link found again: counted as that,
     // each one held the target 13% lower than the last.)
-    this.ceilingFound = !wifi && before > 0 && this.target >= before * 0.95 && this.ceiling >= before * 0.8 && this.ceiling <= before * 1.25;
+    // (Held there, at HOLD_AT of it, and cut again: still the link, a little lower than measured. What we send is the
+    // video alone; the link also carries the packets' headers, the sound and retransmissions, and on a 4 Mbit/s link
+    // 87% of the video it carried was still too much. Counted as a hiccup, that cut let go of the hold, and the climb
+    // at 15% a second overflowed the buffer every 7-15 s, each time with a keyframe to recover: 3.1 → 3.8 → 4.3 → 5.0
+    // Mbit/s and cut to 2.8, over and over (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=4000, December 2026).
+    // Wi-Fi's hiccups, which this used to guard against, are told apart above and never count.)
+    this.ceilingFound = !wifi && before > 0 && this.target >= before * HOLD_AT * 0.95 && this.ceiling >= before * 0.75 && this.ceiling <= before * 1.25;
     if (guessed && this.ceilingFound) this.ceilingGuessed = false;
     // Near the floor a queue or a little loss says more about Wi-Fi than about the link, and the 3% a second climb
     // past such a ceiling (HOLD_AT over the relay) is a picture held blurry for minutes on a link that is fine again: a
@@ -341,7 +365,7 @@ export class BitrateController {
       const sent = this.sentKbps();
       if (sent !== null && !this._appLimited() && !wifi) to = Math.min(to, sent * (1 - fractionLost) * (queued ? easy : 0.95));
       // What the viewer got while packets queued is what the link carries, however much more went in.
-      const got = this.deliveredKbps();
+      const got = this.deliveredKbps() ?? this.receivedKbps();
       if (queued && got !== null && got > 0) to = Math.min(to, got * easy);
       // (Not for Wi-Fi's burst: Chrome's estimate then is reading the same nap, 85% of what got through, and taking it
       // made each burst a cut to half, 12.6 → 6.3 → 4.9 → 3.9 Mbit/s on a 12 Mbit/s link that never queued.)
@@ -719,7 +743,7 @@ export class MediaSender {
     this.recent = [];   // [time, bytes] of video packets sent in the last second
     this.recentBytes = 0;
     this.bitrate = new BitrateController({
-      preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(),
+      preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), receivedKbps: () => this.receivedKbps(),
       holdingBack: () => this.waitingForKeyframe || now() - this.droppedAt < 1000,
       onTarget: kbps => {
         // Why the picture got sharper or blurrier, in host.log: without it a collapse can't be told from a slow link.
@@ -895,6 +919,7 @@ export class MediaSender {
           } else if (!r.lsr) {
             rtt = this.video.rtt;
           }
+          this._noteReceived(r);
           const fractionLost = this._lossOver(r);
           if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt });
           else this.bitrate.noteRtt(rtt);
@@ -931,6 +956,28 @@ export class MediaSender {
     if (expected < LOSS_MIN_PACKETS || t - base.t < wait) return null;
     this.lossBase = { highest, lost, t };
     return Math.min(1, Math.max(0, (lost - base.lost) / expected));
+  }
+
+  // What the browser's reports say arrived lately (packets received, at the size we have been sending them), in
+  // kbit/s, over at least half a second of reports; null until then.
+  _noteReceived(r) {
+    if (!Number.isFinite(r.highestSequence) || !Number.isFinite(r.packetsLost)) return;
+    let lost = r.packetsLost;
+    if (lost >= 0x800000) lost -= 0x1000000;
+    const t = this.now();
+    this.received ??= [];
+    if (this.received.length && r.highestSequence < this.received.at(-1).highest) this.received = [];
+    this.received.push({ t, highest: r.highestSequence, lost });
+    while (this.received.length > 2 && t - this.received[1].t >= 1000) this.received.shift();
+  }
+
+  receivedKbps() {
+    const rs = this.received;
+    if (!rs || rs.length < 2) return null;
+    const a = rs[0], b = rs.at(-1);
+    if (b.t - a.t < 500 || !this.recent.length) return null;
+    const packets = Math.max(0, (b.highest - a.highest) - (b.lost - a.lost));
+    return packets * (this.recentBytes / this.recent.length) * 8 / (b.t - a.t);
   }
 
   // Video actually sent over the last second, in kbit/s (null until sending has started).
