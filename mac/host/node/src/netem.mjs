@@ -17,9 +17,10 @@
 //                `blinkEvery` ms again, if that is set): Wi-Fi dropping for a moment, to see how the picture recovers.
 //   blinkAt=10000
 //   blinkEvery=0
+//   blinkLoss=1  the share of packets lost during a blink (0..1): 0.2 every few seconds is Wi-Fi's bursts of loss.
 export function parseNetem(spec) {
   if (!spec) return null;
-  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0 };
+  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0, blinkLoss: 1 };
   for (const part of String(spec).split(',')) {
     const [k, v] = part.split('=').map(s => s.trim());
     if (!k) continue;
@@ -46,7 +47,7 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
   const wrapped = data => {
     const t = now();
     stats.sent++;
-    if (blinking(t)) { stats.blinked++; return Promise.resolve(); }
+    if (blinking(t) && (o.blinkLoss >= 1 || random() < o.blinkLoss)) { stats.blinked++; return Promise.resolve(); }
     if (o.loss && random() < o.loss) { stats.lost++; return Promise.resolve(); }
     let leave = t;
     if (o.rate > 0) {

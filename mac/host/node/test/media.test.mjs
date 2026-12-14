@@ -913,3 +913,28 @@ test('bitrate: the browser\'s estimate cutting at the same place again is the li
     assert.ok(through / n > cap * 0.85, `${cap} kbit/s: still uses the link (${Math.round(through / n)} kbit/s)`);
   }
 });
+
+test('bitrate: held below a link found twice, Wi-Fi hiccups don\'t ratchet the target down', () => {
+  // The fluid link of the test above, plus a burst of loss every 7 s that has nothing to do with how full it is.
+  const cap = 8000;
+  const clock = fakeClock();
+  let sent = 0;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent });
+  let q = 0, prevQ = 0, worst = 0, through = 0, n = 0;
+  for (let step = 0; step < 1800; step++) { // three minutes, 100 ms each
+    clock.tick(100);
+    sent = b.target * 0.97;
+    q = Math.min(cap * 0.25, Math.max(0, q + (sent - cap) * 0.1));
+    if (step % 10 !== 9) continue;
+    const qms = q / cap * 1000;
+    const hiccup = step % 70 === 69;
+    b.onReport({ fractionLost: hiccup ? 0.15 : 0, rtt: 0.03 + qms / 1000 });
+    const got = Math.min(sent, cap);
+    b.onRemb(Math.round((qms > prevQ + 5 || qms > 40 ? got * 0.85 : got * 1.5) * 1000));
+    prevQ = qms;
+    if (step > 400) { worst = Math.max(worst, qms); through += got; n++; }
+  }
+  assert.ok(through / n > cap * 0.75, `still uses the link: ${Math.round(through / n)} kbit/s`);
+  assert.ok(b.target > cap * 0.7, `not ratcheted down: ${b.target} kbit/s at the end`);
+  assert.ok(worst < 120, `the buffer never fills past 120 ms (${Math.round(worst)} ms)`);
+});

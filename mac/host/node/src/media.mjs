@@ -190,15 +190,18 @@ export class BitrateController {
 
   // The link ran out: remember where, then cut to `kbps`. Where is what was really going out, unless the screen was
   // quiet (then the trickle says nothing about the link, and all there is to go on is the target).
-  _cut(t, kbps, why, lost = 0, guessed = false) {
+  _cut(t, kbps, why, lost = 0, guessed = false, wifi = false) {
     this.why = why;
     this.ceilingGuessed = guessed;
     this.hintAt = t;
     const sent = this.sentKbps(), got = this.deliveredKbps();
     // A still screen's trickle says nothing about where the link runs out (see _stillScreen): nothing learned.
     if (this._stillScreen()) { this.lastDecrease = t; this._set(kbps); return; }
-    const before = this._knowsCeiling(t) && !this.ceilingHinted ? this.ceiling : 0;
-    this.ceiling = got !== null ? Math.min(got, this.target)
+    const before = this._knowsCeiling(t) && !this.ceilingHinted && !this.ceilingWifi ? this.ceiling : 0;
+    this.ceilingWifi = wifi;
+    // (Wi-Fi losing packets says nothing about how much the link carries: what got through is less only by what was
+    // lost. Remembered as where the target was, else each burst counted as the link found again 18% lower.)
+    this.ceiling = wifi ? this.target : got !== null ? Math.min(got, this.target)
       : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
     this.ceilingHinted = false;
@@ -207,7 +210,11 @@ export class BitrateController {
     // its buffer each step, and the estimate cut it at the same place every four seconds: a busy picture's delay at
     // p95 156-168 ms against a median of 40-51 (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=8000, December
     // 2026). Found twice, it is climbed past as any ceiling is: back to 85% quickly, then 3% a second.
-    if (guessed && before > 0 && this.ceiling >= before * 0.8 && this.ceiling <= before * 1.25) this.ceilingGuessed = false;
+    // Found again where it was found last (by whatever said so), with the target up there at the time, is where the
+    // link is: held below it as over the relay. (A hiccup while held below isn't the link found again: counted as that,
+    // each one held the target 13% lower than the last.)
+    this.ceilingFound = !wifi && before > 0 && this.target >= before * 0.95 && this.ceiling >= before * 0.8 && this.ceiling <= before * 1.25;
+    if (guessed && this.ceilingFound) this.ceilingGuessed = false;
     // Near the floor a queue or a little loss says more about Wi-Fi than about the link, and the 3% a second climb
     // past such a ceiling (HOLD_AT over the relay) is a picture held blurry for minutes on a link that is fine again: a
     // laptop that started at 300 kbit/s (its last session ended in a bad patch), met one Wi-Fi blip there, and took
@@ -290,14 +297,22 @@ export class BitrateController {
       // estimate is believed here, where the link is known to be full. Never below a quarter in one go.
       const easy = probing && fractionLost <= 0.1 ? PROBE_CUT : 0.85;
       let to = fractionLost > 0.1 ? this.target * (1 - 0.5 * fractionLost) : this.target * easy;
+      // Loss with no queue at all is Wi-Fi losing packets, not the link running out (a full link's buffer fills, and
+      // the round trip grows, before it drops anything): Google's cut alone, and climbed back past as a guess. Cut to
+      // what got through and crept back from at 3% a second, a burst of 15% loss every 7 s took a busy picture on an
+      // 8 Mbit/s link from 5 Mbit/s to 0.5 in a minute and a half, and kept it there (test/media.test.mjs, December
+      // 2026). A link that really is full and drops without queueing (a policer) is found at the same place again
+      // and again, and is then held below as any ceiling found twice is. Only a burst (up to 30%), and only with round
+      // trips to say there's no queue: losing more than that is taken as the link, as before.
+      const wifi = fractionLost > 0.1 && fractionLost <= 0.3 && !queued && this.rtts.length > 0 && this.queueMs < QUEUE_HINT_MS;
       const sent = this.sentKbps();
-      if (sent !== null && !this._appLimited()) to = Math.min(to, sent * (1 - fractionLost) * (queued ? easy : 0.95));
+      if (sent !== null && !this._appLimited() && !wifi) to = Math.min(to, sent * (1 - fractionLost) * (queued ? easy : 0.95));
       // What the viewer got while packets queued is what the link carries, however much more went in.
       const got = this.deliveredKbps();
       if (queued && got !== null && got > 0) to = Math.min(to, got * easy);
       if (this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
-      this._cut(t, Math.max(to, this.target * 0.25), why, fractionLost);
+      this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
     } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && t - this.lastDecrease > 2000 && t - this.lastIncrease > 1000) {
       this.why = 'link clean';
       this._set(this._raised(t));
@@ -323,10 +338,13 @@ export class BitrateController {
     if (this.trying && (this.lastDecrease > this.lastIncrease || this.target >= this.preset.kbps)) this.trying = false;
     let next = this.target * (this.trying ? 1.1 : this.target < this.preset.kbps ? 1.25 : 1.08);
     if (quiet) next = Math.min(next, this.preset.kbps);
-    // Near where the link last ran out: over the relay no further than HOLD_AT of it while it is remembered; otherwise
-    // back quickly to 85% of that, then only 3% a second (a ceiling remembered from last time: 15%).
+    // Near where the link last ran out: over the relay, or where it ran out twice at the same place, no further than
+    // HOLD_AT of it while it is remembered; otherwise back quickly to 85% of that, then only 3% a second (a ceiling
+    // remembered from last time: 15%). Creeping past a ceiling found twice only found it again, a 30% cut every 12 s
+    // on an 8 Mbit/s link, and the queue each time put the picture's delay at 122-135 ms p95
+    // (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=8000, December 2026).
     if (this._knowsCeiling(t)) {
-      if (!this.ceilingHinted && !this.ceilingGuessed && this.ceilingMeasured) {
+      if (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound)) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
         // (Rounded as the target is: else a target clamped to 2389 for 85% of 2811 counted as below it for ever, and
