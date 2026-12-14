@@ -447,6 +447,8 @@ export class WsMediaSender {
     this.audioQueue = [];
     this.recent = [];
     this.recentBytes = 0;
+    this.unsent = [];       // [time, bytes] of frames the encoder gave that weren't sent, in the last second
+    this.unsentBytes = 0;
     this.window = { sent: 0, dropped: 0 };
     this.droppedAt = -Infinity; // when a frame was last dropped because the link couldn't keep up
     this.inflight = [];     // [pts, sent at, bytes] of the frames not yet acked, oldest first
@@ -460,6 +462,7 @@ export class WsMediaSender {
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
       startAt: RELAY_START_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
+      offeredKbps: () => this.offeredKbps(),
       onTarget: kbps => {
         // As MediaSender does: why the picture got sharper or blurrier, in host.log.
         this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
@@ -535,10 +538,11 @@ export class WsMediaSender {
       this.totals.dropped++;
       this.droppedAt = t;
       this.waitingForKeyframe = true;
+      this._unsent(t, data.length);
       return;
     }
     if (this.waitingForKeyframe) {
-      if (!keyframe) { this.askKeyframe('waiting for a keyframe'); return; }
+      if (!keyframe) { this._unsent(t, data.length); this.askKeyframe('waiting for a keyframe'); return; }
       this.waitingForKeyframe = false;
     }
     // Sound waiting goes in the same message as the frame, for a viewer that takes it so: one relay message, not two
@@ -621,6 +625,23 @@ export class WsMediaSender {
     while (j < this.acked.length && this.acked[j][0] < cutoff) this.ackedBytes -= this.acked[j++][1];
     if (j) this.acked.splice(0, j);
     return this.ackedBytes * 8 / 1000;
+  }
+
+  // A frame the encoder gave that wasn't sent (dropped, or skipped until a keyframe): counted in offeredKbps.
+  _unsent(t, bytes) {
+    this.unsent.push([t, bytes]);
+    this.unsentBytes += bytes;
+  }
+
+  // What the encoder gave to be sent over the last second, sent or not.
+  offeredKbps() {
+    const sent = this.sentKbps();
+    if (sent === null) return null;
+    const cutoff = this.now() - 1000;
+    let i = 0;
+    while (i < this.unsent.length && this.unsent[i][0] < cutoff) this.unsentBytes -= this.unsent[i++][1];
+    if (i) this.unsent.splice(0, i);
+    return sent + this.unsentBytes * 8 / 1000;
   }
 
   sentKbps() {

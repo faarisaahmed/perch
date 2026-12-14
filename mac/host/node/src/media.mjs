@@ -80,6 +80,10 @@ const PROBE_CUT = 0.87;
 const LOSS_HINT = 0.03;
 // How long a hint counts for.
 const HINT_MS = 3000;
+// While frames are held back, a screen offering less than this share of the target (sent and dropped together) is
+// still taken as still, for the first STILL_HOLD_MS of the hold (see _stillScreen).
+const STILL_OFFERED = 0.25;
+const STILL_HOLD_MS = 2000;
 const HOLD_NOTE_MS = 10000; // a busy picture held below the preset's bitrate this long is noted in host.log
 // An estimate at least this share of what is going out may just be the browser's own back-off echoing our rate.
 const REMB_ECHO = 0.75;
@@ -108,8 +112,12 @@ export class BitrateController {
   // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
-    deliveredKbps = () => null, receivedKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false } = {}) {
+    deliveredKbps = () => null, receivedKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false,
+    offeredKbps = () => null } = {}) {
     this.now = now;
+    // offeredKbps: what the encoder gave to be sent over the last second, frames dropped included (the relay's), or null.
+    this.offeredKbps = offeredKbps;
+    this.holdSince = 0;     // when frames began being held back (0: they aren't)
     // receivedKbps: what the browser's reports say arrived over WebRTC (packets received times their size), or null.
     // Used as deliveredKbps is for where the link ran out, but not as a measured ceiling to be held under (the relay's).
     this.receivedKbps = receivedKbps;
@@ -338,6 +346,8 @@ export class BitrateController {
   // undefined).
   onReport({ fractionLost, rtt }) {
     const t = this.now();
+    if (!this.holdingBack()) this.holdSince = 0;
+    else if (!this.holdSince) this.holdSince = t;
     this.noteRtt(rtt);
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
@@ -431,8 +441,17 @@ export class BitrateController {
   // remembered its link as carrying 250-300 kbit/s, so the next sign-in started there too; on the home Wi-Fi the same
   // phone's naps cut a still screen four times in four minutes (host.log, December 2026). Once the screen moves, a
   // link that is really full shows it: frames are held back, or a queue builds while busy.
+  // Frames held back make what was sent look small whatever the screen is doing, so then what the encoder offered
+  // (sent and dropped) decides: a trickle is still a still screen, whose frames went because the link stalled for a
+  // moment, not because it was full. Cut for, a single 553 ms round trip on a Chromebook's relay session with 410
+  // kbit/s going out took the target from 4 to 1.1 Mbit/s and 60 frames a second to 30, and the trickle was
+  // remembered as where the link ran out, for two minutes (host.log, December 2026). Only for the first moments of a
+  // hold: drops that go on are the link, whatever the screen offers.
   _stillScreen() {
-    return this._appLimited() && !this.holdingBack();
+    if (!this._appLimited()) return false;
+    if (!this.holdingBack()) return true;
+    const offered = this.offeredKbps();
+    return offered !== null && offered < this.target * STILL_OFFERED && this.now() - this.holdSince < STILL_HOLD_MS;
   }
 
   // REMB: the browser's estimate of how much it can receive, in bits per second.

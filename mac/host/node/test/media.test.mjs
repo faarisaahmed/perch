@@ -967,6 +967,37 @@ test('bitrate over the relay: a queue on a still screen is not the link running 
   assert.ok(c.target < 4320, `a stalled link is still cut: ${c.target}`);
 });
 
+test('bitrate over the relay: frames dropped in a stall on a still screen are not the link running out, for a moment', () => {
+  // A Chromebook's relay session (host.log, December 2026): 410 kbit/s going out of a 4 Mbit/s target, one round trip
+  // of 553 ms, frames dropped while it lasted, and the target cut to 1.1 Mbit/s and held there for two minutes.
+  const clock = fakeClock();
+  let sent = 410, got = 351, offered = 420, holding = false;
+  const make = () => new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent,
+    deliveredKbps: () => got, offeredKbps: () => offered, holdingBack: () => holding });
+  const stall = b => {
+    clock.tick(5000);
+    b.target = 4000;
+    b.noteRtt(0.08);
+    holding = true;
+    clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.25 });
+    clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.553 });
+  };
+  const b = make();
+  stall(b);
+  assert.ok(b.target >= 4000, `a trickle with frames dropped: not cut (${b.target})`);
+  assert.equal(b.room, 0, 'and nothing remembered about the link');
+  // Drops that go on are the link, whatever the screen offers.
+  clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.6 });
+  clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.65 });
+  clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.7 });
+  assert.ok(b.target < 4000, `cut once the drops go on: ${b.target}`);
+  // A busy screen dropping frames offers about the target: cut at once, as before.
+  holding = false; sent = 1500; got = 1400; offered = 3900;
+  const c = make();
+  stall(c);
+  assert.ok(c.target < 4000, `busy and dropping: cut at once (${c.target})`);
+});
+
 test('bitrate: on the home Wi-Fi too, a still screen is not cut for a phone napping', () => {
   // host.log (December 2026, 0.4.18): a phone on the same Wi-Fi as the Mac, the screen still (73-124 kbit/s going
   // out), and the round trip 60-95 ms over its usual whenever the phone's Wi-Fi napped: cut four times in four minutes.
