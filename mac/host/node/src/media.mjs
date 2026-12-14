@@ -33,6 +33,13 @@ const U32 = 2 ** 32;
 // Packet loss is judged over at least this many packets. Chrome sends a receiver report with every NACK, so a single
 // report can cover three packets, and one of them lost would read as 33% loss and cut the bitrate by a sixth.
 export const LOSS_MIN_PACKETS = 50;
+// ... and over at least this long, plus two round trips, while nothing is queueing. Chrome's running total of lost packets counts a gap the
+// moment it sees one, and takes it back when the retransmission arrives a round trip later; judged every 50 packets
+// (every 70 ms at 8 Mbit/s), a gap caught before its repair read as loss. 15 of 57 missing, 14 of them back within
+// 57 ms, was cut for as 26% lost, and a busy picture on a 12 Mbit/s link with Wi-Fi's 20% bursts was cut for "41-50%
+// lost" when what stayed lost was a few percent (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM, December 2026).
+// Over half a second a gap still waiting for its repair is a small part, and the repaired ones cancel out.
+export const LOSS_WINDOW_MS = 500;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
@@ -261,6 +268,13 @@ export class BitrateController {
       const [prev, last] = this.queues.length === 2 ? this.queues : [0, this.queues[0]];
       if (last >= prev - 5) this.evidenceAt = t;
     }
+  }
+
+  // The round trip with nothing queued: the shortest lately, in seconds (0 until one is measured).
+  get baseRtt() {
+    let min = Infinity;
+    for (const [, r] of this.rtts) min = Math.min(min, r);
+    return Number.isFinite(min) ? min : 0;
   }
 
   // The queueing delay in ms that the last two round trips agree on (one slow one is jitter, not a queue).
@@ -846,8 +860,8 @@ export class MediaSender {
     }
   }
 
-  // The share of packets lost since the last judgement, once at least LOSS_MIN_PACKETS more have been expected; null
-  // until then. Worked out from the report's running totals (highest sequence number seen, packets lost so far), not
+  // The share of packets lost since the last judgement, once at least LOSS_MIN_PACKETS more have been expected over at
+  // least LOSS_WINDOW_MS (and two round trips); null until then. Worked out from the report's running totals (highest sequence number seen, packets lost so far), not
   // its own fraction, which only covers the few packets since the browser's previous report.
   _lossOver(r) {
     const highest = r.highestSequence;
@@ -855,13 +869,18 @@ export class MediaSender {
     if (!Number.isFinite(highest) || !Number.isFinite(lost)) return r.fractionLost / 256;
     if (lost >= 0x800000) lost -= 0x1000000; // a signed 24-bit total (duplicates can make it negative)
     const base = this.lossBase;
+    const t = this.now();
     if (!base || highest < base.highest) {
-      this.lossBase = { highest, lost };
+      this.lossBase = { highest, lost, t };
       return null;
     }
     const expected = highest - base.highest;
-    if (expected < LOSS_MIN_PACKETS) return null;
-    this.lossBase = { highest, lost };
+    // (With packets queueing, loss is the link's buffer overflowing, not a gap a retransmission repairs: judged as soon
+    // as there are enough packets, as before. Waiting the half second plus two of those round trips, a 4 Mbit/s link's
+    // full buffer was answered a second late, and the picture's delay was 253-263 ms p95 instead of 91-116.)
+    const wait = this.bitrate.queueMs >= QUEUE_HINT_MS ? 0 : LOSS_WINDOW_MS + 2 * this.bitrate.baseRtt * 1000;
+    if (expected < LOSS_MIN_PACKETS || t - base.t < wait) return null;
+    this.lossBase = { highest, lost, t };
     return Math.min(1, Math.max(0, (lost - base.lost) / expected));
   }
 

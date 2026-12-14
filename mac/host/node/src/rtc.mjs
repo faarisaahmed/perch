@@ -256,6 +256,16 @@ export class HostPeer {
     ice.send = netemSend(ice.send, this.netem);
     this.netemStats = ice.send.stats;
     this.log?.info(`pretend link: ${JSON.stringify(this.netem)}`);
+    // Each second it lost anything: how much, and why (its buffer full, a blink, chance), for reading a run's cuts.
+    let last = { ...this.netemStats };
+    this.netemTimer = setInterval(() => {
+      const n = this.netemStats, d = k => n[k] - last[k];
+      if (d('dropped') || d('blinked') || d('lost')) {
+        this.log?.debug(`pretend link lost ${d('dropped') + d('blinked') + d('lost')} of ${d('sent')}: buffer full ${d('dropped')}, blink ${d('blinked')}, chance ${d('lost')}`);
+      }
+      last = { ...n };
+    }, 1000);
+    this.netemTimer.unref?.();
   }
 
   // `sdp` must be the answer text exactly as it arrived; it is part of the binding.
@@ -316,6 +326,7 @@ export class HostPeer {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    clearInterval(this.netemTimer);
     try { await this.pc.close(); } catch {}
   }
 }

@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback } from 'werift';
 import { splitAnnexB, groupAccessUnits, packetizeAccessUnit, depacketize, nalType, NAL } from '../src/h264.mjs';
-import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS,
+import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS,
   CEILING_MEMORY_MS, LINK_SLOW_AFTER_MS, LINK_GOOD_AFTER_MS, QUEUE_FULL_MS, rttOf, absSendTime, PLAYOUT_DELAY_URI,
   ABS_SEND_TIME_URI, HOLD_AT } from '../src/media.mjs';
 import { ntpNow } from '../src/rtc.mjs';
@@ -730,7 +730,7 @@ test('sender: nothing before start, waits for a keyframe, throttles keyframe req
   assert.equal(video.sent.length, n, 'nothing after stop()');
 });
 
-test('sender: loss is judged over at least 50 packets, from the reports\' running totals', () => {
+test('sender: loss is judged over at least 50 packets and half a second, from the reports\' running totals', () => {
   const video = fakeSender(1111);
   let t = 10000;
   const m = new MediaSender({ video, quality: 'smooth', now: () => t });
@@ -742,8 +742,14 @@ test('sender: loss is judged over at least 50 packets, from the reports\' runnin
   t += 50;
   rr(1003, 1, 85);
   assert.equal(m.bitrate.target, QUALITY.smooth.kbps, 'a handful of packets is not enough to judge');
-  // Once 50 or more have been expected, the loss over all of them counts: 2 of 60 is 3%, no cut.
+  // Plenty of packets, but a tenth of a second: a gap seen now may be repaired a round trip later, so not yet either.
+  // 15 of 57 missing is what Chrome reported mid-gap on a lossy link, and 14 came back within 57 ms.
   t += 50;
+  rr(1060, 15);
+  assert.equal(m.bitrate.target, QUALITY.smooth.kbps, 'a gap still being repaired is not judged on its own');
+  // Once 50 or more have been expected over half a second (and two round trips), the loss over all of them counts:
+  // the 15 came back but 2, 2 of 60 is 3%, no cut.
+  t += 950;
   rr(1060, 2);
   assert.equal(m.bitrate.target, QUALITY.smooth.kbps);
   // 30 lost out of the next 100: a real cut, by half the loss rate.
@@ -762,6 +768,26 @@ test('sender: loss is judged over at least 50 packets, from the reports\' runnin
   rr(20, 5);
   assert.equal(m.bitrate.target, after, '5 of 10 is too few to judge');
   assert.equal(LOSS_MIN_PACKETS, 50);
+  assert.equal(LOSS_WINDOW_MS, 500);
+  m.stop();
+});
+
+test('sender: with packets queueing, loss is the buffer overflowing and is judged at once', () => {
+  const video = fakeSender(1111);
+  let t = 10000;
+  const m = new MediaSender({ video, quality: 'smooth', now: () => t });
+  m.start();
+  const rr = (highestSequence, packetsLost) =>
+    video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence, packetsLost, fractionLost: 0 }] });
+  m.bitrate.noteRtt(0.02);
+  t += 100; m.bitrate.noteRtt(0.12);
+  t += 100; m.bitrate.noteRtt(0.13);
+  assert.ok(m.bitrate.queueMs > 90);
+  video.rtt = 0.13; // the reports' round trip says the same
+  rr(1000, 0);
+  t += 60;
+  rr(1060, 20);
+  assert.ok(m.bitrate.target < QUALITY.smooth.kbps, `cut within 60 ms: ${m.bitrate.target}`);
   m.stop();
 });
 
