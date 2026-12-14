@@ -436,10 +436,12 @@ test('bitrate: after a cut, an estimate that only echoes what is sent is not fol
     b.onRemb(Math.round(sent * 0.85) * 1000);
   }
   assert.ok(b.target >= cut, `not followed down while the queue drains: ${cut} → ${b.target}`);
-  // Fresh loss after that: the estimate counts again.
+  // Fresh loss with the queue growing again after that (the link full, not Wi-Fi losing a burst): the estimate
+  // counts again.
   clock.tick(1000);
   sent = b.target * 0.95;
-  b.onReport({ fractionLost: 0.05, rtt: 0.05 });
+  b.noteRtt(0.08);
+  b.onReport({ fractionLost: 0.05, rtt: 0.085 });
   const before = b.target;
   clock.tick(1100);
   b.onRemb(Math.round(sent * 0.85) * 1000);
@@ -937,6 +939,28 @@ test('bitrate: held below a link found twice, Wi-Fi hiccups don\'t ratchet the t
   assert.ok(through / n > cap * 0.75, `still uses the link: ${Math.round(through / n)} kbit/s`);
   assert.ok(b.target > cap * 0.7, `not ratcheted down: ${b.target} kbit/s at the end`);
   assert.ok(worst < 120, `the buffer never fills past 120 ms (${Math.round(worst)} ms)`);
+});
+
+test('bitrate: Wi-Fi napping and losing bursts, with the link never full, doesn\'t halve a busy picture', () => {
+  // tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=12000 with stall=60 and 20% loss bursts, December 2026: a
+  // picture that needs about 8 Mbit/s slid to 1.5 in 26 s. Each burst of loss (no queue) was cut to Chrome's estimate,
+  // and its estimate then was reading the same nap: 85% of what got through. A seeded random, so it runs the same.
+  const cap = 12000;
+  const clock = fakeClock();
+  let sent = 0, seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const b = new BitrateController({ preset: { ...P.balanced, kbps: 6000, maxKbps: 14400 }, now: clock.now, sentKbps: () => sent });
+  let low = Infinity, through = 0, n = 0;
+  for (let step = 0; step < 1200; step++) { // two minutes, 100 ms each
+    clock.tick(100);
+    sent = Math.min(b.target * 0.97, 8000 * (0.9 + 0.2 * rnd()));
+    if (step % 10 === 4) b.onRemb(Math.round(Math.min(sent, cap) * (rnd() < 0.25 ? 0.85 : 1.5) * 1000));
+    if (step % 10 !== 9) continue;
+    b.onReport({ fractionLost: rnd() < 0.15 ? 0.15 : 0, rtt: 0.025 + 0.01 * rnd() });
+    if (step > 200) { low = Math.min(low, b.target); through += sent; n++; }
+  }
+  assert.ok(low > 6000, `never far below what the picture needs: lowest ${low} kbit/s`);
+  assert.ok(through / n > 7500, `sends what the picture needs: ${Math.round(through / n)} kbit/s`);
 });
 
 test('bitrate: at the floor, a low estimate from the browser doesn\'t keep it there on a clean link', () => {

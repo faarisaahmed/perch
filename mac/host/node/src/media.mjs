@@ -105,6 +105,7 @@ export class BitrateController {
     this.queues = [];       // the queueing delay (ms) in the last two round trips
     this.hintAt = -Infinity;
     this.evidenceAt = -Infinity; // the last loss or growing queue (what a cut of our own can't cause)
+    this.fullAt = -Infinity;     // the last sign the link itself is full: a full queue, or loss with a queue, or heavy loss
     this.linkSlow = false;  // what `link` says
     this.rawSlow = false;   // what the numbers say right now, and since when
     this.rawSince = now();
@@ -291,6 +292,7 @@ export class BitrateController {
     this.noteRtt(rtt);
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
+    if (this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this.fullAt = t;
     this._trackLink(t);
     const probing = this._probing();
     const queued = this._queueFull(probing ? QUEUE_PROBE_MS : QUEUE_FULL_MS) && !this._stillScreen();
@@ -316,7 +318,9 @@ export class BitrateController {
       // What the viewer got while packets queued is what the link carries, however much more went in.
       const got = this.deliveredKbps();
       if (queued && got !== null && got > 0) to = Math.min(to, got * easy);
-      if (this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
+      // (Not for Wi-Fi's burst: Chrome's estimate then is reading the same nap, 85% of what got through, and taking it
+      // made each burst a cut to half, 12.6 → 6.3 → 4.9 → 3.9 Mbit/s on a 12 Mbit/s link that never queued.)
+      if (!wifi && this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
       this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
     } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && t - this.lastDecrease > 2000 && t - this.lastIncrease > 1000) {
@@ -407,7 +411,11 @@ export class BitrateController {
     // that only echoes what we send counts again only after fresh loss or a queue growing again; one far below it is
     // news about the link and is still followed.
     const sent = this.sentKbps();
-    if (this.evidenceAt <= this.lastDecrease && sent !== null && this.remb >= sent * REMB_ECHO) return;
+    // (Fresh evidence here is the link itself full: a queue that filled, not one Wi-Fi napping made for a moment, nor a
+    // burst of loss with no queue. Chrome reads a nap as overuse too, and its estimate is then 85% of what it gets:
+    // with naps counted, each echo was followed, and a 12 Mbit/s link with a busy picture slid 11 → 6.2 → 4.5 → 3.0 →
+    // 2.6 → 1.9 → 1.5 Mbit/s in 26 s (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM stall=60, December 2026).)
+    if (this.fullAt <= this.lastDecrease && sent !== null && this.remb >= sent * REMB_ECHO) return;
     // Nor is an estimate risen above the one last cut for, with nothing new since: that is Chrome climbing back out
     // of its own crash (after a Wi-Fi stall it falls to a few percent of what arrives, then rises 10% a second), not
     // news about the link. Followed each second as it rose, 162, 213, 232, 256 kbit/s, it halved a busy picture's
