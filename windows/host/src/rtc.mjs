@@ -7,12 +7,16 @@
 // answer texts are kept because the sign-in proofs are bound to them (site/js/shared/bind.js).
 import { RTCPeerConnection, RTCSctpTransport, Connection, createSelfSignedCertificate, SignatureAlgorithm, HashAlgorithm,
   NamedCurveAlgorithm, useH264, useOPUS, useNACK, usePLI, useREMB, useSdesMid, useAbsSendTime,
-  RTCRtpHeaderExtensionParameters } from 'werift';
+  RTCRtpHeaderExtensionParameters, SrtpSession } from 'werift';
 import { CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../../site/js/shared/proto.js';
 import { fingerprintBytes } from '../../site/js/shared/bind.js';
 import { routeOf } from '../../site/js/shared/route.js';
 import { X509Certificate } from 'node:crypto';
 import { netemSend } from './netem.mjs';
+import { patchSrtpRollover } from './srtp-roc.mjs';
+
+// Retransmissions near the sequence number's wrap no longer freeze the picture for good (srtp-roc.mjs).
+patchSrtpRollover(SrtpSession);
 
 export const VIDEO_FMTP = 'profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1';
 // Constrained High: the same picture in about a fifth fewer bits (measured on a scrolling screen at 60 frames a second:
