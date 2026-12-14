@@ -171,8 +171,11 @@ test('desktop: capturing the mouse, as games do: the PC’s pointer moves by how
   // Movement only: the page's pointer stays put while the PC's moves. A tenth of the picture to the right, then a
   // long way up past the top edge, where the position stops but the movement still counts.
   const shown = await page.eval(`window.__roost.viewer.pointer.shownSize()`);
-  const move = (dx, dy) => page.eval(`document.getElementById('surface').dispatchEvent(new PointerEvent('pointermove',
-    { pointerType: 'mouse', bubbles: true, clientX: ${mid.x}, clientY: ${mid.y}, movementX: ${dx}, movementY: ${dy} }))`);
+  // As Chrome sends a move: a raw update at once, then the same move again at the next screen refresh (not sent twice).
+  const move = (dx, dy) => page.eval(`(() => { const s = document.getElementById('surface');
+    const init = { pointerType: 'mouse', bubbles: true, clientX: ${mid.x}, clientY: ${mid.y}, movementX: ${dx}, movementY: ${dy} };
+    if ('onpointerrawupdate' in window) s.dispatchEvent(new PointerEvent('pointerrawupdate', init));
+    s.dispatchEvent(new PointerEvent('pointermove', init)); })()`);
   await move(shown[0] / 10, 0);
   await sleep(80);
   await move(0, -shown[1]);

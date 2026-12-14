@@ -54,7 +54,14 @@ export class PointerInput {
     const s = this.surface;
     const on = (el, type, fn, opts) => { el.addEventListener(type, fn, opts); this.listeners.push([el, type, fn, opts]); };
     on(s, 'pointerdown', e => this._down(e));
-    on(s, 'pointermove', e => this._move(e));
+    // A mouse or pen's moves as they happen (pointerrawupdate, Chrome and Edge), not lined up with the next screen
+    // refresh as pointermove is: under a busy GPU (a game in another tab) refreshes come further apart, and a move
+    // waited for one: 13-15 ms median, 36-69 p95 from the mouse to the Mac, against 6 and 8 with the GPU idle
+    // (tests/e2e/latency.bench.mjs, December 2026). Touches stay on pointermove, where gestures are read.
+    // (pointermove then only repeats what came already; it still counts where raw updates aren't coming.)
+    this.rawAt = -Infinity;
+    on(s, 'pointerrawupdate', e => { if (e.pointerType === 'touch') return; this.rawAt = e.timeStamp; this._move(e); });
+    on(s, 'pointermove', e => { if (e.pointerType === 'touch' || e.timeStamp - this.rawAt > 1000) this._move(e); });
     on(s, 'pointerup', e => this._up(e));
     on(s, 'pointercancel', e => this._cancel(e));
     on(s, 'pointerleave', e => { if (e.pointerType !== 'touch' && !this.locked) this.onEdge(null, 0, false); });
@@ -101,6 +108,7 @@ export class PointerInput {
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
     this.listeners = [];
     cancelAnimationFrame(this.frame);
+    clearTimeout(this.moveTimer);
     clearTimeout(this.gestureTimer);
   }
 
@@ -156,10 +164,10 @@ export class PointerInput {
       const across = this.onEdge({ ...this.last }, Math.max(0, rx - 1, -rx, ry - 1, -ry), true);
       if (across) this.last = { x: across.x, y: across.y };
       this._followLast();
-      // Several moves between two screen refreshes go out as one: the newest position, and all the movement.
+      // Several moves within a few milliseconds go out as one: the newest position, and all the movement.
       const m = this.pendingMove?.dx !== undefined ? this.pendingMove : { dx: 0, dy: 0 };
       this.pendingMove = { t: 'm', x: this.last.x, y: this.last.y, dx: m.dx + dx, dy: m.dy + dy };
-      this._schedule();
+      this._sendSoon();
       return;
     }
     const p = this.pos(e);
@@ -210,18 +218,24 @@ export class PointerInput {
     this._schedule();
   }
 
-  // A move goes out at once unless one went out in the last few milliseconds; then the newest position waits for the
-  // next screen refresh, replacing any not yet sent. Waiting for the refresh every time added up to 16 ms to every
-  // move (7 ms median), and moves are what make the pointer feel attached to the hand.
+  // A move goes out at once unless one went out in the last few milliseconds; then the newest position goes when that
+  // gap is up, replacing any not yet sent. Waiting for the screen refresh every time added up to 16 ms to every move
+  // (7 ms median), and moves are what make the pointer feel attached to the hand. Not even the late one waits for a
+  // refresh: with the GPU busy those come 30-50 ms apart, and a captured mouse's moves all waited for one.
   _queueMove(x, y) {
     this.pendingMove = { t: 'm', x, y };
-    const now = performance.now();
-    if (!this.frame && now - (this.movedAt ?? -Infinity) >= MOVE_GAP_MS) {
-      this.movedAt = now;
+    this._sendSoon();
+  }
+
+  _sendSoon() {
+    const wait = MOVE_GAP_MS - (performance.now() - (this.movedAt ?? -Infinity));
+    if (wait <= 0) {
+      clearTimeout(this.moveTimer);
+      this.moveTimer = 0;
       this._flushMove();
       return;
     }
-    this._schedule();
+    if (!this.moveTimer) this.moveTimer = setTimeout(() => { this.moveTimer = 0; this._flushMove(); }, wait);
   }
 
   _schedule() {

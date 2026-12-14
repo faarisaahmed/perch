@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '9c872ac7cb9b4547',
+    'version': '5898d4638c252c6c',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -49,7 +49,7 @@ const PAGES = {
       'js/ui/deadpath.js': '624d2cb83b8e5e22',
       'js/shared/bind.js': '3fa2012930058b3f',
       'js/viewer/lastview.js': '81317eb2f8bb8520',
-      'js/viewer/pointer.js': 'f016aea1d330da69',
+      'js/viewer/pointer.js': '202077defc7c14d4',
       'js/viewer/keyboard.js': '61fe5d8b72403dd5',
       'js/viewer/banners.js': '42f614e439e7d757',
       'js/viewer/stats.js': 'ae2d9e5935621ccf',
@@ -74,7 +74,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'a64f0ca65b8219cf',
+    'version': '41182ffde5aa4f4f',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -110,7 +110,7 @@ const PAGES = {
       'windows/js/ui/deadpath.js': '624d2cb83b8e5e22',
       'windows/js/shared/bind.js': '3fa2012930058b3f',
       'windows/js/viewer/lastview.js': '81317eb2f8bb8520',
-      'windows/js/viewer/pointer.js': '9f09913769f8f149',
+      'windows/js/viewer/pointer.js': 'abdb390a443f421b',
       'windows/js/viewer/keyboard.js': '604be9808b0476e7',
       'windows/js/viewer/banners.js': 'df730be026f13468',
       'windows/js/viewer/palette.js': 'd9cf1982da2bfa6b',
