@@ -489,6 +489,40 @@ test('over the relay, 60 frames a second while today\'s use is light, 30 once it
   relayDay.day = ''; relayDay.sent = 0;
 });
 
+test('before the first ack, only a little goes out beyond the first frame: a slow link is not buried at sign-in', () => {
+  // 3 Mbit/s (12.5 kB frames at 30 a second) to a viewer that acks, on a link too slow for any ack to come back yet.
+  let t = 0;
+  const run = av => {
+    const peer = { bufferedAmount: 0, av, _send: () => {} };
+    const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+    media.start();
+    let out = 0;
+    for (let i = 0; i < 45; i++) {
+      t = i * 33;
+      const before = media.totals.videoFrames;
+      const bytes = i === 0 ? 60_000 : 12_500;
+      media.pushVideo({ keyframe: i === 0, ptsUs: t * 1000, data: new Uint8Array(bytes) });
+      if (media.totals.videoFrames > before) out += bytes;
+    }
+    const totals = { ...media.totals, out };
+    // The first ack: frames go again (from a keyframe), as usual.
+    media.onAck(0, 0);
+    t += 33;
+    media.pushVideo({ keyframe: true, ptsUs: t * 1000, data: new Uint8Array(12_500) });
+    totals.after = media.totals.videoFrames - totals.videoFrames;
+    media.stop();
+    return totals;
+  };
+  const acking = run(true);
+  assert.ok(acking.out <= 60_000 + 64 * 1024, `the first keyframe and at most 64 kB more (${acking.out})`);
+  assert.ok(acking.dropped > 30, `the rest dropped (${acking.dropped})`);
+  assert.equal(acking.after, 1, 'the first ack lets frames through again');
+  // A viewer that never acks (an older one): as before, nothing held back for acks that won't come.
+  const older = run(false);
+  assert.equal(older.dropped, 0);
+  assert.equal(older.out, 60_000 + 44 * 12_500);
+});
+
 test('sound inside video messages, for a viewer that takes it so: one relay message instead of two, nothing lost', () => {
   let t = 0;
   const run = av => {

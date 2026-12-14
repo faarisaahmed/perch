@@ -22,6 +22,12 @@ const KEYFRAME_MIN_GAP_MS = 500;
 // beyond the shortest round trip and the viewer's gap between acks: the picture is that far behind. TCP never loses
 // anything, so without this a link slower than the bitrate kept everything, and the picture fell seconds behind.
 const MAX_BEHIND_MS = 350;
+// Before the viewer's first ack (from a viewer that acks), how much may be out beyond the first frame: nothing says yet
+// how fast the link is, and nothing sent can be taken back. Unlimited, a 150 kbit/s link was sent 800 KB in the 1.6 s
+// before the first ack came back, 40 s of backlog that everything after it (the sound, the next keyframe) waited behind,
+// the picture frozen all along (tests/e2e/latency.bench.mjs PERCH_BENCH_RELAY=150,40, December 2026). A fast link's
+// first ack is back in 50-100 ms, well inside this at any bitrate the relay starts at.
+const FIRST_ACK_BYTES = 64 * 1024;
 // Where a relay session starts without the viewer's memory of its link (then it climbs a tenth a second until the link
 // first runs out: BitrateController's `trying`, in media.mjs). TCP queues everything sent faster than the link, and
 // nothing can be taken back: a 1 Mbit/s link took six seconds to drain the first second at Balanced's 6 Mbit/s, with
@@ -520,6 +526,15 @@ export class WsMediaSender {
     return t - this.inflight[0][1] - this._minRtt() - ACK_GAP_MS;
   }
 
+  // A viewer that acks (every one that takes sound inside video does: they came later), none acked yet, and this frame
+  // would put more than FIRST_ACK_BYTES out beyond the first one.
+  _beforeFirstAck(bytes) {
+    if (!this.peer.av || this.acks || !this.inflight.length) return false;
+    let out = 0;
+    for (let i = 1; i < this.inflight.length; i++) out += this.inflight[i][2];
+    return out + bytes > FIRST_ACK_BYTES;
+  }
+
   _minRtt() {
     let min = Infinity;
     for (const [, r] of this.rtts) min = Math.min(min, r);
@@ -529,7 +544,7 @@ export class WsMediaSender {
   pushVideo({ keyframe, ptsUs, data }) {
     if (!this.enabled) return;
     const t = this.now();
-    if (this.peer.bufferedAmount > this._maxQueued || this._behindMs(t) > MAX_BEHIND_MS) {
+    if (this.peer.bufferedAmount > this._maxQueued || this._behindMs(t) > MAX_BEHIND_MS || this._beforeFirstAck(data.length)) {
       // The link can't keep up: drop this frame, and start again from a keyframe once the queue has drained. Not
       // before: a keyframe asked for now is dropped too, and the next one waits out KEYFRAME_MIN_GAP_MS (on a
       // 1 Mbit/s relay the picture stayed frozen for a second or more after catching up, every time).
