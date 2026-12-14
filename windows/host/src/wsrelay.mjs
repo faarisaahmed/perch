@@ -22,10 +22,13 @@ const KEYFRAME_MIN_GAP_MS = 500;
 // beyond the shortest round trip and the viewer's gap between acks: the picture is that far behind. TCP never loses
 // anything, so without this a link slower than the bitrate kept everything, and the picture fell seconds behind.
 const MAX_BEHIND_MS = 350;
-// Where a relay session starts without the viewer's memory of its link (then it climbs 25% a second). TCP queues
-// everything sent faster than the link, and nothing can be taken back: a 1 Mbit/s link took six seconds to drain the
-// first second at Balanced's 6 Mbit/s, with the picture frozen all along. From here a fast link is at 6 Mbit/s
-// three seconds later (latency.bench.mjs PERCH_BENCH_RELAY, December 2026).
+// Where a relay session starts without the viewer's memory of its link (then it climbs a tenth a second until the link
+// first runs out: BitrateController's `trying`, in media.mjs). TCP queues everything sent faster than the link, and
+// nothing can be taken back: a 1 Mbit/s link took six seconds to drain the first second at Balanced's 6 Mbit/s, with
+// the picture frozen all along. From here a fast link is at 6.4 Mbit/s about twelve seconds in, and at 60 frames a
+// second ten to twelve seconds in. Climbing faster (10, 15, 20 then 25% a second) sent more on a fast link but
+// brought 60 frames no sooner: the wait for four good readings (FpsGovernor) sets that (latency.bench.mjs
+// PERCH_BENCH_RELAY, December 2026).
 const RELAY_START_KBPS = 3000;
 const JUDGE_MS = 500;
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
