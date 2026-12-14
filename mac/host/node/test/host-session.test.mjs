@@ -592,7 +592,7 @@ test('microphone: packets reach the app only from the signed-in owner while it i
   assert.ok(v.firstReply.caps.includes('mic'));
 
   // Off: whatever arrives on the sound line is dropped.
-  await v.sendMicPackets(5);
+  await v.sendMicPackets(5, { startSeq: 65500 }); // numbered on from here, as a browser's are
   await sleep(200);
   assert.equal(app.mic.length, 0, 'nothing is passed on while the microphone is off');
 

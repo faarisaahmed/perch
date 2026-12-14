@@ -422,7 +422,7 @@ try {
       // What the host itself sent, to tell a picture the Mac stopped sending from one the browser stopped showing.
       const st = await api('test/state').catch(() => null);
       const m = (st?.result ?? st)?.debug?.sessions?.find(x => x.media)?.media;
-      if (m) console.log(`          host sent: ${m.videoFrames} frames (${m.videoPackets} packets), ${m.keyframes} keyframes, ${m.plis} PLIs`);
+      if (m) console.log(`          host sent: ${m.videoFrames} frames (${m.videoPackets} packets), ${m.keyframes} keyframes, ${m.plis} PLIs, ${m.resent ?? 0} resent from Perch's own history`);
     }
   }
   if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) {

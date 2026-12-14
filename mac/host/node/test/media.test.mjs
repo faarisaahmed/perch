@@ -6,9 +6,9 @@ import { ResolutionGovernor, ladderAtLeast } from '../src/media.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback } from 'werift';
+import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback, GenericNack } from 'werift';
 import { splitAnnexB, groupAccessUnits, packetizeAccessUnit, depacketize, nalType, NAL } from '../src/h264.mjs';
-import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS,
+import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS, RESEND_MAX_AGE_MS,
   CEILING_MEMORY_MS, LINK_SLOW_AFTER_MS, LINK_GOOD_AFTER_MS, QUEUE_FULL_MS, rttOf, absSendTime, PLAYOUT_DELAY_URI,
   ABS_SEND_TIME_URI, HOLD_AT } from '../src/media.mjs';
 import { ntpNow } from '../src/rtc.mjs';
@@ -769,6 +769,38 @@ test('sender: loss is judged over at least 50 packets and half a second, from th
   assert.equal(m.bitrate.target, after, '5 of 10 is too few to judge');
   assert.equal(LOSS_MIN_PACKETS, 50);
   assert.equal(LOSS_WINDOW_MS, 500);
+  m.stop();
+});
+
+test('sender: packets werift no longer has are sent again from our own history, once a round trip, while recent', () => {
+  // A werift sender: it sends a copy with its own SSRC filled in, and keeps the last 128 to answer NACKs itself.
+  const video = fakeSender(1111);
+  video.rtpCache = [];
+  video.sendRtp = function (p) {
+    const copy = { header: { ...p.header, ssrc: 1111 }, payload: p.payload };
+    this.rtpCache[copy.header.sequenceNumber % 128] = copy;
+    this.sent.push(copy);
+    return Promise.resolve();
+  };
+  video.dtlsTransport = { resent: [], sendRtp(payload, header) { this.resent.push(header.sequenceNumber); return Promise.resolve(); } };
+  let t = 10000;
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t });
+  m.start();
+  for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(100), marker: i % 10 === 9 }, { ts: i });
+  const seqs = video.sent.map(p => p.header.sequenceNumber);
+  const nack = lost => video.rtcp({ type: RtcpTransportLayerFeedback.type, feedback: { count: GenericNack.count, mediaSourceSsrc: 1111, lost } });
+  const old = seqs[100], recent = seqs[590];
+  nack([old, recent]);
+  assert.deepEqual(video.dtlsTransport.resent, [old], 'the old one from here; the recent one werift answers itself');
+  nack([old]);
+  assert.deepEqual(video.dtlsTransport.resent, [old], 'not again within a round trip');
+  t += 100;
+  nack([old]);
+  assert.deepEqual(video.dtlsTransport.resent, [old, old], 'again a round trip later');
+  t += RESEND_MAX_AGE_MS;
+  nack([seqs[200]]);
+  assert.deepEqual(video.dtlsTransport.resent, [old, old], 'not once it is older than a second');
+  assert.equal(m.totals.resent, 2);
   m.stop();
 });
 

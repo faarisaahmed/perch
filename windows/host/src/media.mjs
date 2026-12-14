@@ -5,7 +5,8 @@
 // burst that would overflow router buffers. A bitrate controller listens to what the browser reports back (packet
 // loss in receiver reports, its bandwidth estimate in REMB) and tells the app's encoder to aim higher or lower.
 // Audio is small and steady (one Opus packet every 20 ms), so it skips the pacer.
-import { RtpHeader, RtpPacket, RtcpRrPacket, RtcpSrPacket, RtcpPayloadSpecificFeedback } from 'werift';
+import { RtpHeader, RtpPacket, RtcpRrPacket, RtcpSrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback,
+  GenericNack } from 'werift';
 import { QUALITY, DEFAULT_QUALITY, EDGE_LADDER, EDGE_NEEDS_KBPS } from '../../site/js/shared/proto.js';
 import { splitAnnexB, packetizeAccessUnit } from './h264.mjs';
 import { ntpNow } from './rtc.mjs';
@@ -40,6 +41,14 @@ export const LOSS_MIN_PACKETS = 50;
 // lost" when what stayed lost was a few percent (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM, December 2026).
 // Over half a second a gap still waiting for its repair is a small part, and the repaired ones cancel out.
 export const LOSS_WINDOW_MS = 500;
+// Video packets kept to send again when the browser says one went missing, and for how long one is worth sending.
+// werift answers from its own last 128 (WERIFT_HISTORY), 180 ms at 8 Mbit/s: on a link losing a fifth of its packets
+// in bursts (its retransmissions too), the browser asked again for 800-5,000 packets a second, 95% of them older
+// than that and never sent, and each one left its frame, and every frame after it, waiting for a keyframe
+// (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM blinkLoss=0.2, December 2026). The rest are answered from here.
+export const RESEND_HISTORY = 2048;
+export const RESEND_MAX_AGE_MS = 1000;
+const WERIFT_HISTORY = 128;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
@@ -732,7 +741,8 @@ export class MediaSender {
     this.vseq = randomU16();
     this.aseq = randomU16();
     this.counters = { since: now(), bytes: 0, frames: 0 };
-    this.totals = { videoPackets: 0, videoFrames: 0, audioPackets: 0, keyframes: 0, plis: 0 };
+    this.totals = { videoPackets: 0, videoFrames: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
+    this.history = new Array(RESEND_HISTORY); // what werift sent for each sequence number: { pkt, at, resentAt }
     this.subs = [];
     if (video?.onPictureLossIndication) {
       this.subs.push(video.onPictureLossIndication.subscribe(() => {
@@ -811,6 +821,28 @@ export class MediaSender {
     this.totals.videoPackets++;
     if (p.marker) { this.counters.frames++; this.totals.videoFrames++; }
     this.video.sendRtp(new RtpPacket(header, p.payload)).catch?.(() => {});
+    // werift sends a copy of the packet with its own SSRC and payload type filled in, and keeps it (for the last 128):
+    // that copy is the one to send again.
+    const sent = this.video.rtpCache?.[this.vseq % WERIFT_HISTORY];
+    this.history[this.vseq % RESEND_HISTORY] = sent?.header?.sequenceNumber === this.vseq ? { pkt: sent, at: this.now(), resentAt: -Infinity } : undefined;
+  }
+
+  // The browser says these went missing. werift sends again what it still has; the older ones are sent from here, as
+  // werift does (straight to the transport, as they were), each at most once a round trip and only while recent.
+  _resend(lost) {
+    const transport = this.video.dtlsTransport;
+    if (!transport?.sendRtp) return;
+    const t = this.now();
+    const gap = Math.max(20, (this.bitrate.rtt || 0) * 1000);
+    for (const seq of lost) {
+      const held = this.video.rtpCache?.[seq % WERIFT_HISTORY];
+      if (held?.header?.sequenceNumber === seq) continue;
+      const h = this.history[seq % RESEND_HISTORY];
+      if (!h || h.pkt.header.sequenceNumber !== seq || t - h.at > RESEND_MAX_AGE_MS || t - h.resentAt < gap) continue;
+      h.resentAt = t;
+      this.totals.resent++;
+      transport.sendRtp(h.pkt.payload, h.pkt.header)?.catch?.(() => {});
+    }
   }
 
   // The ids the browser agreed for the header extensions the PC fills in itself (0: not agreed, nothing added).
@@ -852,6 +884,8 @@ export class MediaSender {
           if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt });
           else this.bitrate.noteRtt(rtt);
         }
+      } else if (p.type === RtcpTransportLayerFeedback.type && p.feedback?.count === GenericNack.count) {
+        if ((p.feedback.mediaSourceSsrc ?? this.video.ssrc) === this.video.ssrc) this._resend(p.feedback.lost ?? []);
       } else if (p.type === RtcpPayloadSpecificFeedback.type && p.feedback?.count === REMB_FEEDBACK_COUNT) {
         this.bitrate.onRemb(Number(p.feedback.bitrate));
       }

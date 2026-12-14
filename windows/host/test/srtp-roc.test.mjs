@@ -14,7 +14,11 @@ test('srtp: the turn of each packet, retransmissions near the wrap included', ()
   assert.equal(rocFor(s, 65534), 0, 'one from before the wrap sent again is turn 0');
   assert.equal(rocFor(s, 151), 1, '... and the next new packet is turn 1 still');
   assert.deepEqual(s, { high: 151, roc: 1 });
-  // A jump forward (not something a sender does, but a test's pretend viewer does) is new packets, not late ones.
+  // A resend from Perch's own longer history (up to 2048 back) is still a resend.
+  for (let n = 152; n <= 2100; n++) rocFor(s, n);
+  assert.equal(rocFor(s, 65500), 0, 'from before the wrap, 2136 packets back');
+  assert.equal(rocFor(s, 2101), 1);
+  // A jump forward (not something a sender does) is new packets, not late ones.
   assert.equal(rocFor(s, 40000), 1);
   assert.equal(rocFor(s, 65530), 1);
   assert.equal(rocFor(s, 2), 2);

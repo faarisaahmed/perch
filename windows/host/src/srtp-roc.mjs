@@ -11,9 +11,10 @@
 
 // The turn for packet `seq` given `state` ({ high, roc }, the newest number sent and its turn), updating `state` if
 // it is newer. A sender only ever goes back a little, to send again what was lost (werift keeps the last 128 packets
-// for that; up to RESEND_WINDOW behind is taken as one): such a packet is from the turn before if its number is above
-// the newest, i.e. from before the wrap. Anything else is a new packet, a new turn if its number went past 65535.
-export const RESEND_WINDOW = 256;
+// for that, media.mjs the last RESEND_HISTORY; up to RESEND_WINDOW behind is taken as one): such a packet is from the
+// turn before if its number is above the newest, i.e. from before the wrap. Anything else is a new packet, a new turn
+// if its number went past 65535. (Well inside half the range, where a receiver tells late from early.)
+export const RESEND_WINDOW = 4096;
 export function rocFor(state, seq) {
   if (state.high === undefined) {
     state.high = seq;
