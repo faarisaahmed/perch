@@ -191,6 +191,12 @@ export class BitrateController {
   // The link ran out: remember where, then cut to `kbps`. Where is what was really going out, unless the screen was
   // quiet (then the trickle says nothing about the link, and all there is to go on is the target).
   _cut(t, kbps, why, lost = 0, guessed = false, wifi = false) {
+    // A cut that lowers nothing (the target is at the floor already) is no cut: it neither restarts the wait before
+    // the next step up nor counts as a hint that the link is full. As one, it was its own evidence: each low estimate
+    // from the browser, believed because the last cut was a hint, cut again, and a session on a clean link (no loss,
+    // no queue, a 9 ms round trip) stood at the 300 kbit/s floor for six minutes while Chrome's estimate stayed at
+    // 115-200 kbit/s (host.log, December 2026).
+    if (this._clamp(kbps) >= this.target) return;
     this.why = why;
     this.ceilingGuessed = guessed;
     this.hintAt = t;

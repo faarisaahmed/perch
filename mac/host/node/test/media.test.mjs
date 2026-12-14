@@ -938,3 +938,24 @@ test('bitrate: held below a link found twice, Wi-Fi hiccups don\'t ratchet the t
   assert.ok(b.target > cap * 0.7, `not ratcheted down: ${b.target} kbit/s at the end`);
   assert.ok(worst < 120, `the buffer never fills past 120 ms (${Math.round(worst)} ms)`);
 });
+
+test('bitrate: at the floor, a low estimate from the browser doesn\'t keep it there on a clean link', () => {
+  // host.log, December 2026: one hint, then Chrome's estimate at 115-200 kbit/s for minutes. Each estimate was
+  // followed as a cut that lowered nothing (the target was at the floor already) but restarted the wait before the
+  // next step up and was itself the hint that made the next estimate believed: six minutes at 300 kbit/s with no
+  // loss, no queue and a 9 ms round trip.
+  const clock = fakeClock();
+  let sent = 0;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent });
+  clock.tick(3000);
+  b.target = FLOOR_KBPS;
+  b.onReport({ fractionLost: 0.05, rtt: 0.009 }); // the one hint
+  for (let s = 0; s < 30; s++) {
+    clock.tick(505);
+    sent = b.target * 1.1;
+    b.onReport({ fractionLost: 0, rtt: 0.009 });
+    clock.tick(505);
+    b.onRemb(Math.round(Math.min(115 + s * 2, sent * 0.6)) * 1000);
+  }
+  assert.ok(b.target > FLOOR_KBPS * 5, `climbing on a clean link: ${b.target} kbit/s after 30 s`);
+});
