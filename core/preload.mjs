@@ -52,11 +52,16 @@ function withBlock(html, site) {
   return html.replace(tag, `${tag}${eol}${block}`);
 }
 
-// Everything the connect page loads by itself: the page, what its tags name, and every module app.js needs.
+// Modules app.js loads itself once the first screen is up (import()): not asked for before it, but kept by the service
+// worker and part of its version like the rest, so a visit never mixes an old viewer with a new page.
+export const LATER = ['js/viewer/viewer.js'];
+
+// Everything the connect page loads by itself: the page, what its tags name, every module app.js needs, and LATER's.
 export function pageFiles(site) {
   const html = readFileSync(join(site, 'connect.html'), 'utf8');
   const tags = [...html.matchAll(/<(?:link|script)\b[^>]*?\b(?:href|src)="([^"#:]+)"/g)].map(m => m[1]);
-  return [...new Set(['connect.html', ...tags, ...moduleGraph(site)])].filter(f => existsSync(join(site, f)));
+  const later = LATER.filter(f => existsSync(join(site, f))).flatMap(f => moduleGraph(site, f));
+  return [...new Set(['connect.html', ...tags, ...moduleGraph(site), ...later])].filter(f => existsSync(join(site, f)));
 }
 
 const BUILD = /(<meta name="perch-build" content=")[0-9a-f]*(">)/;

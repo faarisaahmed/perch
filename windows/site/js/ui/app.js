@@ -14,7 +14,6 @@ import { prepareQuick, quickRequest } from './quick.js';
 import { failureMessage, messageFor, updatingMessage } from './messages.js';
 import { fillIcons, icon } from './icons.js';
 import { openInBlankTab } from '../blank.js';
-import { Viewer } from '../viewer/viewer.js';
 import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { normalizeMacName, isMacName } from '../shared/rendezvous.js';
 import { relayBase, relayBroker } from '../shared/wsrelay.js';
@@ -58,6 +57,11 @@ export function start() {
   app.warm = new WarmRendezvous({ log: app.log });
   // The picture's decoder, started now so the first picture doesn't wait for it (ui/decoderwarm.js).
   if (!env.demo) setTimeout(() => warmDecoder(), 0);
+  // The viewer (a third of the page's scripts) is only needed once signed in: fetched now, after the first screen is
+  // up, rather than before it. On a phone's slow first visit that was 0.4-0.5 s of the first screen's 2 s
+  // (tests/e2e/pageload.bench.mjs, 300 ms latency at 1.5 Mbit/s, December 2026); signing in takes longer than this.
+  app.viewerCode = import('../viewer/viewer.js');
+  app.viewerCode.catch(() => {});
   // Tests and the demo look inside through this; the real site never sets it.
   if (env.test || env.demo) window.__roost = app;
 
@@ -375,7 +379,9 @@ async function runSession(app, target) {
     // What "Reconnect" does later: a paired or known PC signs in with its passkey; backup asks for the password again.
     const again = route === 'guest' ? { route: 'guest', guest: target.guest }
       : saved ? { route: 'passkey', mac: saved } : { route: 'backup-form', macName: target.macName };
-    startViewer(app, conn, hi, ready, again);
+    const { Viewer } = await app.viewerCode;
+    if (app.conn !== conn) return;
+    startViewer(app, conn, hi, ready, again, Viewer);
   } catch (e) {
     if (app.conn !== conn) return;
     app.conn = null;
@@ -523,7 +529,7 @@ function retry(app, target) {
 
 // --- the viewer ---
 
-function startViewer(app, conn, hi, ready, again) {
+function startViewer(app, conn, hi, ready, again, Viewer) {
   $('app').hidden = true;
   const viewer = new Viewer({
     root: $('viewer'),
