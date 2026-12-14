@@ -959,3 +959,27 @@ test('bitrate: at the floor, a low estimate from the browser doesn\'t keep it th
   }
   assert.ok(b.target > FLOOR_KBPS * 5, `climbing on a clean link: ${b.target} kbit/s after 30 s`);
 });
+
+test('bitrate: Chrome\'s estimate climbing back out of a crash is not followed down step by step', () => {
+  // host.log, December 2026: after a Wi-Fi stall Chrome's estimate fell to 162 kbit/s with 3.6 Mbit/s going out, then
+  // rose about 10% a second (213, 232, 256, 277). Each was far below what went out, so each was followed: a halving a
+  // second, 4.5 Mbit/s to the floor in four seconds. The first is a cut; the rising ones are not news.
+  const clock = fakeClock();
+  let sent = 0;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent });
+  clock.tick(5000);
+  b.target = 4500;
+  b.noteRtt(0.01);
+  let remb = 162, low = Infinity;
+  for (let s = 0; s < 12; s++) {
+    clock.tick(505);
+    sent = b.target * 0.9;
+    b.onReport({ fractionLost: 0, rtt: s === 0 ? 0.09 : s === 1 ? 0.07 : 0.012 }); // the stall's round trips, then clean
+    clock.tick(505);
+    b.onRemb(Math.round(remb) * 1000);
+    remb = Math.min(remb * 1.1, sent * 1.5);
+    low = Math.min(low, b.target);
+  }
+  assert.ok(low >= 2000, `one halving, not a slide to the floor: lowest ${low} kbit/s`);
+  assert.ok(b.target >= 4500, `back where it was within 12 s: ${b.target} kbit/s`);
+});

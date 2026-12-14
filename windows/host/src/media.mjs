@@ -408,12 +408,20 @@ export class BitrateController {
     // news about the link and is still followed.
     const sent = this.sentKbps();
     if (this.evidenceAt <= this.lastDecrease && sent !== null && this.remb >= sent * REMB_ECHO) return;
+    // Nor is an estimate risen above the one last cut for, with nothing new since: that is Chrome climbing back out
+    // of its own crash (after a Wi-Fi stall it falls to a few percent of what arrives, then rises 10% a second), not
+    // news about the link. Followed each second as it rose, 162, 213, 232, 256 kbit/s, it halved a busy picture's
+    // 4.5 Mbit/s to the 300 kbit/s floor in four seconds (host.log, December 2026); now that is one halving. (One that
+    // stays where it was is the browser saying the same again, and is followed down as before.)
+    if (this.evidenceAt <= this.lastDecrease && this.rembCut > 0 && this.remb > this.rembCut * 1.05) return;
     // Where that leaves the target is only the browser's guess at the link, not where it was seen to run out, so above
     // 85% of it the climb is 15% a second, not 3%: one Wi-Fi blip with Chrome's estimate at 1.1 Mbit/s took a phone
     // on the home network from 4.3 to 2.2 Mbit/s, and 3% a second took a minute and a half to get back (host.log,
     // December 2026). Where the link really is full, the climb soon meets loss or a queue, and that cut is remembered
     // as before.
+    const before = this.target;
     this._cut(t, Math.max(this.remb * 0.9, this.target * 0.5), `browser estimates ${Math.round(this.remb)} kbit/s`, 0, true);
+    if (this.target < before) this.rembCut = this.remb;
   }
 
   get link() {
