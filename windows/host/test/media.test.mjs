@@ -184,6 +184,44 @@ test('bitrate: over the relay, the link standing still for a moment is a moderat
   assert.ok(longer.cut <= longer.before * 0.3, `still queueing seconds later: ${longer.before} to ${longer.cut}`);
 });
 
+// Two losses a second apart, then a clean link: the highest target in the half minute after. `clean`: reports with the
+// link's own round trip before that; `with41`, `rtt`: the round trips that come with the losses.
+function afterTwoLosses({ clean = 0, early, with41, rtt }) {
+  const clock = fakeClock();
+  let sent = 6200, got = 3600;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent, receivedKbps: () => got });
+  for (let i = 0; i < clean; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.04 }); }
+  clock.tick(700);
+  if (early) b.noteRtt(early);
+  clock.tick(1000);
+  if (with41) { b.noteRtt(with41); clock.tick(1); }
+  b.onReport({ fractionLost: 0.41 });
+  clock.tick(1100);
+  sent = 3200; got = 3750;
+  b.onReport({ fractionLost: 0.13, rtt });
+  let top = 0;
+  for (let i = 0; i < 30; i++) {
+    clock.tick(1000);
+    sent = got = b.target;
+    b.onReport({ fractionLost: 0, rtt: 0.04 });
+    top = Math.max(top, b.target);
+  }
+  return top;
+}
+
+test('bitrate: a link full from the first second keeps the ceiling found, though its round trips show no queue', () => {
+  for (const when of [{ rtt: 0.27 }, { with41: 0.275, rtt: 0.275 }, { early: 0.27, with41: 0.275, rtt: 0.11 }]) {
+    const top = afterTwoLosses(when);
+    assert.ok(top <= 3750, `held below what the link carries, not climbed to ${top} (${JSON.stringify(when)})`);
+    assert.ok(top >= 3750 * 0.8, `and close to it: ${top}`);
+  }
+});
+
+test('bitrate: with round trips from well before the loss to say nothing queues, it is still Wi-Fi', () => {
+  const top = afterTwoLosses({ clean: 8, with41: 0.04, rtt: 0.04 });
+  assert.ok(top >= P.balanced.kbps, `back up to the preset's bitrate: ${top}`);
+});
+
 test('bitrate: a second of packets asked for again every few seconds is Wi-Fi, and no reason to slow down', () => {
   const targets = steadily((_, i) => i % 7 === 3 ? 0.2 : 0.01, 40);
   assert.ok(Math.min(...targets) >= P.balanced.kbps, `${Math.min(...targets)}`);

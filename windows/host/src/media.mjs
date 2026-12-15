@@ -83,6 +83,8 @@ export const QUEUE_HINT_MS = 25;
 // PERCH_BENCH_RELAY=4000,30, December 2026).
 export const QUEUE_PROBE_MS = 35;
 export const HOLD_AT = 0.87;
+const DRAIN_MS = 2000; // a full link's buffer has emptied this long after its last sign,
+const FILL_MS = 1500;  // and was filling for up to this long before the first (see _knowsEmpty)
 const PROBE_CUT = 0.87;
 // Loss above this backs up the browser's estimate too (a few percent comes and goes on any Wi-Fi).
 const LOSS_HINT = 0.03;
@@ -155,6 +157,7 @@ export class BitrateController {
     this.hintAt = -Infinity;
     this.evidenceAt = -Infinity; // the last loss or growing queue (what a cut of our own can't cause)
     this.fullAt = -Infinity;     // the last sign the link itself is full: a full queue, or loss with a queue, or heavy loss
+    this.fullFrom = -Infinity;   // and the first of that stretch of them (_full)
     this.linkSlow = false;  // what `link` says
     this.rawSlow = false;   // what the numbers say right now, and since when
     this.rawSince = now();
@@ -348,6 +351,20 @@ export class BitrateController {
   // The queueing delay in ms that the last two round trips agree on (one slow one is jitter, not a queue).
   get queueMs() { return this.queues.length ? Math.min(...this.queues) : 0; }
 
+  // The link is full now: since when, too, as one stretch while the signs come less than DRAIN_MS apart.
+  _full(t) {
+    if (t - this.fullAt > DRAIN_MS) this.fullFrom = t;
+    this.fullAt = t;
+  }
+
+  // Whether the shortest round trip can be one with nothing queued: one from well before the link filled, or from when
+  // it has had time to drain. On a link full from the first second the only ones there are were taken with its buffer
+  // full, so nothing seemed to queue: the second loss, a second after the first had found a 4 Mbit/s link's ceiling at
+  // 3.6, was put down to Wi-Fi, the ceiling forgotten, and climbed past at 15% a second to 5.0, with a freeze each time
+  // (4 of 5 sessions, tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=4000,delay=20,jitter=5, December 2026).
+  // (Well before: the one that comes with the first heavy loss, or just ahead of it, was through a full buffer too.)
+  _knowsEmpty() { return this.rtts.some(([at]) => at < this.fullFrom - FILL_MS || at > this.fullAt + DRAIN_MS); }
+
   // A queue that is building (or staying full), not one draining after a cut: a full buffer takes a second or two to
   // empty at the link's speed, and cutting again for every reading on the way down took the picture to 640x360.
   _queueFull(limit = QUEUE_FULL_MS) {
@@ -388,7 +405,8 @@ export class BitrateController {
     }
     this.steadyCut = { t, share };
     this.steadySince = null;
-    this.evidenceAt = this.fullAt = t;
+    this.evidenceAt = t;
+    this._full(t);
     const sent = this.sentKbps() ?? this.target;
     this._cut(t, Math.max(Math.min(this.target * 0.85, sent * (1 - share) * 0.95), this.target * 0.5),
       `${Math.round(share * 100)}% asked for again, for seconds`, share);
@@ -406,7 +424,7 @@ export class BitrateController {
     this.noteRtt(rtt);
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
-    if (this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this.fullAt = t;
+    if (this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this._full(t);
     this._trackLink(t);
     const probing = this._probing();
     const queued = this._queueFull(probing ? QUEUE_PROBE_MS : QUEUE_FULL_MS) && !this._stillScreen();
@@ -426,7 +444,7 @@ export class BitrateController {
       // 2026). A link that really is full and drops without queueing (a policer) is found at the same place again
       // and again, and is then held below as any ceiling found twice is. Only a burst (up to 30%), and only with round
       // trips to say there's no queue: losing more than that is taken as the link, as before.
-      const wifi = fractionLost > 0.1 && fractionLost <= 0.3 && !queued && this.rtts.length > 0 && this.queueMs < QUEUE_HINT_MS;
+      const wifi = fractionLost > 0.1 && fractionLost <= 0.3 && !queued && this._knowsEmpty() && this.queueMs < QUEUE_HINT_MS;
       const sent = this.sentKbps();
       if (sent !== null && !this._appLimited() && !wifi) to = Math.min(to, sent * (1 - fractionLost) * (queued ? easy : 0.95));
       // What the viewer got while packets queued is what the link carries, however much more went in.
