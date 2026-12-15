@@ -21,6 +21,7 @@
 // After the picture: mouse moves and wheel turns from the page to the Mac's echo of them (input, scroll).
 // PERCH_BENCH_WHEELTRACE=1 also says when each wheel turn reached the page: about 28 ms of the ~31 is Chrome's own,
 // which lines wheel events up with its frames (there is no raw wheel event, as there is for the mouse).
+// PERCH_BENCH_PAGECPU=1 also measures the viewer page's main thread while the picture plays, and what it runs.
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
@@ -121,6 +122,7 @@ const PROBE = `(() => {
   const st = window.__bench = { samples: [], cb: [], recv: [], toPresent: [], toDisplay: [], frames: 0, missed: 0, last: null, sizes: {} };
   let canvas, ctx;
   const step = (now, meta) => {
+    if (window.__benchStop) return; // measurePageCpu: this probe copies every frame, more work than the page's own
     const w = meta.width, h = meta.height;
     if (!canvas || canvas.width !== w) {
       canvas = new OffscreenCanvas(w, 32);
@@ -310,6 +312,34 @@ async function measureBack(page, n = 5) {
   return out;
 }
 
+// The viewer page's own work while the picture plays: its main thread's share of one core, and the functions its
+// scripts spend it in.
+async function measurePageCpu(page, secs = 10) {
+  await page.eval('window.__benchStop = true');
+  await page.send('Performance.enable');
+  await page.send('Profiler.enable');
+  await page.send('Profiler.setSamplingInterval', { interval: 200 });
+  const metrics = async () => Object.fromEntries((await page.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
+  const a = await metrics();
+  await page.send('Profiler.start');
+  await sleep(secs * 1000);
+  const { profile } = await page.send('Profiler.stop');
+  const b = await metrics();
+  const share = k => ((b[k] - a[k]) / (b.Timestamp - a.Timestamp) * 100).toFixed(1);
+  const nodes = new Map(profile.nodes.map(n => [n.id, n]));
+  const self = new Map();
+  let total = 0;
+  profile.samples.forEach((id, i) => {
+    const f = nodes.get(id).callFrame, dt = profile.timeDeltas[i] || 0;
+    total += dt;
+    if (/^\((idle|root)\)$/.test(f.functionName)) return;
+    const k = `${f.functionName || '(anon)'} ${f.url.split('/').pop()}:${f.lineNumber + 1}`;
+    self.set(k, (self.get(k) || 0) + dt);
+  });
+  return { task: share('TaskDuration'), script: share('ScriptDuration'), layout: share('LayoutDuration'), style: share('RecalcStyleDuration'),
+    top: [...self].sort((x, y) => y[1] - x[1]).slice(0, 12).map(([k, v]) => `${(v / total * 100).toFixed(2)}% ${k}`) };
+}
+
 async function measureInput(page, n = 40) {
   const box = await page.eval(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; })()`);
   const from = Date.now();
@@ -461,6 +491,11 @@ try {
       : 'input     not measured (this terminal has no Accessibility permission, so the session is view only)');
     const w = await measureScroll(page);
     if (w) console.log(`scroll    wheel to the Mac: ${pct(w, 0.5)} ms median, ${pct(w, 0.95)} p95, ${w.at(-1)} worst (${w.length} turns)`);
+  }
+  if (process.env.PERCH_BENCH_PAGECPU) {
+    const c = await measurePageCpu(page);
+    console.log(`page CPU  main thread ${c.task}% of one core: scripts ${c.script}%, layout ${c.layout}%, style ${c.style}%`);
+    for (const l of c.top) console.log('          ' + l);
   }
   if (process.env.PERCH_BENCH_BACK) {
     const b = await measureBack(page);
