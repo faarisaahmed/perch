@@ -1365,6 +1365,36 @@ test('a viewer out of sight gets no picture, only sound; back, the picture start
   assert.equal(v.media.kinds[f0], 'K', 'the first frame back is a keyframe');
 });
 
+test('a viewer silent for a minute is taken as gone; not one out of sight, nor one that never pinged', async () => {
+  const { Session, SILENT_CHECKS } = await import('../src/session.mjs');
+  const make = over => ({ state: 'ready', away: false, pinged: true, heard: false, silent: 0, ended: null,
+    end(reason) { this.state = 'ended'; this.ended = reason; }, ...over });
+  const checks = (s, n) => { for (let i = 0; i < n; i++) Session.prototype._checkSilent.call(s); return s; };
+  assert.equal(checks(make(), SILENT_CHECKS - 1).ended, null);
+  assert.equal(checks(make(), SILENT_CHECKS).ended, 'disconnected');
+  assert.equal(checks(make({ away: true }), 100).ended, null, 'out of sight');
+  assert.equal(checks(make({ pinged: false }), 100).ended, null, 'an older viewer');
+  // A word from it in between, and the count starts again.
+  const s = checks(make(), SILENT_CHECKS - 1);
+  s.heard = true;
+  assert.equal(checks(s, SILENT_CHECKS).ended, null);
+  assert.equal(checks(s, 1).ended, 'disconnected');
+});
+
+test('a ping or any input is a word from the viewer', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const sent = [];
+  const s = { state: 'ready', pinged: false, heard: false, _send: m => sent.push(m.t), now: () => 0, hub: { input: () => true } };
+  Session.prototype._handleReady.call(s, { t: 'keyframe-unknown' });
+  assert.deepEqual([s.heard, s.pinged], [true, false]);
+  s.heard = false;
+  Session.prototype._handleReady.call(s, { t: 'ping', n: 1, ts: 5 });
+  assert.deepEqual([s.heard, s.pinged, sent], [true, true, ['pong']]);
+  s.heard = false;
+  try { Session.prototype._onInput.call(s, '{}', 'input'); } catch { /* the rest of a session isn't here */ }
+  assert.equal(s.heard, true);
+});
+
 test('a viewer asking for an update with none to install is told so, and the session goes on', async (t) => {
   const ctx = await pairedHost(t);
   const { v, end } = await passkey(t, ctx);

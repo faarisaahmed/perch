@@ -29,6 +29,12 @@ const MAX_CLIP_B64 = Math.ceil(MAX_CLIP_IMAGE / 3) * 4;
 const CLIP_PART_RATE = { rate: 400, burst: 600 }; // pieces of an image only; everything else has CONTROL_RATE
 const B64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 export const STATUS_EVERY_MS = 2000;
+// A viewer's page pings every 2 s while it is in sight. Silent for this many checks in a row, it is gone (a laptop shut,
+// its network lost): over the relay nothing else says so, and one session went on for 14 minutes after its viewer had
+// vanished, the screen captured all the while (host.log, December 2026). Checks, not a clock: one that jumps over this
+// computer's own sleep must not count. A page that was there after all has to sign in again.
+export const SILENT_EVERY_MS = 10000;
+export const SILENT_CHECKS = 6;
 export const MAX_CODE_TRIES = 3;
 export const BYE_REASONS = ['signed-in-elsewhere', 'paused', 'quit', 'idle', 'removed', 'disconnected'];
 const ROUTE_TEXT = { passkey: 'passkey', backup: 'backup password', pair: 'pairing', guest: 'guest link' };
@@ -66,6 +72,9 @@ export class Session {
     this.viewEdge = null;       // the longest edge of the picture on the viewer's screen, in its pixels (if it said)
     this.away = false;          // the viewer's page is out of sight: no picture sent ('away')
     this.needKey = false;       // back from away: nothing sent until a keyframe
+    this.pinged = false;        // this viewer pings (older ones may not)
+    this.heard = false;         // anything from it since the last check (_checkSilent)
+    this.silent = 0;            // checks in a row with nothing from it
     this.governor = new ResolutionGovernor();
     this.qpLift = 0;            // how far Sharp's detail cap has given way to a slow link (see QP_MIN_FPS)
     this.qpLiftFor = null;
@@ -489,6 +498,7 @@ export class Session {
       }
       this.sendStatus();
     }, STATUS_EVERY_MS, true);
+    this._timer(() => this._checkSilent(), SILENT_EVERY_MS, true);
     if (!this.guest) this._watchIdle(); // a guest never sends input; the link's own time limit ends their watching
     if (!this.hub.permissions.screen) this.sendError('no-screen-permission', 'The PC has not allowed Roost to record the screen yet.');
   }
@@ -570,6 +580,16 @@ export class Session {
     this._timer(check, Math.max(50, Math.min(30000, (idleMs() || 120000) / 4)), true);
   }
 
+  // See SILENT_EVERY_MS. Not while its page is out of sight: browsers slow or freeze a hidden page's timers.
+  _checkSilent() {
+    if (this.state !== 'ready') return;
+    this.silent = this.heard || this.away || !this.pinged ? 0 : this.silent + 1;
+    this.heard = false;
+    if (this.silent < SILENT_CHECKS) return;
+    this.log?.info(`nothing from the viewer for ${Math.round(SILENT_CHECKS * SILENT_EVERY_MS / 1000)} s: taken as gone`);
+    this.end('disconnected', { sendBye: false });
+  }
+
   // --- during a session ---
 
   // What the viewer showed over the last stretch (its stats.js seenReport, every 20 s): one line in the log, so a
@@ -593,6 +613,8 @@ export class Session {
   }
 
   _handleReady(msg) {
+    this.heard = true;
+    if (msg.t === 'ping') this.pinged = true;
     // A guest may only keep the connection alive and ask for a fresh picture; everything else is the owner's.
     if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe' && msg.t !== 'away') return;
     switch (msg.t) {
@@ -738,6 +760,7 @@ export class Session {
   }
 
   _onInput(data, channel) {
+    this.heard = true;
     if (this.guest) return; // view only, always
     if (this.state !== 'ready') {
       this.stats.inputDroppedBeforeSignIn++;
