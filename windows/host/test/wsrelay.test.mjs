@@ -98,16 +98,16 @@ test('a backup relay with the same secret: offers name it only while the main re
   assert.equal((await r.prepare(sid, null)).base, BASE, 'main relay up: offers name it');
   mainDown = true;
   assert.equal((await r.prepare(sid, null)).base, BASE, 'one look is trusted for a while');
-  t += 31000;
+  t += 151000;
   const prep = await r.prepare(sid, null);
   assert.equal(prep.base, BACKUP, 'main relay down: offers name the backup');
   assert.equal((await W.readOffer(prep.offerText, { sid })).url, BACKUP);
   backup.secret = 'ef'.repeat(32);
-  t += 31000;
+  t += 151000;
   assert.equal((await r.prepare(sid, null)).base, BASE, 'neither up: the main relay, as before');
   backup.secret = main.secret;
   mainDown = false;
-  t += 31000;
+  t += 151000;
   assert.equal((await r.prepare(sid, null)).base, BASE, 'main relay back: offers name it again');
 
   r.removeBackup();
@@ -143,15 +143,15 @@ test('a Quick Tunnel backup: its changing address is asked of the relay on this 
   const sid = 'S'.repeat(22);
   assert.equal((await r.prepare(sid, null)).base, BASE, 'main relay up: offers name it');
   mainDown = true;
-  t += 31000;
+  t += 151000;
   assert.equal((await r.prepare(sid, null)).base, publicUrl, 'main relay down: the tunnel’s current address');
   publicUrl = 'https://second-words.trycloudflare.com'; // the tunnel restarted with a new address
-  t += 31000;
+  t += 151000;
   const prep = await r.prepare(sid, null);
   assert.equal(prep.base, 'https://second-words.trycloudflare.com');
   assert.equal((await W.readOffer(prep.offerText, { sid })).url, 'https://second-words.trycloudflare.com');
   publicUrl = null; // between tunnels
-  t += 31000;
+  t += 151000;
   assert.equal((await r.prepare(sid, null)).base, BASE, 'no tunnel address: the main relay, as before');
 
   r.removeTunnel();
@@ -595,4 +595,43 @@ test('relay sender: a link that stands still is told from one that is slow, by i
   t += 600;
   assert.equal(media.stalled(), false);
   media.stop();
+});
+
+test('which relay is up is looked up ahead of time, so an offer does not wait for it', async () => {
+  const BACKUP = 'https://perchrelay.shares.zrok.io';
+  const s = await store();
+  const main = fakeWorker(), backup = fakeWorker();
+  let t = 0, mainDown = false;
+  const r = new WorkerRelay({ store: s, now: () => t, fetchImpl: (url, opts) => {
+    if (url.startsWith(BACKUP)) return backup.fetchImpl(url, opts);
+    if (mainDown) throw new Error('offline');
+    return main.fetchImpl(url, opts);
+  } });
+  await r.keepPick(); // no relay yet: nothing to look at
+  await r.save(BASE);
+  let calls = main.calls.length;
+  await r.keepPick();
+  assert.equal(main.calls.length, calls, 'no backup: there is nothing to choose');
+  backup.secret = main.secret;
+  await r.saveBackup(BACKUP);
+  for (let i = 0; i < 20; i++) {
+    t += 30_000;
+    await r.keepPick();
+    calls = main.calls.length;
+    assert.equal(await r.pick(), BASE);
+    assert.equal(main.calls.length, calls, 'the offer asked nothing');
+  }
+  assert.ok(main.calls.length < 14, `a look every minute and a half, not every half minute (${main.calls.length})`);
+  // The main relay goes down just after a look: the offer that finds out makes the next one look.
+  mainDown = true;
+  assert.equal(await r.pick(), BASE);
+  r.pickFailed();
+  assert.equal(await r.pick(), BACKUP);
+  // A look that was under way when the backup was removed is not kept.
+  t += 100_000;
+  const looking = r.keepPick();
+  r.removeBackup();
+  await looking;
+  assert.equal(r._picked, null);
+  assert.equal(await r.pick(), BASE);
 });

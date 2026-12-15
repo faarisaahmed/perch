@@ -888,7 +888,8 @@ export class Controller {
     session.ws = await this.workerRelay.prepare(session.sid, this.store.dtlsKeys);
     if (early && session.ws) {
       const { base, room, secret } = session.ws;
-      session.ws.early = openEarly(roomUrl(base, room, 'mac', await roomAuth(secret, room)));
+      session.ws.early = openEarly(roomUrl(base, room, 'mac', await roomAuth(secret, room)), undefined,
+        () => this.workerRelay.pickFailed());
     }
     return session.ws?.offerText ?? null;
   }
@@ -1189,6 +1190,7 @@ export class Controller {
     const t = this.now();
     if (this._busy()) this.lastBusyAt = t;
     else this.workerRelay.keepRooms();
+    this.workerRelay.keepPick().catch(() => {});
     if (this.updater?.checkForUpdate && !this.config.test && this.lastUpdateCheckAt !== null &&
         t - this.lastUpdateCheckAt >= (this.store.settings.autoUpdate ? AUTO_UPDATE_CHECK_EVERY_MS : UPDATE_CHECK_EVERY_MS)) {
       await this.checkForUpdates().catch(() => {});

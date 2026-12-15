@@ -44,7 +44,10 @@ const SOUND_LATE_MS = 1000;
 const RELAY_START_KBPS = 3000;
 const JUDGE_MS = 500;
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
-const PICK_FOR_MS = 30000;           // how long one look at which relay is up is trusted
+// How long one look at which relay is up is trusted, and how old it gets before the next look (keepPick, every half minute),
+// so that a viewer's offer never waits for one: it took 120-300 ms of each sign-in, the offer otherwise being ready in 20.
+const PICK_FOR_MS = 150000;
+const PICK_AGAIN_MS = 90000;
 const PICK_TIMEOUT_MS = 3000;        // per relay, when looking
 
 // --- the setting ---
@@ -186,6 +189,11 @@ export class WorkerRelay {
     if (!backup && !tunnel) return main;
     const p = this._picked;
     if (p && p.main === main && p.backup === backup && p.tunnel === tunnel && this.now() - p.at < PICK_FOR_MS) return p.url;
+    return this._look(main, backup, tunnel);
+  }
+
+  async _look(main, backup, tunnel) {
+    const p = this._picked;
     let url = main;
     if (!(await this._up(main))) {
       for (const next of [backup, tunnel ? await this._tunnelUrl() : null]) {
@@ -193,9 +201,24 @@ export class WorkerRelay {
       }
     }
     if (url !== p?.url) this.log?.info(`worker relay: offers now name ${url === main ? 'the main relay' : url}`);
-    this._picked = { main, backup, tunnel, url, at: this.now() };
+    // (Not if the settings changed while it looked.)
+    if (main === this.base && backup === this.backup && tunnel === this.tunnel) {
+      this._picked = { main, backup, tunnel, url, at: this.now() };
+    }
     return url;
   }
+
+  // Every half minute (controller.mjs tick): looks again before the last look is too old to trust.
+  async keepPick() {
+    const { base, backup, tunnel } = this;
+    if (!base || (!backup && !tunnel) || this._looking) return;
+    if (this._picked && this.now() - this._picked.at < PICK_AGAIN_MS) return;
+    this._looking = true;
+    try { await this._look(base, backup, tunnel); } finally { this._looking = false; }
+  }
+
+  // The relay an offer named couldn't be opened: the next offer looks first.
+  pickFailed() { this._picked = null; }
 
   async remove() {
     this.rooms.clear();
@@ -276,8 +299,8 @@ class RelayChannel {
 
 // This side of a relay room, opened before the viewer has answered (controller.mjs relayOffer, for a viewer that
 // expects to go by the relay): what arrives is kept until a WsPeer takes the socket over (connect). close() does
-// nothing once it has been taken.
-export function openEarly(url, WebSocketImpl = globalThis.WebSocket) {
+// nothing once it has been taken. onFail: called if it can't be opened.
+export function openEarly(url, WebSocketImpl = globalThis.WebSocket, onFail = null) {
   const early = { ws: null, queue: [], closed: false, taken: false };
   try {
     early.ws = new WebSocketImpl(url);
@@ -288,7 +311,7 @@ export function openEarly(url, WebSocketImpl = globalThis.WebSocket) {
   early.ws.binaryType = 'arraybuffer';
   early.ws.onmessage = ev => early.queue.push(ev);
   early.ws.onclose = () => { early.closed = true; };
-  early.ws.onerror = () => {};
+  early.ws.onerror = () => onFail?.();
   early.close = () => {
     if (early.taken || early.closed) return;
     early.closed = true;
