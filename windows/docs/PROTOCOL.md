@@ -136,6 +136,8 @@ exactly as sent and received, so a party that swapped either key makes every sig
 once the answer arrives; the viewer opens `…?role=viewer` once it has sent it. A room holds one of each; each gets the
 text `peer` when the other is there (within 30 s, or both are closed), and only then are the channels open. Binary
 messages go across unchanged; `ping` is answered `pong`; either side leaving closes the other.
+While nobody is connected, the PC opens a few rooms as a viewer would, times `ping`s in them and leaves; its next
+offers name the nearest. Each name is still random, kept only in memory and offered once.
 
 **Messages.** Every binary message is `[u64 BE counter][AES-GCM(key, iv = 0⁴ ‖ counter, aad "perch ws v1",
 u8 flags ‖ u8 type ‖ payload)]`. Counters start at 0 in each direction and must go up by exactly one (anything else

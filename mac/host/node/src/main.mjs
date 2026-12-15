@@ -178,6 +178,7 @@ async function main() {
     const { startTestRpc } = await import('./test-rpc.mjs');
     startTestRpc(config.testRpcFd, controller, log.child('test'), {
       advanceClock: ms => { clockOffset += Math.max(0, Number(ms) || 0); return clockOffset; },
+      makeRooms: async () => { await controller.workerRelay.keepRooms(); return controller.workerRelay.rooms.rooms.length; },
       setAuthTimeout: ms => { controller.authTimeoutMs = Math.max(100, Number(ms) || 0); return controller.authTimeoutMs; },
     });
   }

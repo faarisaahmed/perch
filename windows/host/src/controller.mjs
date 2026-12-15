@@ -1254,6 +1254,7 @@ export class Controller {
   async tick() {
     const t = this.now();
     if (this._busy()) this.lastBusyAt = t;
+    else this.workerRelay.keepRooms();
     if (this.updater?.checkForUpdate && !this.config.test && this.lastUpdateCheckAt !== null &&
         t - this.lastUpdateCheckAt >= (this.store.settings.autoUpdate ? AUTO_UPDATE_CHECK_EVERY_MS : UPDATE_CHECK_EVERY_MS)) {
       await this.checkForUpdates().catch(() => {});

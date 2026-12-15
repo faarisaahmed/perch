@@ -158,6 +158,8 @@ function upgradeStatus(url) {
 }
 
 test('pairing over the relay: the Mac on screen with sound, and input reaching the Mac', { skip }, async () => {
+  // Through a room opened, timed and left ahead of time, as a computer left alone for a minute has (rooms.mjs).
+  assert.equal(await app.call('makeRooms'), 3);
   // For the test page (a Mac with its own relay would otherwise make the link for the relay's own site).
   const { link } = await app.call('pairStart', new URL(stack.base).origin);
   const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'pair-relay' });
@@ -177,6 +179,7 @@ test('pairing over the relay: the Mac on screen with sound, and input reaching t
   assert.equal(st.session?.transport, 'relay', 'the Mac used the relay');
   assert.equal((await stack.auth.credentials()).length, 1, 'one passkey made');
   await page.click('#tbBye');
+  assert.match(app.log, /a room \d+ ms away, made ahead of time/);
   await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
   assert.deepEqual(page.problems(), []);
 });

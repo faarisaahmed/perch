@@ -10,9 +10,9 @@ import {
   relayBase, roomUrl, roomAuth, checkAuth, newEcdh, offerSignedBytes, makeOffer, Channel, T, videoPayload, audioPayload,
   fromUtf8, readAck,
 } from '../../site/js/shared/wsrelay.js';
-import { toB64url } from '../../site/js/shared/bytes.js';
 import { QUALITY, DEFAULT_QUALITY } from '../../site/js/shared/proto.js';
 import { BitrateController, STALL_MS, RTT_WINDOW_MS } from './media.mjs';
+import { NearRooms, roomName } from './rooms.mjs';
 
 const PEER_TIMEOUT_MS = 20000;       // from opening the relay WebSocket to the viewer being there
 const PING_EVERY_MS = 25000;
@@ -52,6 +52,7 @@ const PICK_TIMEOUT_MS = 3000;        // per relay, when looking
 export class WorkerRelay {
   constructor({ store, log = null, fetchImpl = globalThis.fetch, allowLocal = false, now = () => Date.now() }) {
     Object.assign(this, { store, log, fetchImpl, allowLocal, now });
+    this.rooms = new NearRooms({ log, now });
     this.lastError = null;
     this.lastOkAt = null;
   }
@@ -197,6 +198,7 @@ export class WorkerRelay {
   }
 
   async remove() {
+    this.rooms.clear();
     this.store.setWorkerRelayBackup(null);
     this.store.setWorkerRelayTunnel(null);
     this._picked = null;
@@ -204,6 +206,9 @@ export class WorkerRelay {
     this.lastError = null;
     this.lastOkAt = null;
   }
+
+  // Now and then, while nobody is connected (controller.mjs tick): rooms made ahead for the next connections (rooms.mjs).
+  keepRooms() { return this.configured ? this.rooms.keep(this.base) : null; }
 
   state() {
     return {
@@ -223,7 +228,9 @@ export class WorkerRelay {
     const login = this.store.workerRelay;
     if (!login) return null;
     const url = await this.pick();
-    const room = toB64url(new Uint8Array(randomBytes(16)));
+    const near = this.rooms.take(url);
+    if (near) this.log?.info(`worker relay: a room ${Math.round(near.ms)} ms away, made ahead of time`);
+    const room = near?.room ?? roomName();
     const { privateKey, pub } = await newEcdh();
     let cert = null, sig = null;
     if (dtlsKeys?.certPem && dtlsKeys?.keyPem) {
