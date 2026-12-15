@@ -28,6 +28,12 @@ const MAX_BEHIND_MS = 350;
 // the picture frozen all along (tests/e2e/latency.bench.mjs PERCH_BENCH_RELAY=150,40, December 2026). A fast link's
 // first ack is back in 50-100 ms, well inside this at any bitrate the relay starts at.
 const FIRST_ACK_BYTES = 64 * 1024;
+// Sound that would reach the viewer this late (the picture this far behind) is dropped, not sent: the player plays late
+// sound as soon as it arrives, out of step with the picture anyway, and on a link slower than the sound's 64 kbit/s
+// it was most of what kept the backlog from draining. On a 150 kbit/s link the picture's delay went from 3.5-3.7 s to
+// 1.6 s (median; p95 4.8 s to 2.9-3.0 s), 2.6-2.9 to 3.2-3.3 frames a second (latency.bench.mjs PERCH_BENCH_RELAY=150,40,
+// December 2026). Over a link that keeps up the picture is never this far behind, and nothing is dropped.
+const SOUND_LATE_MS = 1000;
 // Where a relay session starts without the viewer's memory of its link (then it climbs a tenth a second until the link
 // first runs out: BitrateController's `trying`, in media.mjs). TCP queues everything sent faster than the link, and
 // nothing can be taken back: a 1 Mbit/s link took six seconds to drain the first second at Balanced's 6 Mbit/s, with
@@ -472,7 +478,8 @@ export class WsMediaSender {
     this.rtt = null;        // ms, the newest round trip from an ack
     this.rtts = [];         // [time, ms] over the last RTT window, for the shortest
     this.counters = { since: now(), bytes: 0, frames: 0 };
-    this.totals = { videoFrames: 0, dropped: 0, keyframes: 0, audioPackets: 0 };
+    this.totals = { videoFrames: 0, dropped: 0, keyframes: 0, audioPackets: 0, audioDropped: 0 };
+    this.soundLate = false; // sound is being dropped because the picture is too far behind (SOUND_LATE_MS)
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
       startAt: RELAY_START_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
@@ -621,7 +628,13 @@ export class WsMediaSender {
   _flushAudio() {
     if (!this.audioQueue.length) return;
     const batch = this._takeAudio();
-    // Sound is small; when the link is badly backed up it waits its turn like the rest rather than being dropped.
+    const late = this._behindMs(this.now()) > SOUND_LATE_MS;
+    if (late !== this.soundLate) {
+      this.soundLate = late;
+      if (late) this.log?.info?.(`relay far behind: sound dropped until it catches up (${this.totals.audioDropped} packets so far)`);
+    }
+    if (late) { this.totals.audioDropped += batch.length; return; }
+    // Sound is small: when the link is backed up it waits its turn like the rest, unless it would be too late (above).
     this.peer._send(T.AUDIO, audioPayload(batch));
   }
 

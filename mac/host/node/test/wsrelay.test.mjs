@@ -523,6 +523,28 @@ test('before the first ack, only a little goes out beyond the first frame: a slo
   assert.equal(older.out, 60_000 + 44 * 12_500);
 });
 
+test('sound that would arrive over a second late is dropped; once the picture catches up it goes again', () => {
+  let t = 0;
+  const sent = [];
+  const peer = { bufferedAmount: 0, av: true, _send: (type) => sent.push(type) };
+  const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  media.start();
+  media.pushVideo({ keyframe: true, ptsUs: 0, data: new Uint8Array(1000) });
+  media.onAck(0, 0); // the viewer acks: it is one that says how far behind it is
+  media.pushVideo({ keyframe: false, ptsUs: 33_000, data: new Uint8Array(1000) });
+  const sound = () => { for (let i = 0; i < 3; i++) media.pushAudio({ ptsUs: t * 1000 + i, data: Uint8Array.of(1, 2, 3) }); };
+  t = 500; sound();
+  assert.equal(media.totals.audioDropped, 0, 'half a second behind: sent');
+  t = 1600; sound();
+  assert.equal(media.totals.audioDropped, 3, 'over a second behind: dropped');
+  assert.equal(sent.filter(x => x === W.T.AUDIO).length, 1, 'only the first batch went');
+  media.onAck(33_000, 0); // caught up
+  t = 1700; sound();
+  assert.equal(media.totals.audioDropped, 3, 'caught up: sent again');
+  assert.equal(sent.filter(x => x === W.T.AUDIO).length, 2);
+  media.stop();
+});
+
 test('sound inside video messages, for a viewer that takes it so: one relay message instead of two, nothing lost', () => {
   let t = 0;
   const run = av => {
