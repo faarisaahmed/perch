@@ -51,6 +51,14 @@ export const RESEND_MAX_AGE_MS = 1000;
 export const RESEND_QUIET_MS = 3000; // ... not within this long of the link being full
 export const RESEND_SHARE = 0.05;    // ... and at most this share of the bitrate
 const WERIFT_HISTORY = 128;
+// Loss as the browser asked for it: the share of packets it said were missing at least once, repaired or not. Its
+// reports take a repaired packet back, so on a link too slow for what it was sent, 10-35% of all packets dropped for 16
+// seconds read as a few percent, and (full from the first second) its full buffer was the shortest round trip ever seen,
+// so as no queue: the bitrate never came down, and the picture stood still for 14 of 25 seconds (tests/e2e/
+// latency.bench.mjs, PERCH_TEST_NETEM rate=4000,delay=20,jitter=5, about one run in ten, December 2026). Wi-Fi loses as
+// much in a burst, but for a second or so: STEADY_LOSS or more for STEADY_LOSS_MS on end is the link.
+export const STEADY_LOSS = 0.08;
+export const STEADY_LOSS_MS = 3000;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
@@ -144,6 +152,10 @@ export class BitrateController {
     this.ceilingHinted = false; // the ceiling is the viewer's memory of its link, not found in this session
     this.ceilingGuessed = false; // the ceiling is where the browser's estimate (not loss or a queue) cut the target
     this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
+    this.askedAgain = 0;        // see noteAskedAgain: the last second's share,
+    this.steadySince = null;    // since when it has been STEADY_LOSS or more,
+    this.steadyCut = null;      // the last cut for it ({ t, share }),
+    this.steadyAnyway = 0;      // and the share that stayed after one (0: none has)
     this.setPreset(preset);
   }
 
@@ -342,6 +354,36 @@ export class BitrateController {
 
   _hinted(t) { return t - this.hintAt < HINT_MS; }
 
+  // The share of the last second's packets the browser had to ask for again (see STEADY_LOSS). Loss that stays after a
+  // cut for it isn't ours (a link that simply loses some, however little it carries): then left alone until it is half
+  // as bad again, or gone.
+  noteAskedAgain(share) {
+    const t = this.now();
+    this.askedAgain = share;
+    if (share < STEADY_LOSS) {
+      this.steadySince = null;
+      if (share < STEADY_LOSS / 2) this.steadyAnyway = 0;
+      return;
+    }
+    this.steadySince ??= t - 1000;
+    if (t - this.steadySince < STEADY_LOSS_MS || t - this.lastDecrease < STEADY_LOSS_MS || this._appLimited()) return;
+    if (this.steadyAnyway && share < this.steadyAnyway * 1.5) return;
+    if (this.steadyCut && t - this.steadyCut.t < 3 * STEADY_LOSS_MS && share > this.steadyCut.share * 0.7) {
+      this.steadyAnyway = share;
+      this.steadyCut = null;
+      return;
+    }
+    this.steadyCut = { t, share };
+    this.steadySince = null;
+    this.evidenceAt = this.fullAt = t;
+    const sent = this.sentKbps() ?? this.target;
+    this._cut(t, Math.max(Math.min(this.target * 0.85, sent * (1 - share) * 0.95), this.target * 0.5),
+      `${Math.round(share * 100)}% asked for again, for seconds`, share);
+  }
+
+  // Packets are going missing steadily, and it may be us: no time to send more.
+  _losingSteadily() { return this.askedAgain >= STEADY_LOSS && !this.steadyAnyway; }
+
   // Packet loss for our video stream: fractionLost is 0..1 over the last stretch of packets, rtt in seconds (or
   // undefined).
   onReport({ fractionLost, rtt }) {
@@ -382,7 +424,8 @@ export class BitrateController {
       if (!wifi && this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
       this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
-    } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && t - this.lastDecrease > 2000 && t - this.lastIncrease > 1000) {
+    } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && !this._losingSteadily()
+      && t - this.lastDecrease > 2000 && t - this.lastIncrease > 1000) {
       this.why = 'link clean';
       this._set(this._raised(t));
       this.lastIncrease = t;
@@ -787,6 +830,7 @@ export class MediaSender {
     this.aseq = randomU16();
     this.counters = { since: now(), bytes: 0, frames: 0 };
     this.totals = { videoPackets: 0, videoFrames: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
+    this.asked = { t: now(), n: 0, sent: 0 }; // see _judgeAsked
     this.history = new Array(RESEND_HISTORY); // what werift sent for each sequence number: { pkt, at, resentAt }
     this.resendSince = -Infinity;
     this.resendBytes = 0;
@@ -940,17 +984,39 @@ export class MediaSender {
           }
           this._noteReceived(r);
           const fractionLost = this._lossOver(r);
+          this._judgeAsked();
           if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt });
           else this.bitrate.noteRtt(rtt);
         }
       } else if (p.type === RtcpTransportLayerFeedback.type && p.feedback?.count === GenericNack.count) {
-        if ((p.feedback.mediaSourceSsrc ?? this.video.ssrc) === this.video.ssrc) this._resend(p.feedback.lost ?? []);
+        if ((p.feedback.mediaSourceSsrc ?? this.video.ssrc) === this.video.ssrc) {
+          this._noteAsked(p.feedback.lost ?? []);
+          this._resend(p.feedback.lost ?? []);
+        }
       } else if (p.type === RtcpPayloadSpecificFeedback.type && p.feedback?.count === REMB_FEEDBACK_COUNT) {
         this.bitrate.onRemb(Number(p.feedback.bitrate));
       }
     } catch (e) {
       this.log?.debug('rtcp:', e.message);
     }
+  }
+
+  // Packets the browser asked for again, each counted once however often it asks.
+  _noteAsked(lost) {
+    for (const seq of lost) {
+      const h = this.history[seq % RESEND_HISTORY];
+      if (!h || h.asked || h.pkt.header.sequenceNumber !== seq) continue;
+      h.asked = true;
+      this.asked.n++;
+    }
+  }
+
+  // ... and their share of what was sent, a second at a time (at least LOSS_MIN_PACKETS of it).
+  _judgeAsked() {
+    const t = this.now(), sent = this.totals.videoPackets - this.asked.sent;
+    if (t - this.asked.t < 1000) return;
+    if (sent >= LOSS_MIN_PACKETS) this.bitrate.noteAskedAgain(Math.min(1, this.asked.n / sent));
+    this.asked = { t, n: 0, sent: this.totals.videoPackets };
   }
 
   // The share of packets lost since the last judgement, once at least LOSS_MIN_PACKETS more have been expected over at

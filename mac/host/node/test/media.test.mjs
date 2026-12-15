@@ -118,6 +118,39 @@ function fakeClock() {
   return { now: () => t, tick: ms => { t += ms; } };
 }
 
+// Reports as they look once every lost packet has been sent again: nothing lost, and no queue (the link was full from
+// the start, so its full buffer is the shortest round trip there is). `asked(target)` is the share asked for again.
+function steadily(asked, secs, { sent = t => t, preset = P.balanced } = {}) {
+  const clock = fakeClock(), targets = [];
+  const b = new BitrateController({ preset, now: clock.now, sentKbps: () => sent(b?.target ?? preset.kbps) });
+  for (let i = 0; i < secs; i++) {
+    clock.tick(1000);
+    b.noteAskedAgain(asked(b.target, i));
+    b.onReport({ fractionLost: 0.01, rtt: 0.27 });
+    targets.push(b.target);
+  }
+  return targets;
+}
+
+test('bitrate: packets asked for again for seconds on end are the link running out, whatever the reports say', () => {
+  // A link of 4000 kbit/s: what is sent beyond it is asked for again.
+  const targets = steadily(target => Math.max(0, 1 - 4000 / target), 20);
+  assert.ok(Math.min(...targets) < 4000, `came down to ${Math.min(...targets)}`);
+  assert.ok(targets[4] < 4400, `within five seconds, not ${targets[4]}`);
+  assert.ok(Math.min(...targets) > 3000, `and no further than it had to: ${Math.min(...targets)}`);
+});
+
+test('bitrate: a second of packets asked for again every few seconds is Wi-Fi, and no reason to slow down', () => {
+  const targets = steadily((_, i) => i % 7 === 3 ? 0.2 : 0.01, 40);
+  assert.ok(Math.min(...targets) >= P.balanced.kbps, `${Math.min(...targets)}`);
+});
+
+test('bitrate: a link that loses packets however little it carries is not cut for it again and again', () => {
+  const targets = steadily(() => 0.15, 120);
+  assert.ok(Math.min(...targets) > P.balanced.kbps * 0.6, `${Math.min(...targets)}: one cut to find out, no more`);
+  assert.ok(targets.at(-1) >= P.balanced.kbps * 0.95, `and back up once it made no difference: ${targets.at(-1)}`);
+});
+
 test('pacer: a big keyframe leaves over several ticks within ~2.5x the target rate', async () => {
   const clock = fakeClock();
   const sent = [];
@@ -769,6 +802,36 @@ test('sender: loss is judged over at least 50 packets and half a second, from th
   assert.equal(m.bitrate.target, after, '5 of 10 is too few to judge');
   assert.equal(LOSS_MIN_PACKETS, 50);
   assert.equal(LOSS_WINDOW_MS, 500);
+  m.stop();
+});
+
+test('sender: a packet asked for again counts as missing once, however often it is asked for and whether or not it arrives', () => {
+  const video = fakeSender(1111);
+  video.rtpCache = [];
+  video.sendRtp = function (p) {
+    const copy = { header: { ...p.header, ssrc: 1111 }, payload: p.payload };
+    this.rtpCache[copy.header.sequenceNumber % 128] = copy;
+    this.sent.push(copy);
+    return Promise.resolve();
+  };
+  let t = 10000;
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t });
+  m.start();
+  const shares = [];
+  m.bitrate.noteAskedAgain = share => shares.push(share);
+  const second = (packets, missing) => {
+    const from = video.sent.length;
+    for (let i = 0; i < packets; i++) m._sendVideoPacket({ payload: Buffer.alloc(100), marker: i % 10 === 9 }, { ts: i });
+    const lost = video.sent.slice(from, from + missing).map(p => p.header.sequenceNumber);
+    for (let i = 0; i < 3; i++) video.rtcp({ type: RtcpTransportLayerFeedback.type, feedback: { count: GenericNack.count, mediaSourceSsrc: 1111, lost } });
+    t += 1000;
+    video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence: video.sent.length, packetsLost: 0, fractionLost: 0 }] });
+  };
+  second(200, 30);
+  second(100, 0);
+  second(LOSS_MIN_PACKETS - 1, 20); // too few to say
+  second(100, 10);
+  assert.deepEqual(shares, [0.15, 0, 0.1]);
   m.stop();
 });
 
