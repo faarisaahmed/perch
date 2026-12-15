@@ -14,9 +14,11 @@ import { routeOf } from '../../../site/js/shared/route.js';
 import { X509Certificate } from 'node:crypto';
 import { netemSend } from './netem.mjs';
 import { patchSrtpRollover } from './srtp-roc.mjs';
+import { patchSrtpKeys } from './srtp-keys.mjs';
 
 // Retransmissions near the sequence number's wrap no longer freeze the picture for good (srtp-roc.mjs).
 patchSrtpRollover(SrtpSession);
+patchSrtpKeys(SrtpSession);
 
 export const VIDEO_FMTP = 'profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1';
 // Constrained High: the same picture in about a fifth fewer bits (measured on a scrolling screen at 60 frames a second:
