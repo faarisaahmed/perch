@@ -105,6 +105,26 @@ const QUIET_AGAIN_MS = 3000;
 // So is a queue after the link stood still (stalled(): nothing acked for STALL_MS with frames out), busy screen or not:
 // what got through in a second with a stall in it is no measure of the link. A link that is merely slow keeps acking.
 export const STALL_MS = 450;
+// Over the relay: what looked like a queue may be the link's own unevenness (busy Wi-Fi). A queue of ours drains once less is
+// sent; unevenness stays as it was. So after a cut for a queue, from NOISE_AFTER_MS on, the last NOISE_OVER_MS are looked at:
+// clearly less going out than before, all of it arriving, and the round trips at least NOISE_STAYS as late as they were in
+// the same time before the cut (a full link's drop to a few ms): then it wasn't us. The cuts are taken back and that much
+// delay (up to NOISE_MAX_MS) no longer counts as a queue, until it has been gone for NOISE_GONE_MS. On a link with no limit at all but up to 60 ms of jitter, the target had gone 4392 -> 1215 in 45 s,
+// every cut finding the same "queue", the picture at 22 frames a second (latency.bench.mjs, PERCH_BENCH_RELAY=0,20,60,
+// December 2026).
+const NOISE_AFTER_MS = 4000;
+const NOISE_OVER_MS = 2500;
+const NOISE_STAYS = 0.5;
+const NOISE_MIN_MS = 12;
+const NOISE_GIVE_UP_MS = 10000;
+const NOISE_MAX_MS = 100;
+const NOISE_GONE_MS = 10000;
+// Before and after the cut, a link both full and uneven looks just like one that is only uneven (traced on both): only
+// trying again tells them apart. So the cuts are taken back only as far as what was getting through, and climbed from
+// there a tenth a second. If it fills again within NOISE_WRONG_MS it was the link: not tried again for NOISE_REST_MS,
+// then four times as long, and so on, as each try costs a full link a moment of delay.
+const NOISE_WRONG_MS = 8000;
+const NOISE_REST_MS = 15000;
 const HOLD_NOTE_MS = 10000; // a busy picture held below the preset's bitrate this long is noted in host.log
 // An estimate at least this share of what is going out may just be the browser's own back-off echoing our rate.
 const REMB_ECHO = 0.75;
@@ -168,6 +188,13 @@ export class BitrateController {
     this.ceilingGuessed = false; // the ceiling is where the browser's estimate (not loss or a queue) cut the target
     this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
     this.quietCutAt = -Infinity; // the last queue on a quiet screen (QUIET_OFFERED)
+    this.noiseMs = 0;           // delay that comes and goes whatever is sent (see NOISE_AFTER_MS)
+    this.noiseAt = -Infinity;   // when it was last there
+    this.verdictAt = -Infinity; // when that was last decided
+    this.noiseRest = -Infinity; // no new verdict before this,
+    this.noiseWrong = 0;        // after this many proved wrong
+    this.cutTrial = null;       // the first cut for a queue, not yet known to have helped: { t, target, sent, got, late }
+    this.readings = [];         // the last NOISE_OVER_MS: { t, late, sent, got }
     this.askedAgain = 0;        // see noteAskedAgain: the last second's share,
     this.steadySince = null;    // since when it has been STEADY_LOSS or more,
     this.steadyCut = null;      // the last cut for it ({ t, share }),
@@ -349,7 +376,38 @@ export class BitrateController {
   }
 
   // The queueing delay in ms that the last two round trips agree on (one slow one is jitter, not a queue).
-  get queueMs() { return this.queues.length ? Math.min(...this.queues) : 0; }
+  // Less what this link does anyway (noiseMs).
+  get queueMs() { return this.queues.length ? Math.max(0, Math.min(...this.queues) - this.noiseMs) : 0; }
+
+  _recently(k) { return this.readings.reduce((n, r) => n + r[k], 0) / (this.readings.length || 1); }
+
+  // After a cut for a queue (over the relay): did the round trips get shorter? See NOISE_AFTER_MS.
+  _judgeNoise(t) {
+    if (!this.ceilingMeasured || !this.rtt) return;
+    this.readings.push({ t, late: (this.rtt - this.baseRtt) * 1000, sent: this.sentKbps() ?? 0, got: this.deliveredKbps() ?? 0 });
+    while (t - this.readings[0].t > NOISE_OVER_MS) this.readings.shift();
+    const late = this._recently('late');
+    if (this.noiseMs) {
+      if (late > this.noiseMs / 2) this.noiseAt = t;
+      else if (t - this.noiseAt > NOISE_GONE_MS) this.noiseMs = 0;
+    }
+    const trial = this.cutTrial;
+    if (!trial || t - trial.t < NOISE_AFTER_MS) return;
+    if (late < Math.max(NOISE_MIN_MS, trial.late * NOISE_STAYS) || t - trial.t > NOISE_GIVE_UP_MS) { this.cutTrial = null; return; } // it drained: the link
+    // (More arriving than is sent: still draining. Less: the link is full even now.)
+    const sent = this._recently('sent'), got = this._recently('got');
+    const less = sent <= trial.sent * 0.9 || sent <= trial.target * 0.5;
+    if (!less || this.stalled() || got < sent * 0.9 || got > sent * 1.1) return;
+    this.cutTrial = null;
+    this.noiseMs = Math.min(NOISE_MAX_MS, Math.max(this.noiseMs, late));
+    this.noiseAt = t;
+    this.ceiling = 0;
+    this.ceilingAt = this.fullAt = this.quietCutAt = -Infinity;
+    this.why = `round trips ${Math.round(late)} ms late whatever is sent: not a queue`;
+    this._set(Math.max(this.target, Math.min(trial.target, trial.got)));
+    this.trying = true;
+    this.lastIncrease = this.verdictAt = t;
+  }
 
   // The link is full now: since when, too, as one stretch while the signs come less than DRAIN_MS apart.
   _full(t) {
@@ -369,7 +427,7 @@ export class BitrateController {
   // empty at the link's speed, and cutting again for every reading on the way down took the picture to 640x360.
   _queueFull(limit = QUEUE_FULL_MS) {
     const [prev, last] = this.queues.length === 2 ? this.queues : [0, this.queues[0] ?? 0];
-    return Math.min(prev, last) > limit && last >= prev - 10;
+    return Math.min(prev, last) > limit + this.noiseMs && last >= prev - 10;
   }
 
   // Near where the link ran out in this session, even once that is no longer remembered (not a ceiling the viewer
@@ -422,6 +480,7 @@ export class BitrateController {
     if (!this.holdingBack()) this.holdSince = 0;
     else if (!this.holdSince) this.holdSince = t;
     this.noteRtt(rtt);
+    this._judgeNoise(t);
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
     if (this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this._full(t);
@@ -432,6 +491,12 @@ export class BitrateController {
       // At most once per round trip (and a bit), so one burst of loss reported several times over isn't cut for
       // several times over; for a queue, at most once a second (a round trip is only measured about that often).
       if (t - this.lastDecrease < (queued && fractionLost <= 0.1 ? 1000 : 300) + this.rtt * 1000) return;
+      if (queued && fractionLost <= 0.1) {
+        if (t - this.verdictAt < NOISE_WRONG_MS) { this.noiseRest = t + NOISE_REST_MS * 4 ** this.noiseWrong++; this.noiseMs = 0; this.verdictAt = -Infinity; }
+        if (t >= this.noiseRest) {
+          this.cutTrial ??= { t, target: this.target, sent: this._recently('sent'), got: this._recently('got'), late: this._recently('late') };
+        }
+      }
       // Google's congestion control cuts by half the loss rate, or to 85% when packets queue. What really got
       // through (sent, less what was lost) is a better guide still while the screen is busy, and the browser's
       // estimate is believed here, where the link is known to be full. Never below a quarter in one go.

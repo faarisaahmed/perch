@@ -1301,3 +1301,50 @@ test('bitrate: Chrome\'s estimate climbing back out of a crash is not followed d
   assert.ok(low >= 2000, `one halving, not a slide to the floor: lowest ${low} kbit/s`);
   assert.ok(b.target >= 4500, `back where it was within 12 s: ${b.target} kbit/s`);
 });
+
+// The relay's way of sending, over a pretend link: `late(rate)` is how late a round trip is (ms) with that much going out.
+function relayRun({ late, carries = Infinity, seconds, start = 3000 }) {
+  let t = 0;
+  const why = [];
+  const b = new BitrateController({ preset: QUALITY.balanced, now: () => t, startAt: start, onTarget: () => why.push([t, b.target, b.why]),
+    sentKbps: () => b.target, offeredKbps: () => b.target, deliveredKbps: () => Math.min(b.target, carries) });
+  b.rampUp?.();
+  b.noteRtt(0.04);
+  for (; t < seconds * 1000; t += 500) b.onReport({ fractionLost: 0, rtt: (40 + late(b.target, t)) / 1000 });
+  return { b, why };
+}
+
+test('over the relay, delay that stays whatever is sent is the link being uneven, not full: the cuts are taken back', () => {
+  // Late by 0 to 80 ms, the same whatever goes out, some of it for two readings running.
+  const uneven = [70, 85, 20, 45, 78, 80, 10, 60, 30, 0, 72, 75, 25, 50];
+  const { b, why } = relayRun({ late: (_, t) => uneven[(t / 500) % uneven.length], seconds: 60 });
+  assert.ok(why.some(([, , w]) => /whatever is sent/.test(w)), 'found out');
+  assert.ok(b.noiseMs > 20 && b.noiseMs <= 100, `${b.noiseMs}`);
+  assert.ok(b.target > 6000, `climbing again (${b.target} kbit/s)`);
+});
+
+test('over the relay, a link that really is full is still found and held under', () => {
+  let queue = 0;
+  const { b, why } = relayRun({ carries: 4000, seconds: 60,
+    late: rate => { queue = Math.max(0, Math.min(800, queue + (rate - 4000) / 4000 * 500)); return queue; } });
+  assert.ok(!why.some(([, , w]) => /whatever is sent/.test(w)), 'its queue drained: no verdict');
+  assert.equal(b.noiseMs, 0);
+  assert.ok(b.target <= 4100 && b.target > 2500, `${b.target}`);
+});
+
+test('over the relay, a verdict proved wrong at once is not repeated for a while', () => {
+  let t = 0;
+  const b = new BitrateController({ preset: QUALITY.balanced, now: () => t, sentKbps: () => 4000, offeredKbps: () => 4000, deliveredKbps: () => 4000 });
+  b.noteRtt(0.04);
+  b.noiseMs = 30;
+  b.verdictAt = 0;
+  for (t = 1000; t <= 3000; t += 500) b.onReport({ fractionLost: 0, rtt: 0.24 });
+  assert.equal(b.noiseMs, 0, 'a queue again right after: it was the link');
+  assert.equal(b.cutTrial, null);
+  const first = b.noiseRest;
+  assert.ok(first > 15000 && first < 20000, `${first}`);
+  t = b.verdictAt = 60_000;
+  b.queues = [];
+  for (; t <= 63_000; t += 500) b.onReport({ fractionLost: 0, rtt: 0.24 + (t - 60_000) / 10_000 });
+  assert.ok(b.noiseRest > 60_000 + 55_000, `the second time, four times as long (${b.noiseRest})`);
+});
