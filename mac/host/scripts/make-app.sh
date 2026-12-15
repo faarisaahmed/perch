@@ -101,6 +101,8 @@ if [ -n "$NODE" ]; then
   [ "${NODE_VERSION#v}" != "$NODE_VERSION" ] && [ "$(echo "${NODE_VERSION#v}" | cut -d. -f1)" -ge 22 ] ||
     die "Perch's host needs Node.js 22 or later (this is $NODE_VERSION)"
   say "node $NODE_VERSION ($(lipo -archs "$C/Helpers/node"))"
+  # Beside it, the add-on that gives the host the app's priority (host/node/src/priority.mjs).
+  "$HERE/build-priority.sh" "$C/Helpers/perch-priority.node"
 fi
 
 # Finder metadata and quarantine flags make codesign refuse ("resource fork, Finder information, or similar detritus").
@@ -127,6 +129,7 @@ PLIST
   rm -f "$ENT"
   NODE_SIGNED_BY_US=1
 fi
+[ -z "$NODE" ] || "${SIGN[@]}" "$C/Helpers/perch-priority.node"
 # Perch itself needs no entitlements: screen recording, accessibility and input are granted by the user (TCC).
 "${SIGN[@]}" "$APP"
 codesign --verify --deep --strict --verbose=1 "$APP" 2>&1 | sed 's/^/make-app: /'

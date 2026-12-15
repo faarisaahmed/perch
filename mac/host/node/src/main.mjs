@@ -16,6 +16,7 @@ import { Store } from './store.mjs';
 import { Auth } from './auth.mjs';
 import { Controller } from './controller.mjs';
 import { applyWeriftPatches } from './rtc.mjs';
+import { raisePriority } from './priority.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIRST_UPDATE_CHECK_MS = 60 * 1000;
@@ -58,6 +59,7 @@ async function main() {
   });
 
   log.info(`Perch host ${config.version} starting (node ${process.version}${config.test ? ', TEST MODE' : ''})`);
+  raisePriority({ log });
   const patched = applyWeriftPatches();
   if (!patched.unorderedFlag) log.warn('werift: the data channel ordering fix did not apply (werift changed?)');
 
