@@ -37,3 +37,14 @@ test('netem: a blink loses everything for its length, once (or every blinkEvery 
   for (let i = 0; i < 30; i++) { t = i * 100; again(Buffer.from([i])); }
   assert.deepEqual([...Array(30).keys()].filter(i => !got.includes(i)), [5, 15, 25]);
 });
+
+test('netem: jitter delays packets in bursts and never lets one overtake another', async () => {
+  const got = [];
+  const send = netemSend(d => { got.push(d.readUInt32BE(0)); return Promise.resolve(); }, parseNetem('delay=5,jitter=40'));
+  for (let n = 0; n < 300;) {
+    for (let i = 0; i < 5; i++, n++) { const b = Buffer.alloc(100); b.writeUInt32BE(n, 0); send(b); }
+    await new Promise(r => setTimeout(r, 3));
+  }
+  await new Promise(r => setTimeout(r, 200));
+  assert.deepEqual(got, Array.from({ length: 300 }, (_, i) => i));
+});

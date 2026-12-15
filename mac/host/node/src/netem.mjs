@@ -44,6 +44,17 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
     if (since < 0) return false;
     return (o.blinkEvery > 0 ? since % o.blinkEvery : since) < o.blink;
   };
+  // One timer for the packet at the front, not one each: timers of different lengths fire out of turn within a few ms,
+  // and a third of the packets on a jittery link overtook each other, which the browser takes for loss (December 2026).
+  const waiting = [];
+  const deliver = () => {
+    const t = now();
+    while (waiting.length && waiting[0].arrive <= t + 0.5) {
+      const { data } = waiting.shift();
+      try { send(data)?.catch?.(() => {}); } catch {}
+    }
+    if (waiting.length) setTimeout(deliver, Math.max(1, waiting[0].arrive - now()));
+  };
   const wrapped = data => {
     const t = now();
     stats.sent++;
@@ -64,8 +75,9 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
     arrive = Math.max(arrive, lastArrival);
     lastArrival = arrive;
     const wait = arrive - t;
-    if (wait < 0.5) return send(data);
-    setTimeout(() => { try { send(data)?.catch?.(() => {}); } catch {} }, wait);
+    if (wait < 0.5 && !waiting.length) return send(data);
+    waiting.push({ arrive, data });
+    if (waiting.length === 1) setTimeout(deliver, wait);
     return Promise.resolve();
   };
   wrapped.stats = stats;
