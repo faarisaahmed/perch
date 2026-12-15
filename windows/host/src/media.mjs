@@ -627,6 +627,8 @@ export class FpsGovernor {
 
 // --- pacing ---
 
+const LATE_TICK_MS = 20; // the most of a late tick that is made up for
+
 // Sends queued video packets at up to `burst` times the target bitrate, in 5 ms ticks. If the queue falls more than
 // `maxQueueMs` behind (the encoder overshot badly), everything queued is dropped and a keyframe is requested,
 // because a late frame is worth less than a fresh one. A keyframe at the head of the queue gets extra time for its
@@ -674,8 +676,11 @@ export class Pacer {
   _tick() {
     const t = this.now();
     const rate = this._bytesPerMs();
-    // Refill, but never save up more than two ticks' worth: an idle second must not turn into a burst.
-    this.tokens = Math.min(this.tokens + (t - this.last) * rate, Math.max(2 * this.tickMs * rate, RTP_MTU + 100));
+    // Refill, but never save up more than two ticks' worth: an idle second must not turn into a burst. Time a late
+    // tick took with packets waiting does count, though: Windows' timers come every 15.6 ms whatever was asked, and
+    // with only 10 ms of each counted, big frames left at two thirds of the pace and held up the ones behind them.
+    const late = this.timer ? Math.min(t - this.last, LATE_TICK_MS) : 0;
+    this.tokens = Math.min(this.tokens + (t - this.last) * rate, Math.max(Math.max(2 * this.tickMs, late) * rate, RTP_MTU + 100));
     this.last = t;
     while (this.queue.length && this.tokens > 0) {
       const f = this.queue[0];

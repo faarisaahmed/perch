@@ -138,6 +138,26 @@ test('pacer: a big keyframe leaves over several ticks within ~2.5x the target ra
   pacer.stop();
 });
 
+test('pacer: ticks that come late (Windows: every 15.6 ms) are made up for, an idle second is not', () => {
+  const clock = fakeClock();
+  let sent = 0;
+  const pacer = new Pacer({ rateKbps: () => 4000, send: p => { sent += p.payload.length; }, now: clock.now });
+  const packets = n => Array.from({ length: n }, () => ({ payload: Buffer.alloc(1200) }));
+  clock.tick(1000); // idle: two 5 ms ticks' worth at 2.5 x 4000 kbit/s may go at once, 12.5 kB, and no more
+  pacer.push({ packets: packets(50), bytes: 60000, keyframe: true });
+  assert.ok(sent <= 12500 + 1200, `${sent} bytes at once after an idle second`);
+  let ticks = 0;
+  while (pacer.queue.length) { clock.tick(15.6); pacer._tick(); ticks++; }
+  assert.equal(ticks, 3, '60 kB at 1250 bytes a ms: 48 ms, not 62');
+  // A stall is not a late tick: no more than 20 ms of it counts.
+  clock.tick(1000);
+  pacer.push({ packets: packets(80), bytes: 96000, keyframe: true });
+  sent = 0;
+  clock.tick(200); pacer._tick();
+  assert.ok(sent <= 25000 + 1200, `${sent} bytes after a 200 ms stall`);
+  pacer.stop();
+});
+
 test('pacer: when far behind it drops what is queued and asks for a keyframe', () => {
   const clock = fakeClock();
   let overflows = 0;
