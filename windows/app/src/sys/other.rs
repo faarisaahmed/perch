@@ -57,6 +57,9 @@ impl Pc {
     pub fn remove_tray(&self) {}
 }
 
+/// Only needed on Windows.
+pub fn raise_priority() {}
+
 /// Runs the app: here there is no UI thread, so the controller runs on the main thread.
 pub fn run(o: crate::options::Options) -> i32 {
     let (tx, rx) = std::sync::mpsc::channel::<AppMsg>();

@@ -37,5 +37,6 @@ fn main() {
     }
     if o.selftest { std::process::exit(selftest::run()); }
     log::init(Some(&options::paths::home()));
+    sys::raise_priority();
     std::process::exit(sys::run(o));
 }

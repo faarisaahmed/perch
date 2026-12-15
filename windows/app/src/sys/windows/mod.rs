@@ -268,6 +268,15 @@ pub fn uninstall() {
         .creation_flags(NO_WINDOW).spawn();
 }
 
+/// Roost above ordinary programs, so a busy PC doesn't keep the picture and the viewer's mouse waiting their turn.
+/// Needs no administrator rights. What Roost starts isn't raised with it; the host raises itself (host/src/priority.mjs).
+pub fn raise_priority() {
+    use windows::Win32::System::Threading::{SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS};
+    if let Err(e) = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } {
+        crate::log::write("", "app", &format!("could not raise the priority: {e}"));
+    }
+}
+
 // ---- the host's helpers ----------------------------------------------------------------------------------------
 
 /// The host dies with roost.exe, even if roost.exe crashes: it runs in a job that closes with us.

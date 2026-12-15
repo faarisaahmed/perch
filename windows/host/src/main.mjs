@@ -16,6 +16,7 @@ import { Store } from './store.mjs';
 import { Auth } from './auth.mjs';
 import { Controller } from './controller.mjs';
 import { applyWeriftPatches } from './rtc.mjs';
+import { raisePriority } from './priority.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIRST_UPDATE_CHECK_MS = 60 * 1000;
@@ -61,6 +62,7 @@ async function main() {
   if (process.platform === 'win32' && config.secrets !== 'dpapi' && !config.test) {
     log.warn('ROOST_APP_EXE is not set: keeping the secrets in plain secrets.json (start Roost from roost.exe to protect them)');
   }
+  raisePriority({ log });
   const patched = applyWeriftPatches();
   if (!patched.unorderedFlag) log.warn('werift: the data channel ordering fix did not apply (werift changed?)');
 
