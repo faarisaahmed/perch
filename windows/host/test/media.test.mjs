@@ -140,6 +140,50 @@ test('bitrate: packets asked for again for seconds on end are the link running o
   assert.ok(Math.min(...targets) > 3000, `and no further than it had to: ${Math.min(...targets)}`);
 });
 
+// Over the relay, little moving on screen, frames being dropped: the round trip spikes for `spike` reports (half a second
+// each), then is as before.
+function quietSpike({ spike, offered, stalled = false }) {
+  const clock = fakeClock();
+  let rtt = 0.06, holding = false;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => offered * 0.8, deliveredKbps: () => holding ? 29 : offered * 0.8,
+    offeredKbps: () => offered, holdingBack: () => holding, stalled: () => stalled && holding });
+  const run = n => { for (let i = 0; i < n; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt }); } };
+  run(10);
+  const before = b.target;
+  // (Held back for a while already: too long to be taken for a still screen.)
+  holding = true; run(6);
+  rtt = 0.37; run(spike);
+  const cut = b.target;
+  holding = false; rtt = 0.06; run(12);
+  return { before, cut, after: b.target, room: b.room };
+}
+
+test('bitrate: over the relay, a delay spike with little being sent is a moderate cut, soon climbed back from', () => {
+  const { before, cut, after, room } = quietSpike({ spike: 3, offered: P.balanced.kbps * 0.4 });
+  assert.ok(cut < before && cut >= before * 0.55, `${before} to ${cut}`);
+  assert.ok(after >= before * 0.95, `back at ${after} of ${before} six seconds later`);
+  assert.equal(room, 0, 'nothing learned about the link');
+});
+
+test('bitrate: over the relay, a queue that stays after that cut is the link, however little is being sent', () => {
+  const { before, cut } = quietSpike({ spike: 10, offered: P.balanced.kbps * 0.4 });
+  assert.ok(cut <= before * 0.3, `${before} to ${cut}`);
+});
+
+test('bitrate: over the relay, a queue with a busy screen is cut to what gets through, as ever', () => {
+  const { before, cut } = quietSpike({ spike: 3, offered: P.balanced.kbps });
+  assert.ok(cut <= before * 0.3, `${before} to ${cut}`);
+});
+
+test('bitrate: over the relay, the link standing still for a moment is a moderate cut on a busy screen too', () => {
+  const { before, cut, after, room } = quietSpike({ spike: 3, offered: P.balanced.kbps, stalled: true });
+  assert.ok(cut >= before * 0.55, `${before} to ${cut}`);
+  assert.ok(after >= before * 0.95, `${after} of ${before}`);
+  assert.equal(room, 0);
+  const longer = quietSpike({ spike: 10, offered: P.balanced.kbps, stalled: true });
+  assert.ok(longer.cut <= longer.before * 0.3, `still queueing seconds later: ${longer.before} to ${longer.cut}`);
+});
+
 test('bitrate: a second of packets asked for again every few seconds is Wi-Fi, and no reason to slow down', () => {
   const targets = steadily((_, i) => i % 7 === 3 ? 0.2 : 0.01, 40);
   assert.ok(Math.min(...targets) >= P.balanced.kbps, `${Math.min(...targets)}`);

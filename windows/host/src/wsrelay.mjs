@@ -12,7 +12,7 @@ import {
 } from '../../site/js/shared/wsrelay.js';
 import { toB64url } from '../../site/js/shared/bytes.js';
 import { QUALITY, DEFAULT_QUALITY } from '../../site/js/shared/proto.js';
-import { BitrateController, RTT_WINDOW_MS } from './media.mjs';
+import { BitrateController, STALL_MS, RTT_WINDOW_MS } from './media.mjs';
 
 const PEER_TIMEOUT_MS = 20000;       // from opening the relay WebSocket to the viewer being there
 const PING_EVERY_MS = 25000;
@@ -468,6 +468,8 @@ export class WsMediaSender {
     this.ackedBytes = 0;
     this.acks = false;      // this viewer acks
     this.rtt = null;        // ms, the newest round trip from an ack
+    this.ackAt = -Infinity; // the newest ack,
+    this.stallAt = -Infinity; // and when one last came after a wait of STALL_MS or more (stalled)
     this.rtts = [];         // [time, ms] over the last RTT window, for the shortest
     this.counters = { since: now(), bytes: 0, frames: 0 };
     this.totals = { videoFrames: 0, dropped: 0, keyframes: 0, audioPackets: 0, audioDropped: 0 };
@@ -475,7 +477,7 @@ export class WsMediaSender {
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
       startAt: RELAY_START_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
-      offeredKbps: () => this.offeredKbps(),
+      offeredKbps: () => this.offeredKbps(), stalled: () => this.stalled(),
       onTarget: kbps => {
         // As MediaSender does: why the picture got sharper or blurrier, in host.log.
         this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
@@ -593,6 +595,8 @@ export class WsMediaSender {
       bytes += this.inflight[i++][2];
     }
     if (!i) return;
+    if (this.acks && t - Math.max(this.ackAt, this.inflight[0][1]) >= STALL_MS) this.stallAt = t;
+    this.ackAt = t;
     this.inflight.splice(0, i);
     this.acks = true;
     this.acked.push([t, bytes]);
@@ -643,6 +647,13 @@ export class WsMediaSender {
     // at all, and the last round trip would say all is well).
     const rtt = this.acks && this.rtt !== null ? Math.max(this.rtt, this.inflight.length ? this.now() - this.inflight[0][1] - ACK_GAP_MS : 0) / 1000 : undefined;
     this.bitrate.onReport({ fractionLost, rtt });
+  }
+
+  // Nothing has been acked for STALL_MS with frames out, or hadn't until a second and a half ago: the link stood still.
+  stalled() {
+    if (!this.acks) return false;
+    const t = this.now();
+    return t - this.stallAt < 1500 || (this.inflight.length > 0 && t - Math.max(this.ackAt, this.inflight[0][1]) >= STALL_MS);
   }
 
   // With acks, what the viewer got over the last second (what is sent only says what went into the relay's backlog).

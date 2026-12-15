@@ -2,9 +2,10 @@
 // `delayMs`: a slow link in front of the Worker relay, which runs over TCP, where host/node/src/netem.mjs can't reach.
 // What the client sends goes straight through. kbps 0: no limit, only the delay. `jitterMs`: up to that much more for
 // any chunk, at random, order kept (as Wi-Fi or a phone's network delays: a late chunk holds up the ones behind it).
+// `spikeMs`: about every `spikeEvery` ms the link holds everything for that long, then goes on: Wi-Fi's delay spikes.
 import { createServer, connect } from 'node:net';
 
-export function startThrottle({ target, kbps = 0, delayMs = 0, jitterMs = 0 }) {
+export function startThrottle({ target, kbps = 0, delayMs = 0, jitterMs = 0, spikeMs = 0, spikeEvery = 8000 }) {
   const sockets = new Set();
   const server = createServer(client => {
     const upstream = connect(target.port, target.host ?? '127.0.0.1');
@@ -14,7 +15,7 @@ export function startThrottle({ target, kbps = 0, delayMs = 0, jitterMs = 0 }) {
     client.on('data', d => upstream.write(d));
     // Downstream: one queue for the whole connection, drained at the link's rate, each chunk held back `delayMs`.
     const queue = [];
-    let busyUntil = 0, timer = null, held = 0, lastAt = 0;
+    let busyUntil = 0, timer = null, held = 0, lastAt = 0, spikeAt = performance.now() + spikeEvery;
     const pump = () => {
       timer = null;
       const now = performance.now();
@@ -27,7 +28,8 @@ export function startThrottle({ target, kbps = 0, delayMs = 0, jitterMs = 0 }) {
     };
     upstream.on('data', d => {
       const now = performance.now();
-      const start = Math.max(now, busyUntil);
+      let start = Math.max(now, busyUntil);
+      if (spikeMs && now >= spikeAt) { start += spikeMs; spikeAt = now + spikeMs + spikeEvery; }
       busyUntil = kbps ? start + d.length * 8 / kbps : start; // kbit/s = bits per ms
       lastAt = Math.max(lastAt, busyUntil + delayMs + (jitterMs ? jitterMs * Math.random() : 0));
       queue.push({ at: lastAt, data: d });

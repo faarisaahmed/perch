@@ -92,6 +92,17 @@ const HINT_MS = 3000;
 // still taken as still, for the first STILL_HOLD_MS of the hold (see _stillScreen).
 const STILL_OFFERED = 0.25;
 const STILL_HOLD_MS = 2000;
+// Over the relay: a queue while the encoder offers less than QUIET_OFFERED of the target is cut to QUIET_CUT of the
+// target, not to what got through, and nothing is remembered from it: so little was being sent that what arrived says
+// nothing about the link. A phone or laptop's Wi-Fi spiking for a moment took the target 3846 -> 1000 -> 300 and, half a
+// minute later, 1851 -> 463, the picture down to 640x400 each time: 18 of the 19 cuts to under half in one Mac's
+// host.log were on a quiet screen (December 2026). Still queueing QUIET_AGAIN_MS later, it is the link: cut as ever.
+const QUIET_OFFERED = 0.6;
+const QUIET_CUT = 0.6;
+const QUIET_AGAIN_MS = 3000;
+// So is a queue after the link stood still (stalled(): nothing acked for STALL_MS with frames out), busy screen or not:
+// what got through in a second with a stall in it is no measure of the link. A link that is merely slow keeps acking.
+export const STALL_MS = 450;
 const HOLD_NOTE_MS = 10000; // a busy picture held below the preset's bitrate this long is noted in host.log
 // An estimate at least this share of what is going out may just be the browser's own back-off echoing our rate.
 const REMB_ECHO = 0.75;
@@ -121,10 +132,11 @@ export class BitrateController {
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
     deliveredKbps = () => null, receivedKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false,
-    offeredKbps = () => null } = {}) {
+    offeredKbps = () => null, stalled = () => false } = {}) {
     this.now = now;
     // offeredKbps: what the encoder gave to be sent over the last second, frames dropped included (the relay's), or null.
     this.offeredKbps = offeredKbps;
+    this.stalled = stalled; // the link stood still for a moment just now (the relay's acks say), then or still
     this.holdSince = 0;     // when frames began being held back (0: they aren't)
     // receivedKbps: what the browser's reports say arrived over WebRTC (packets received times their size), or null.
     // Used as deliveredKbps is for where the link ran out, but not as a measured ceiling to be held under (the relay's).
@@ -152,6 +164,7 @@ export class BitrateController {
     this.ceilingHinted = false; // the ceiling is the viewer's memory of its link, not found in this session
     this.ceilingGuessed = false; // the ceiling is where the browser's estimate (not loss or a queue) cut the target
     this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
+    this.quietCutAt = -Infinity; // the last queue on a quiet screen (QUIET_OFFERED)
     this.askedAgain = 0;        // see noteAskedAgain: the last second's share,
     this.steadySince = null;    // since when it has been STEADY_LOSS or more,
     this.steadyCut = null;      // the last cut for it ({ t, share }),
@@ -422,6 +435,16 @@ export class BitrateController {
       // (Not for Wi-Fi's burst: Chrome's estimate then is reading the same nap, 85% of what got through, and taking it
       // made each burst a cut to half, 12.6 → 6.3 → 4.9 → 3.9 Mbit/s on a 12 Mbit/s link that never queued.)
       if (!wifi && this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
+      const offered = this.offeredKbps();
+      const quiet = fractionLost <= 0.1 && offered !== null && (offered < this.target * QUIET_OFFERED || this.stalled());
+      const spike = quiet && t - this.quietCutAt >= QUIET_AGAIN_MS;
+      if (quiet) this.quietCutAt = t;
+      if (spike) {
+        this.why = `packets queueing ${Math.round(this.queueMs)} ms, ${this.stalled() ? 'after a stall' : 'little being sent'}`;
+        this.lastDecrease = this.hintAt = t;
+        this._set(Math.max(to, this.target * QUIET_CUT));
+        return;
+      }
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
       this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
     } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && !this._losingSteadily()

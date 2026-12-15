@@ -564,3 +564,35 @@ test('sound inside video messages, for a viewer that takes it so: one relay mess
   const plain = W.readVideo(W.videoPayload({ keyframe: true, ptsUs: 5, data: Uint8Array.of(9, 9) }));
   assert.deepEqual([plain.keyframe, plain.ptsUs, [...plain.data], plain.audio], [true, 5, [9, 9], null]);
 });
+
+test('relay sender: a link that stands still is told from one that is slow, by its acks', () => {
+  let t = 10_000, pts = 0;
+  const peer = { av: true, bufferedAmount: 0, _send: () => {} };
+  const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  media.enabled = true;
+  const frame = () => { pts += 33_000; media.pushVideo({ keyframe: pts === 33_000, ptsUs: pts, data: Buffer.alloc(2000) }); return pts; };
+  // Slow: every frame acked 400 ms after it went out, but one after another.
+  const out = [];
+  for (let i = 0; i < 60; i++) {
+    out.push([t + 400, frame()]);
+    t += 33;
+    while (out.length && out[0][0] <= t) media.onAck(out.shift()[1]);
+    assert.equal(media.stalled(), false, `slow, not still (${i})`);
+  }
+  // Nothing on screen for two seconds: no frames out, so no acks is no stall.
+  while (out.length) media.onAck(out.shift()[1]);
+  t += 2000;
+  assert.equal(media.stalled(), false, 'quiet');
+  const last = frame();
+  t += 300;
+  assert.equal(media.stalled(), false);
+  t += 200;
+  assert.equal(media.stalled(), true, 'half a second, a frame out, no ack');
+  t += 400;
+  media.onAck(last);
+  t += 1000;
+  assert.equal(media.stalled(), true, 'just over: what got through in the last second still has it in');
+  t += 600;
+  assert.equal(media.stalled(), false);
+  media.stop();
+});
