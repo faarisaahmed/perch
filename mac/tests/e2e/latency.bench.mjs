@@ -21,6 +21,8 @@
 // After the picture: mouse moves and wheel turns from the page to the Mac's echo of them (input, scroll).
 // PERCH_BENCH_WHEELTRACE=1 also says when each wheel turn reached the page: about 28 ms of the ~31 is Chrome's own,
 // which lines wheel events up with its frames (there is no raw wheel event, as there is for the mouse).
+// PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
+// December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
 // decoder's picture, that to its painting, and the gap between arrivals.
 import { spawn, execFileSync } from 'node:child_process';
@@ -284,6 +286,30 @@ async function measureScroll(page, n = 20) {
   return echoes.slice(-n).map((e, i, a) => e.at - sent[sent.length - a.length + i]).sort((x, y) => x - y);
 }
 
+// Back on the page after being away (another tab): the viewer says 'away', then 'back', as visibilitychange does; the
+// time from 'back' to the first new picture (decoded over the relay, shown over WebRTC).
+async function measureBack(page, n = 5) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const ms = await page.eval(`(async () => {
+      const c = window.__perch.conn, v = document.querySelector('video');
+      c.send({ t: 'away', on: true });
+      await new Promise(r => setTimeout(r, 1500));
+      const relay = !!c.media && !c.pc, before = relay ? c.media.stats.decoded : 0;
+      const t0 = performance.now();
+      c.send({ t: 'away', on: false });
+      return await new Promise(res => {
+        setTimeout(() => res(-1), 5000);
+        if (!relay) v.requestVideoFrameCallback(() => res(performance.now() - t0));
+        else { const tick = () => c.media.stats.decoded > before ? res(performance.now() - t0) : requestAnimationFrame(tick); tick(); }
+      });
+    })()`);
+    out.push(Math.round(ms));
+    await sleep(500);
+  }
+  return out;
+}
+
 async function measureInput(page, n = 40) {
   const box = await page.eval(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; })()`);
   const from = Date.now();
@@ -435,6 +461,10 @@ try {
       : 'input     not measured (this terminal has no Accessibility permission, so the session is view only)');
     const w = await measureScroll(page);
     if (w) console.log(`scroll    wheel to the Mac: ${pct(w, 0.5)} ms median, ${pct(w, 0.95)} p95, ${w.at(-1)} worst (${w.length} turns)`);
+  }
+  if (process.env.PERCH_BENCH_BACK) {
+    const b = await measureBack(page);
+    console.log(`back      'back' to the first new picture: ${b.join(', ')} ms`);
   }
   if (process.env.PERCH_BENCH_AGAIN) {
     // Signing in again from the home screen (a remembered Mac), as people mostly do, with the meeting point that far
