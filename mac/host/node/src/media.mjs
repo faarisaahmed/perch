@@ -12,6 +12,7 @@ import { splitAnnexB, packetizeAccessUnit } from './h264.mjs';
 import { ntpNow } from './rtc.mjs';
 
 export const FLOOR_KBPS = 300;
+export const RTP_FLOOR_KBPS = 120; // over WebRTC, where 300 of picture with the sound and headers is more than a 300 kbit/s link carries
 // The playout-delay extension's value for "show it now": a minimum and a maximum delay of 0 (12 bits each, in 10 ms
 // steps). rtc.mjs negotiates it; on every video packet it keeps the browser from buffering pictures.
 export const PLAYOUT_DELAY_URI = 'http://www.webrtc.org/experiments/rtp-hdrext/playout-delay';
@@ -42,14 +43,15 @@ export const LOSS_MIN_PACKETS = 50;
 // Over half a second a gap still waiting for its repair is a small part, and the repaired ones cancel out.
 export const LOSS_WINDOW_MS = 500;
 // Video packets kept to send again when the browser says one went missing, and for how long one is worth sending.
-// werift answers from its own last 128 (WERIFT_HISTORY), 180 ms at 8 Mbit/s: on a link losing a fifth of its packets
+// werift answered from its own last 128 (WERIFT_HISTORY), 180 ms at 8 Mbit/s: on a link losing a fifth of its packets
 // in bursts (its retransmissions too), the browser asked again for 800-5,000 packets a second, 95% of them older
 // than that and never sent, and each one left its frame, and every frame after it, waiting for a keyframe
-// (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM blinkLoss=0.2, December 2026). The rest are answered from here.
+// (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM blinkLoss=0.2, December 2026). All are answered from here.
 export const RESEND_HISTORY = 2048;
 export const RESEND_MAX_AGE_MS = 1000;
 export const RESEND_QUIET_MS = 3000; // ... not within this long of the link being full
 export const RESEND_SHARE = 0.05;    // ... and at most this share of the bitrate
+export const RECENT_RESEND_SHARE = 0.3; // the last WERIFT_HISTORY packets: at most this share, on a full link too
 const WERIFT_HISTORY = 128;
 // Loss as the browser asked for it: the share of packets it said were missing at least once, repaired or not. Its
 // reports take a repaired packet back, so on a link too slow for what it was sent, 10-35% of all packets dropped for 16
@@ -167,8 +169,9 @@ export class BitrateController {
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
     deliveredKbps = () => null, receivedKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false,
-    offeredKbps = () => null, stalled = () => false } = {}) {
+    offeredKbps = () => null, stalled = () => false, floor = FLOOR_KBPS } = {}) {
     this.now = now;
+    this.floor = floor;     // never below this
     // offeredKbps: what the encoder gave to be sent over the last second, frames dropped included (the relay's), or null.
     this.offeredKbps = offeredKbps;
     this.stalled = stalled; // the link stood still for a moment just now (the relay's acks say), then or still
@@ -368,7 +371,7 @@ export class BitrateController {
   }
 
   _clamp(kbps) {
-    return Math.round(Math.max(FLOOR_KBPS, Math.min(this.preset.maxKbps, kbps)));
+    return Math.round(Math.max(this.floor, Math.min(this.preset.maxKbps, kbps)));
   }
 
   _set(kbps) {
@@ -992,7 +995,7 @@ export class MediaSender {
     this.recent = [];   // [time, bytes] of video packets sent in the last second
     this.recentBytes = 0;
     this.bitrate = new BitrateController({
-      preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), receivedKbps: () => this.receivedKbps(),
+      preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), receivedKbps: () => this.receivedKbps(), floor: RTP_FLOOR_KBPS,
       holdingBack: () => this.waitingForKeyframe || now() - this.droppedAt < 1000,
       onTarget: kbps => {
         // Why the picture got sharper or blurrier, in host.log: without it a collapse can't be told from a slow link.
@@ -1022,6 +1025,16 @@ export class MediaSender {
     this.counters = { since: now(), bytes: 0, frames: 0 };
     this.totals = { videoPackets: 0, videoFrames: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
     this.asked = { t: now(), n: 0, sent: 0 }; // see _judgeAsked
+    this.recentResendBytes = 0;
+    // werift sends a packet again each time it is asked for, however often and however full the link: they all go through
+    // _resend instead. (Its handler does nothing else with these requests that is used here.)
+    const handle = video?.handleRtcpPacket;
+    if (typeof handle === 'function') {
+      video.handleRtcpPacket = p => {
+        if (p?.type === RtcpTransportLayerFeedback.type && p.feedback?.count === GenericNack.count) this._onRtcp(p);
+        else return handle.call(video, p);
+      };
+    }
     this.history = new Array(RESEND_HISTORY); // what werift sent for each sequence number: { pkt, at, resentAt }
     this.resendSince = -Infinity;
     this.resendBytes = 0;
@@ -1129,29 +1142,36 @@ export class MediaSender {
     this.history[this.vseq % RESEND_HISTORY] = sent?.header?.sequenceNumber === this.vseq ? { pkt: sent, at: this.now(), resentAt: -Infinity } : undefined;
   }
 
-  // The browser says these went missing. werift sends again what it still has; the older ones are sent from here, as
-  // werift does (straight to the transport, as they were), each at most once a round trip and only while recent.
+  // The browser says these went missing: sent again from here (straight to the transport, as they were), each at most
+  // once a round trip and only while recent. werift, left to it, answers every request at once: on a full 300 kbit/s
+  // link that was 500-700 packets a second for its buffer to throw away, and 0.6 frames a second got through, 2.7 s
+  // late, where 12 do now, 0.15 s late (tests/e2e/latency.bench.mjs, December 2026).
   _resend(lost) {
     const transport = this.video.dtlsTransport;
     if (!transport?.sendRtp) return;
-    // Not while the link is full, or was a moment ago: there the loss is its buffer overflowing, and old packets sent
+    // The older ones not while the link is full, or was a moment ago: there the loss is its buffer overflowing, and old packets sent
     // again on top of the new ones (not paced) only overflow it more. On a full 4 Mbit/s link that took the frames that
     // got sent from 2,700-2,960 a run to 1,360-2,160 and the picture from 51-60 fps to 26-43; with only a queue right
     // now held against it (it comes and goes between overflows), still 10-15 s frozen a minute in two runs of four
-    // instead of 0-3 (tests/e2e/latency.bench.mjs, December 2026). werift still sends again what it has, as before.
+    // instead of 0-3 (tests/e2e/latency.bench.mjs, December 2026). The newest are sent even then,
+    // within RECENT_RESEND_SHARE: the picture they belong to is still being waited for.
     // And never more than RESEND_SHARE of the bitrate: Wi-Fi's bursts needed under 1%.
     const t = this.now();
-    if (this.bitrate.queueMs >= QUEUE_HINT_MS || t - this.bitrate.fullAt < RESEND_QUIET_MS) return;
-    if (t - this.resendSince >= 1000) { this.resendSince = t; this.resendBytes = 0; }
-    const budget = this.bitrate.target * 1000 / 8 * RESEND_SHARE;
+    const full = this.bitrate.queueMs >= QUEUE_HINT_MS || t - this.bitrate.fullAt < RESEND_QUIET_MS;
+    if (t - this.resendSince >= 1000) { this.resendSince = t; this.resendBytes = 0; this.recentResendBytes = 0; }
+    const perSecond = this.bitrate.target * 1000 / 8;
     const gap = Math.max(20, (this.bitrate.rtt || 0) * 1000);
     for (const seq of lost) {
-      const held = this.video.rtpCache?.[seq % WERIFT_HISTORY];
-      if (held?.header?.sequenceNumber === seq) continue;
       const h = this.history[seq % RESEND_HISTORY];
       if (!h || h.pkt.header.sequenceNumber !== seq || t - h.at > RESEND_MAX_AGE_MS || t - h.resentAt < gap) continue;
-      if (this.resendBytes + h.pkt.payload.length > budget) break;
-      this.resendBytes += h.pkt.payload.length;
+      const bytes = h.pkt.payload.length;
+      if (((this.vseq - seq) & 0xffff) < WERIFT_HISTORY) {
+        if (this.recentResendBytes + bytes > perSecond * RECENT_RESEND_SHARE) continue;
+        this.recentResendBytes += bytes;
+      } else {
+        if (full || this.resendBytes + bytes > perSecond * RESEND_SHARE) continue;
+        this.resendBytes += bytes;
+      }
       h.resentAt = t;
       this.totals.resent++;
       transport.sendRtp(h.pkt.payload, h.pkt.header)?.catch?.(() => {});

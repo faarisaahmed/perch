@@ -184,7 +184,8 @@ bitrate by dropping frames rather than overshooting), from video-range NV12 (`42
 makes keyframes on its own, so the Mac makes one when the session starts, on every PLI from the browser and on
 `{t:"keyframe"}`. ScreenCaptureKit sends nothing while the screen is still, so the Mac re-encodes the last frame about
 once a second when no new one arrived. werift has no H.264 packetizer; the host has its own (RFC 6184 single NAL,
-STAP-A, FU-A at 1200-byte payloads). NACK retransmission and RTCP sender reports are werift's.
+STAP-A, FU-A at 1200-byte payloads). RTCP sender reports are werift's. Packets a NACK
+names are sent again by the Mac itself: each at most once a round trip, within a share of the bitrate.
 
 Picture size and bitrate (`mac/host/node/src/media.mjs`). The bitrate target follows the browser's receiver reports
 (loss) and its bandwidth estimate (REMB); a low estimate is ignored while little is being sent (a still screen),

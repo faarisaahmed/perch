@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback, GenericNack } from 'werift';
 import { splitAnnexB, groupAccessUnits, packetizeAccessUnit, depacketize, nalType, NAL } from '../src/h264.mjs';
-import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS, RESEND_MAX_AGE_MS, RESEND_QUIET_MS, RESEND_SHARE,
+import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS, RESEND_MAX_AGE_MS, RESEND_QUIET_MS, RESEND_SHARE, RECENT_RESEND_SHARE, RTP_FLOOR_KBPS,
   CEILING_MEMORY_MS, LINK_SLOW_AFTER_MS, LINK_GOOD_AFTER_MS, QUEUE_FULL_MS, rttOf, absSendTime, PLAYOUT_DELAY_URI,
   ABS_SEND_TIME_URI, HOLD_AT } from '../src/media.mjs';
 import { ntpNow } from '../src/rtc.mjs';
@@ -979,7 +979,7 @@ test('sender: a packet asked for again counts as missing once, however often it 
   m.stop();
 });
 
-test('sender: packets werift no longer has are sent again from our own history, once a round trip, while recent', () => {
+test('sender: packets asked for again are sent from our own history, once a round trip, while recent, within limits', () => {
   // A werift sender: it sends a copy with its own SSRC filled in, and keeps the last 128 to answer NACKs itself.
   const video = fakeSender(1111);
   video.rtpCache = [];
@@ -998,22 +998,25 @@ test('sender: packets werift no longer has are sent again from our own history, 
   const nack = lost => video.rtcp({ type: RtcpTransportLayerFeedback.type, feedback: { count: GenericNack.count, mediaSourceSsrc: 1111, lost } });
   const old = seqs[100], recent = seqs[590];
   nack([old, recent]);
-  assert.deepEqual(video.dtlsTransport.resent, [old], 'the old one from here; the recent one werift answers itself');
-  nack([old]);
-  assert.deepEqual(video.dtlsTransport.resent, [old], 'not again within a round trip');
+  assert.deepEqual(video.dtlsTransport.resent, [old, recent]);
+  nack([old, recent]);
+  assert.deepEqual(video.dtlsTransport.resent, [old, recent], 'not again within a round trip');
   t += 100;
   nack([old]);
-  assert.deepEqual(video.dtlsTransport.resent, [old, old], 'again a round trip later');
+  assert.deepEqual(video.dtlsTransport.resent, [old, recent, old], 'again a round trip later');
   t += RESEND_MAX_AGE_MS;
   nack([seqs[200]]);
-  assert.deepEqual(video.dtlsTransport.resent, [old, old], 'not once it is older than a second');
-  assert.equal(m.totals.resent, 2);
+  assert.deepEqual(video.dtlsTransport.resent, [old, recent, old], 'not once it is older than a second');
+  assert.equal(m.totals.resent, 3);
   // Packets queueing: the link is full, and nothing more is piled on it.
   for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(100), marker: false }, { ts: i });
   const fresh = video.sent.map(p => p.header.sequenceNumber);
   m.bitrate.noteRtt(0.02); t += 100; m.bitrate.noteRtt(0.12); t += 100; m.bitrate.noteRtt(0.13);
   nack([fresh.at(-400)]);
-  assert.equal(m.totals.resent, 2, 'not while packets queue');
+  assert.equal(m.totals.resent, 3, 'not while packets queue');
+  nack([fresh.at(-10)]);
+  assert.equal(m.totals.resent, 4, 'but one just sent is, its picture is still waited for');
+  m.totals.resent = 2;
   // The queue gone, but the link was full a moment ago: not yet either. Three seconds on, again, within a budget.
   m.bitrate.fullAt = t;
   m.bitrate.queues = [0, 0];
@@ -1026,6 +1029,13 @@ test('sender: packets werift no longer has are sent again from our own history, 
   nack(video.sent.map(p => p.header.sequenceNumber).slice(-600, -200));
   const share = Math.floor(m.bitrate.target * 1000 / 8 * RESEND_SHARE / 1000);
   assert.equal(m.totals.resent, 2 + share, `no more than ${RESEND_SHARE * 100}% of the bitrate: ${share} packets of 1000 bytes`);
+  // The newest ones have a limit of their own: without one a full link carried little but packets sent again.
+  t += 1000;
+  for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: i });
+  const before = m.totals.resent;
+  m.bitrate.target = 300;
+  for (let i = 0; i < 9; i++) { nack(video.sent.map(p => p.header.sequenceNumber).slice(-100)); t += 100; }
+  assert.equal(m.totals.resent - before, Math.floor(300 * 1000 / 8 * RECENT_RESEND_SHARE / 1000));
   m.stop();
 });
 
@@ -1401,7 +1411,7 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   await new Promise(r => setTimeout(r, 100));
   assert.deepEqual(echoes, [], 'not without a memory to check');
   m.bitrate.startFrom(300);
-  assert.equal(m.bitrate.target, 300);
+  assert.equal(m.bitrate.target, 255, 'a little under it');
   m.pushVideo(key(2000));
   await new Promise(r => setTimeout(r, 60));
   assert.deepEqual(echoes, [], 'too small to say anything');
@@ -1409,7 +1419,7 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   await new Promise(r => setTimeout(r, 150));
   assert.deepEqual(echoes, [1], 'one, after the whole picture');
   m.noteEcho(7);
-  assert.equal(m.bitrate.target, 300, 'not one of ours');
+  assert.equal(m.bitrate.target, 255, 'not one of ours');
   assert.equal(m.pacer.rateKbps(), 1600, 'sent fast enough to tell');
   m.echoing.from = m.now() - 40; // 96 kbit in 40 ms
   m.noteEcho(1);
@@ -1430,6 +1440,30 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   await new Promise(r => setTimeout(r, 150));
   p.echoing.from = p.now() - 400;
   p.noteEcho(1);
-  assert.deepEqual([p.bitrate.target, p.pacer.rateKbps()], [300, 300], 'as poor as it was: nothing is sent faster from here');
+  assert.deepEqual([p.bitrate.target, p.pacer.rateKbps()], [255, 255], 'as poor as it was: nothing is sent faster from here');
   p.stop();
+});
+
+test('sender: werift is not handed requests to send again (it answers every one), and still gets everything else', () => {
+  const video = fakeSender(1111), handed = [];
+  video.handleRtcpPacket = p => { handed.push(p.type); video.rtcp(p); };
+  const m = new MediaSender({ video, quality: 'balanced' });
+  m.start();
+  const asked = [];
+  m._resend = lost => asked.push(...lost);
+  video.handleRtcpPacket({ type: RtcpTransportLayerFeedback.type, feedback: { count: GenericNack.count, mediaSourceSsrc: 1111, lost: [5, 6] } });
+  assert.deepEqual([handed, asked], [[], [5, 6]]);
+  video.handleRtcpPacket({ type: RtcpRrPacket.type, reports: [] });
+  assert.deepEqual(handed, [RtcpRrPacket.type]);
+  m.stop();
+});
+
+test('sender: over WebRTC the bitrate goes below the relay\'s floor, for a link that carries less than that with sound', () => {
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced' });
+  m.start();
+  m.bitrate._set(50);
+  assert.equal(m.bitrate.target, RTP_FLOOR_KBPS);
+  assert.ok(RTP_FLOOR_KBPS < FLOOR_KBPS);
+  assert.equal(new BitrateController()._clamp(50), FLOOR_KBPS);
+  m.stop();
 });
