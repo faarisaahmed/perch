@@ -1534,3 +1534,30 @@ test('a first reading of a poor link is climbed past again; one of a better link
   assert.ok(after(330, 291) > 500, 'the link carries 600');
   assert.ok(after(3000, 2000) <= 2000, 'a 2 Mbit/s link is not overrun');
 });
+
+test('picture size: a size that hardly moves on a full link gives way to the next one down, and comes back', () => {
+  const g = new ResolutionGovernor();
+  const full = fps => ({ kbps: 860, fps });
+  // 1 Mbit/s carries 1280 by the table, but this screen moves 7 times a second there.
+  assert.equal(g.update(950, 1280, full(7)), undefined, 'once is not enough');
+  assert.equal(g.update(950, 1280, full(7)), 960);
+  for (let i = 0; i < 20; i++) assert.equal(g.update(950, 1280, full(15)), undefined, 'and stays there');
+  // A little more room is not enough while it is as busy; half as much again is.
+  for (let i = 0; i < 20; i++) assert.equal(g.update(1300, 1280, { kbps: 1200, fps: 20 }), undefined);
+  let back;
+  for (let i = 0; i < 5 && back === undefined; i++) back = g.update(1500, 1280, { kbps: 1400, fps: 25 });
+  assert.equal(back, null);
+  // So is a screen that has gone quiet.
+  const q = new ResolutionGovernor();
+  q.update(1200, 1280, { kbps: 1100, fps: 8 });
+  assert.equal(q.update(1200, 1280, { kbps: 1100, fps: 8 }), 960);
+  let n = 0;
+  while (q.update(1200, 1280, { kbps: 100, fps: 3 }) === undefined && n < 50) n++;
+  assert.ok(n >= 9 && n < 15, `after ${n} readings`);
+  // Few frames because little moves is not the link, and neither is the smallest size.
+  const s = new ResolutionGovernor();
+  for (let i = 0; i < 10; i++) assert.equal(s.update(950, 1280, { kbps: 200, fps: 4 }), undefined);
+  const m = new ResolutionGovernor();
+  for (let i = 0; i < 10; i++) m.update(300, 1280, { kbps: 290, fps: 5 });
+  assert.equal(m.cap, 640);
+});

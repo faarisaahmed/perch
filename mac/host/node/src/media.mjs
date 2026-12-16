@@ -767,6 +767,7 @@ export function ladderAtLeast(px) {
   return EDGE_LADDER.find(e => e >= px) ?? EDGE_LADDER.at(-1);
 }
 
+const CHOPPY_FPS = 12, CALM_READINGS = 10; // see ResolutionGovernor.update
 const UP_CALM_READINGS = 15; // half a minute of status readings
 
 // Chooses the picture size the link can carry at full frame rate. Fed the bitrate target every couple of seconds:
@@ -780,42 +781,54 @@ export class ResolutionGovernor {
     this.up = 0;
     this.sinceDown = Infinity; // readings since the last step down that undid a step up
     this.raised = false;       // stepped up this session (so a step down after it is the link dipping)
+    this.choppy = null;        // {edge, kbps}: the size that moved too slowly, and what the link carried then
+    this.calm = 0;             // readings in a row since then with little moving on screen
   }
 
   setFps(fps) { this.factor = fps > 30 ? 1.5 : 1; }
 
-  reset() { this.cap = null; this.down = this.up = 0; this.sinceDown = Infinity; this.raised = false; }
+  reset() { this.cap = null; this.down = this.up = 0; this.sinceDown = Infinity; this.raised = false; this.choppy = null; this.calm = 0; }
 
   need(edge) { return (EDGE_NEEDS_KBPS[edge] ?? 0) * this.factor; }
 
   // `ceiling`: the largest size wanted anyway (the quality preset and the viewer's screen). Returns the new cap when
-  // it changed (null = back to no limit), otherwise undefined.
-  update(targetKbps, ceiling) {
+  // it changed (null = back to no limit), otherwise undefined. `sample`: what went out since the last reading. What a
+  // size needs depends on the picture: where the link is full and it still hardly moves, the next size down, whatever
+  // the table says (1 Mbit/s: 7.6 frames a second at 1280x720, 14.7 at 960x540). That size is tried again once the link
+  // carries half as much again, or the screen has been quiet for a while.
+  update(targetKbps, ceiling, sample = null) {
     const steps = EDGE_LADDER.filter(e => e <= ceiling);
     if (!steps.length) return undefined;
     const top = steps.at(-1);
     const current = Math.min(this.cap ?? top, top);
-    const fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
+    let fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
+    const choppy = !!sample && sample.kbps >= 0.85 * targetKbps && sample.fps < CHOPPY_FPS && current > steps[0];
+    if (choppy) fit = Math.min(fit, steps[steps.indexOf(current) - 1]);
+    if (this.choppy) {
+      this.calm = sample && sample.kbps < 0.5 * targetKbps ? this.calm + 1 : 0;
+      if (this.calm >= CALM_READINGS || targetKbps >= this.choppy.kbps * 1.5) this.choppy = null;
+    }
     this.sinceDown++;
     if (fit < current) {
       this.up = 0;
       if (++this.down < 2) return undefined;
       this.down = 0;
       if (this.raised) this.sinceDown = 0;
+      if (choppy) { this.choppy = { edge: current, kbps: targetKbps }; this.calm = 0; }
       this.cap = fit;
       return this.cap;
     }
     this.down = 0;
     if (this.cap !== null && current < top) {
       const next = steps[steps.indexOf(current) + 1] ?? top;
-      if (this.need(next) * 1.25 <= targetKbps) {
+      if (this.need(next) * 1.25 <= targetKbps && !(next >= this.choppy?.edge)) {
         // Three good readings (six seconds), or five within half a minute of a step down that undid a step up, so a
         // link that keeps dipping isn't resized (a keyframe each time) back and forth. Then straight to the largest size the link
         // has room for, not one step at a time: a slow start climbing to 4 Mbit/s waited 10 s at each of 640 and 960.
         if (++this.up < (this.sinceDown < UP_CALM_READINGS ? 5 : 3)) return undefined;
         this.up = 0;
         this.raised = true;
-        const best = steps.filter(e => this.need(e) * 1.25 <= targetKbps).at(-1);
+        const best = steps.filter(e => this.need(e) * 1.25 <= targetKbps && !(e >= this.choppy?.edge)).at(-1);
         this.cap = best >= top ? null : best;
         return this.cap;
       }
