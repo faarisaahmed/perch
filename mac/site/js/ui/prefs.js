@@ -25,6 +25,7 @@ export function defaultPrefs({ apple = false } = {}) {
     netBlocked: 0,
     captureOnClick: false, hideCursor: false,
     updateNoted: '', // the newer Perch for the Mac last offered over the picture ("1.2.3", "1.2.3 restart"): once each
+    kbdNoted: false, // the phone's keyboard button has been pointed out, or used: not pointed out again
     escToMac: true, // the Esc that lets go of a captured mouse goes on to the Mac too
     autoReconnect: true, // a session whose connection dropped connects again by itself
     // The toolbar: which edge it sits on, where along that edge (0..1), and whether it hides itself when not in use
@@ -54,7 +55,7 @@ const CHECKS = {
   backupRelay: v => (v && typeof v === 'object' && typeof v.name === 'string' && typeof v.relay === 'string' ? { name: v.name.slice(0, 40), relay: v.relay.slice(0, 200) } : undefined),
   volume: range(0, 1),
   muted: bool, stats: bool, captureOnClick: bool, escToMac: bool, autoReconnect: bool, hideCursor: bool, tbAutoHide: bool,
-  clipSync: bool, tbHideNoted: bool,
+  clipSync: bool, tbHideNoted: bool, kbdNoted: bool,
   updateNoted: v => (typeof v === 'string' ? v.slice(0, 48) : undefined),
   tbEdge: v => (['top', 'bottom', 'left', 'right'].includes(v) ? v : undefined),
   tbPos: range(0, 1),

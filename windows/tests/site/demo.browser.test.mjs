@@ -770,6 +770,12 @@ test('phone: tapping a text box on the PC brings up the keyboard (Android) or as
   await page.tap(fab.x, fab.y);
   await page.waitFor(`document.activeElement === document.getElementById('softkbd')`, { what: 'the keyboard after one tap' });
   assert.equal(await page.eval(`document.getElementById('kbdFab').classList.contains('invite')`), false);
+  // Known now: the next text box doesn't point it out again.
+  await page.eval(`document.getElementById('softkbd').blur()`);
+  await sleep(300);
+  await page.tap(195, p.top + p.h * 0.2);
+  await sleep(1000);
+  assert.equal(await page.eval(`document.getElementById('kbdFab').classList.contains('invite')`), false, 'pointed out once');
   // A locked PC: the button asks for the password, and stays until it's tapped.
   await page.eval(`document.getElementById('softkbd').blur()`);
   await page.eval(`window.__roost.demoSession.onmessage({ t: 'status', locked: true })`);

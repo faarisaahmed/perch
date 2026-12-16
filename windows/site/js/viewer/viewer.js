@@ -70,6 +70,8 @@ export class Viewer {
     this.summary = null;
     this.status = {};
     this.over = false;
+    // The phone's keyboard button needs no pointing out to someone who has been here before (_textFocus).
+    this.knowsKeyboard = !!(prefs.get('kbdNoted') || prefs.get('lastView'));
     this.guest = ready.guest === true;   // watching through a guest link: never any control
     this.inputAllowed = !this.guest && ready.input !== false;
     this.display = { ...(ready.display || {}) };
@@ -2160,6 +2162,7 @@ export class Viewer {
       // Opened by itself for a text box on the PC, or by hand with this button.
       this.autoKeyboard = this.openingAuto === true;
       this.openingAuto = false;
+      if (!this.autoKeyboard) this._keyboardKnown();
       this._inviteKeyboard(null);
       fab.classList.add('open');
       fab.setAttribute('aria-label', 'Hide the keyboard');
@@ -2192,7 +2195,15 @@ export class Viewer {
       if (document.activeElement === box) return;
       this.openingAuto = false;
     }
+    // Once: on an iPhone this came up at every tap in a text box, long after it was known (December 2026).
+    if (this.knowsKeyboard) return;
+    this._keyboardKnown();
     this._inviteKeyboard(secure ? 'Tap to type the password' : 'Tap to type');
+  }
+
+  _keyboardKnown() {
+    this.knowsKeyboard = true;
+    if (!this.prefs.get('kbdNoted')) this.prefs.set('kbdNoted', true);
   }
 
   _inviteKeyboard(text, { stay = false } = {}) {
