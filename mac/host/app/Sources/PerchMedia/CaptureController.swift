@@ -56,7 +56,17 @@ final class AudioPipeline {
     /// How loud what is sent is ("sent to this device", AudioLevels.stream).
     var gain = GainStage()
 
+    private var kbps = 64
+
     init() throws { encoder = try OpusEncoder(channels: 2, bitRate: 64_000) }
+
+    /// Less for the sound while the picture has next to nothing (CaptureSizing.audioKbps).
+    func fit(video: Int) {
+        let to = CaptureSizing.audioKbps(video: video, was: kbps)
+        if to == kbps { return }
+        kbps = to
+        encoder.setBitRate(to * 1000)
+    }
 
     /// `pts` is the time of the first frame in `pcm` (interleaved stereo, 48 kHz).
     func feed(_ pcm: [Float], pts: UInt64) {
@@ -274,6 +284,7 @@ final class CaptureSession: @unchecked Sendable {
         let t0 = Date()
         if request.audio {
             let pipeline = try AudioPipeline()
+            pipeline.fit(video: request.kbps)
             pipeline.onPacket = { [weak self] pts, packet in self?.onAudio?(pts, packet) }
             audio = pipeline
         }
@@ -318,6 +329,7 @@ final class CaptureSession: @unchecked Sendable {
 
     func setBitrate(kbps: Int) {
         videoQueue.async { [self] in encoder.setBitRate(CaptureSizing.clampKbps(kbps) * 1000) }
+        audioQueue.async { [self] in audio?.fit(video: kbps) }
     }
 
     // MARK: video queue

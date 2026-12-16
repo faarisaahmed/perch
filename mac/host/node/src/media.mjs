@@ -305,7 +305,9 @@ export class BitrateController {
     this.ceiling = kbps;
     this.ceilingAt = this.hintAt = this.lastDecrease = t;
     this.ceilingHinted = this.ceilingWifi = false;
-    this.ceilingGuessed = false;
+    // (Down here, as after a cut, climbed past again: 291 read off a 600 kbit/s link held the picture at 233 and 7 frames a
+    // second for the whole session.)
+    this.ceilingGuessed = kbps < FLOOR_KBPS * 2;
     this._set(to);
     return true;
   }

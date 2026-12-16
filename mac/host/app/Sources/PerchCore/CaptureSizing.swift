@@ -39,6 +39,9 @@ public enum CaptureSizing {
     public static func clampFps(_ v: Int) -> Int { min(max(v, 1), 60) }
     /// VideoToolbox misbehaves with an AverageBitRate of 0, and below ~100 kbit/s nothing is readable anyway.
     public static func clampKbps(_ v: Int) -> Int { min(max(v, 100), 50_000) }
+    /// What the sound may take, in kbit/s: 64, or 24 (still clear) while the picture has so little that the sound would
+    /// be a large part of the link. Between the two it stays as it was.
+    public static func audioKbps(video: Int, was: Int) -> Int { video < 350 ? 24 : video >= 500 ? 64 : was }
     /// H.264 quantisers run 0–51; below 18 the encoder would spend bits on detail nobody can see.
     public static func clampQP(_ v: Int) -> Int { min(max(v, 18), 51) }
 

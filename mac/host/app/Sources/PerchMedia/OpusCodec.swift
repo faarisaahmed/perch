@@ -109,6 +109,12 @@ public final class OpusEncoder {
 
     deinit { AudioConverterDispose(converter); outBuffer.deallocate() }
 
+    /// A new bitrate from the next packet on. An encoder that won't take it keeps the one it has.
+    public func setBitRate(_ bitsPerSecond: Int) {
+        var br = UInt32(bitsPerSecond)
+        AudioConverterSetProperty(converter, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &br)
+    }
+
     /// Frames held back waiting to fill the next 20 ms packet.
     public var bufferedFrames: Int { feed.availableFrames }
 

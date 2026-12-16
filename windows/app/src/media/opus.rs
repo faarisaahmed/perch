@@ -1,5 +1,5 @@
-//! Opus: the PC's sound out (48 kHz stereo, 20 ms packets, 64 kbit/s) and the viewer's microphone back in.
-use super::super::sizing::GainStage;
+//! Opus: the PC's sound out (48 kHz stereo, 20 ms packets, 64 kbit/s, or 24 on a very poor link) and the viewer's microphone back in.
+use super::super::sizing::{self, GainStage};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const FRAMES_PER_PACKET: usize = 960; // 20 ms
@@ -10,6 +10,7 @@ pub struct AudioPipeline {
     enc: opus::Encoder,
     pending: Vec<f32>,
     last_pts: u64,
+    kbps: u32,
     pub gain: GainStage,
 }
 
@@ -19,7 +20,13 @@ impl AudioPipeline {
             .map_err(|e| format!("Opus: {e}"))?;
         enc.set_bitrate(opus::Bitrate::Bits(64_000)).map_err(|e| format!("Opus: {e}"))?;
         let _ = enc.set_inband_fec(true);
-        Ok(Self { enc, pending: Vec::with_capacity(FRAMES_PER_PACKET * 4), last_pts: 0, gain: GainStage::default() })
+        Ok(Self { enc, pending: Vec::with_capacity(FRAMES_PER_PACKET * 4), last_pts: 0, kbps: 64, gain: GainStage::default() })
+    }
+
+    /// Less for the sound while the picture has next to nothing (sizing::audio_kbps).
+    pub fn fit(&mut self, video: u32) {
+        let to = sizing::audio_kbps(video, self.kbps);
+        if to != self.kbps && self.enc.set_bitrate(opus::Bitrate::Bits(to as i32 * 1000)).is_ok() { self.kbps = to; }
     }
 
     /// `pts` is the time (µs) of the first frame in `pcm`.
@@ -97,5 +104,20 @@ mod tests {
         f.extend_from_slice(&packets[5].1);
         assert_eq!(d.decode(&f).len(), 1920);
         assert!(d.decode(&f).is_empty(), "the same sequence number twice is dropped");
+    }
+
+    #[test]
+    fn a_starved_link_gets_smaller_sound_until_there_is_room_again() {
+        let mut p = AudioPipeline::new().unwrap();
+        let mut tone = Tone::default();
+        let mut sent = |video: u32| {
+            p.fit(video);
+            let mut bytes = 0;
+            for i in 0..100u64 { p.feed(&tone.next(960), 1_000_000 + i * 20_000, |_, pk| bytes += pk.len()); }
+            (p.kbps, bytes as u32 * 8 / 2000)
+        };
+        let (full, starved, between, back) = (sent(3000), sent(200), sent(400), sent(600));
+        assert_eq!((full.0, starved.0, between.0, back.0), (64, 24, 24, 64));
+        assert!(starved.1 <= 28 && full.1 > starved.1, "{full:?} {starved:?}");
     }
 }

@@ -24,6 +24,9 @@ impl Default for CaptureRequest {
 
 pub fn clamp_edge(v: i64) -> u32 { v.clamp(160, 3840) as u32 }
 pub fn clamp_fps(v: i64) -> u32 { v.clamp(1, 60) as u32 }
+/// What the sound may take, in kbit/s: 64, or 24 (still clear) while the picture has so little that the sound would be a
+/// large part of the link. Between the two it stays as it was.
+pub fn audio_kbps(video: u32, was: u32) -> u32 { if video < 350 { 24 } else if video >= 500 { 64 } else { was } }
 pub fn clamp_kbps(v: i64) -> u32 { v.clamp(100, 50_000) as u32 }
 pub fn clamp_qp(v: i64) -> u8 { v.clamp(18, 51) as u8 }
 

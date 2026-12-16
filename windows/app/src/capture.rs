@@ -126,6 +126,11 @@ impl CaptureController {
     pub fn set_bitrate(&mut self, kbps: u32) {
         let kbps = sizing::clamp_kbps(kbps as i64);
         if let Some(s) = &mut self.session { s.request.kbps = kbps; let _ = s.tx.send(Msg::Bitrate(kbps)); }
+        self.fit_sound(kbps);
+    }
+
+    fn fit_sound(&self, kbps: u32) {
+        if let Some(p) = self.pipeline.lock().unwrap().as_mut() { p.fit(kbps); }
     }
 
     /// A new detail cap on the running capture (51 or more: none). OpenH264 takes it as a new encoder, so the next
@@ -186,7 +191,9 @@ impl CaptureController {
                     // Same picture: keep the stream, take the new bitrate, and send a keyframe for whoever asked.
                     let _ = s.tx.send(Msg::Bitrate(request.kbps));
                     let _ = s.tx.send(Msg::Keyframe);
+                    let kbps = request.kbps;
                     s.request = request;
+                    self.fit_sound(kbps);
                     self.emit_started();
                     return;
                 }
@@ -218,7 +225,7 @@ impl CaptureController {
         };
         source.configure(region, w, h);
         let source_took = started.elapsed();
-        if request.audio { self.start_audio(); }
+        if request.audio { self.start_audio(); self.fit_sound(request.kbps); }
         let (encoder, encoder_took) = match making.join().unwrap_or_else(|_| Err("the encoder thread stopped".into())) {
             Ok(e) => e,
             Err(e) => {

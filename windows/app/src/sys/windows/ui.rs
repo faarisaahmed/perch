@@ -655,7 +655,10 @@ fn paint(p: &mut Panel) -> windows::core::Result<()> {
         } else {
             (m.state_text.clone(), match m.tone { Tone::Good => "Open the Roost website on your phone to connect".into(), Tone::Bad => "Roost will keep trying".into(), _ => String::new() })
         };
+        // Alone in the card it has room for two lines ("Finish setting up: add Roost to your authenticator app").
+        let _ = body.SetWordWrapping(if detail.is_empty() { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
         text(&headline, &body, rect(card.left + 18.0, card.top + 10.0, right, card.top + (if detail.is_empty() { 54.0 } else { 34.0 })), &tx);
+        let _ = body.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         if !detail.is_empty() { text(&detail, &small, rect(card.left + 18.0, card.top + 32.0, right, card.top + 54.0), &mx); }
         for (r, hit, enabled) in p.hits.clone() {
             if hit != Hit::Disconnect { continue; }

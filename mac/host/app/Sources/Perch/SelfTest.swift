@@ -263,6 +263,22 @@ enum SelfTest {
         let frames = pcm.count / 2
         check("opus decodes back to the 440 Hz tone", frames <= 50 * 960 && frames >= 49 * 960 && abs(hz - 440) < 5 && abs(rms - 0.1414) < 0.035,
               "\(pcm.count / 2) frames, \(String(format: "%.1f", hz)) Hz, rms \(String(format: "%.3f", rms))")
+        // A starved link: smaller packets from the next one on, from the same encoder, and back.
+        func rate() -> Int {
+            var bytes = 0
+            for _ in 0..<100 { for p in enc.encode(tone.next(frames: 960)) { bytes += p.count } }
+            return bytes * 8 / 2000
+        }
+        let full = rate()
+        enc.setBitRate(24_000)
+        let small = rate()
+        enc.setBitRate(64_000)
+        let again = rate()
+        check("opus: the bitrate changes while running", small <= 28 && full > small && again > small && enc.lastStatus == 0,
+              "\(full), \(small), \(again) kbit/s, status \(enc.lastStatus)")
+        check("sound shrinks only while the picture has next to nothing",
+              CaptureSizing.audioKbps(video: 200, was: 64) == 24 && CaptureSizing.audioKbps(video: 400, was: 24) == 24
+                && CaptureSizing.audioKbps(video: 400, was: 64) == 64 && CaptureSizing.audioKbps(video: 500, was: 24) == 64)
     }
 
     // MARK: input

@@ -636,8 +636,8 @@ test('relay sender: a poor link remembered from last time is let go of as soon a
     return media;
   };
   let m = start(50_000);
-  assert.equal(m.bitrate.target, 300, 'starts as it was');
-  assert.equal(m.show(1000), 300, 'a tiny picture says nothing');
+  assert.equal(m.bitrate.target, 255, 'starts just below what it was');
+  assert.equal(m.show(1000), 255, 'a tiny picture says nothing');
   const after = m.show(12_000); // 96 kbit in 37 ms
   assert.ok(after > 1500 && after <= 3000, `a picture that came at once does: ${after}`);
   m.show(30_000);
@@ -645,7 +645,7 @@ test('relay sender: a poor link remembered from last time is let go of as soon a
   assert.equal(m.bitrate.ceilingHinted, false);
   assert.equal(m.show(60_000), 3000, 'and on from there as one');
   m = start(300);
-  for (let i = 0; i < 5; i++) assert.equal(m.show(12_000), 300, 'the link is as poor as it was');
+  for (let i = 0; i < 5; i++) assert.equal(m.show(12_000), 255, 'the link is as poor as it was');
   m = start(1000);
   m.show(18_000);
   assert.ok(m.bitrate.target > 450 && m.bitrate.target < 800, `part of the way on a link that is part better: ${m.bitrate.target}`);

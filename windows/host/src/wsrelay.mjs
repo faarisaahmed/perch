@@ -11,7 +11,7 @@ import {
   fromUtf8, readAck,
 } from '../../site/js/shared/wsrelay.js';
 import { QUALITY, DEFAULT_QUALITY } from '../../site/js/shared/proto.js';
-import { BitrateController, STALL_MS, RTT_WINDOW_MS, PROOF_BYTES, FIRST_MS } from './media.mjs';
+import { BitrateController, STALL_MS, RTT_WINDOW_MS, PROOF_BYTES, FIRST_MS, RTP_FLOOR_KBPS } from './media.mjs';
 import { NearRooms, roomName } from './rooms.mjs';
 
 const PEER_TIMEOUT_MS = 20000;       // from opening the relay WebSocket to the viewer being there
@@ -511,7 +511,7 @@ export class WsMediaSender {
     this.soundLate = false; // sound is being dropped because the picture is too far behind (SOUND_LATE_MS)
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
-      startAt: RELAY_START_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
+      startAt: RELAY_START_KBPS, floor: RTP_FLOOR_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
       offeredKbps: () => this.offeredKbps(), stalled: () => this.stalled(),
       onTarget: kbps => {
         // As MediaSender does: why the picture got sharper or blurrier, in host.log.
@@ -680,6 +680,8 @@ export class WsMediaSender {
     const [first, ...later] = q.rtts, least = Math.min(...later), more = q.key - this.bitrate.target * 1000 / 8 / 30;
     const steady = Math.max(...later) - least < FIRST_LATE_MS;
     const kbps = q.key && more > PROOF_BYTES ? more * 8 / Math.max(1, first - least) : 0;
+    // Once a session: a real one (7 s to 4 Mbit/s, 12 s to 60 frames a second, a still screen) didn't say why it wasn't sure.
+    if (q.key) this.log?.info?.(`first pictures over the relay: ${q.key} bytes took ${Math.round(first)} ms, the next ${later.map(Math.round).join(', ')}${kbps ? `: ${Math.round(kbps)} kbit/s` : ''}`);
     q.rtts = [rtt];
     q.key = 0;
     // (A far link's first picture takes a round trip more, its TCP window still small, and jitter hides the rest: where

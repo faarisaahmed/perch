@@ -1540,3 +1540,17 @@ test('a first session on a slow link: what was lost before its first cut is not 
   assert.ok(m.bitrate.target < target, 'lost after it: cut for as ever');
   m.stop();
 });
+
+test('a first reading of a poor link is climbed past again; one of a better link is held to', () => {
+  const after = (start, kbps) => {
+    let t = 10_000;
+    const b = new BitrateController({ preset: QUALITY.balanced, now: () => t, startAt: start, floor: 120,
+      sentKbps: () => b.target, deliveredKbps: () => b.target });
+    assert.ok(b.noteMeasured(kbps));
+    assert.equal(b.target, Math.round(kbps * 0.8));
+    for (let i = 0; i < 60; i++) { t += 500; b.onReport({ fractionLost: 0, rtt: 0.04 }); }
+    return b.target;
+  };
+  assert.ok(after(330, 291) > 500, 'the link carries 600');
+  assert.ok(after(3000, 2000) <= 2000, 'a 2 Mbit/s link is not overrun');
+});
