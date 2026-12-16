@@ -813,6 +813,26 @@ export class FpsGovernor {
   }
 }
 
+// Counts the pauses in the pictures captured, by the rule browsers count freezes with (a gap over three times the usual
+// one, and over it by 150 ms; the usual: the last 30). A screen where nothing moves sends nothing, and the viewer's
+// browser calls that a freeze too: only what it counts beyond these was lost on the way (or the Mac captured it late).
+export class ScreenPauses {
+  constructor() { this.gaps = []; this.last = null; this.count = 0; this.ms = 0; }
+  frame(ptsUs) {
+    const gap = this.last === null ? 0 : (ptsUs - this.last) / 1000;
+    this.last = ptsUs;
+    if (!(gap > 0)) return;
+    const usual = this.gaps.reduce((a, b) => a + b, 0) / (this.gaps.length || 1);
+    if (this.gaps.length && gap > Math.max(3 * usual, usual + 150)) { this.count++; this.ms += gap; }
+    this.gaps.push(gap);
+    if (this.gaps.length > 30) this.gaps.shift();
+  }
+  // Not sent for a while (the viewer was out of sight): the gap up to the next one says nothing.
+  skip() { this.last = null; }
+  // Those since last asked.
+  take() { const r = { count: this.count, ms: this.ms }; this.count = this.ms = 0; return r; }
+}
+
 // --- pacing ---
 
 // Sends queued video packets at up to `burst` times the target bitrate, in 5 ms ticks. If the queue falls more than

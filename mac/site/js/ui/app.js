@@ -260,7 +260,7 @@ async function warmUp(app) {
   const { env } = app;
   const own = await app.ownBroker;
   const relay = url => (url && relayBase(url, { allowLocal: env.allowLocalRelay }) === url ? relayBroker(url) : null);
-  const named = [...app.macs.list().map(m => m.relay), app.prefs.get('backupRelay')?.relay];
+  const named = [...app.macs.list().map(m => m.relay), app.prefs.get('backupRelay')?.relay, env.ownerRelay];
   app.warm.warm([...new Set([own, ...named.map(relay), ...env.brokers].filter(Boolean))]);
 }
 
@@ -287,7 +287,10 @@ async function runSession(app, target) {
   const lastBackup = route === 'backup' ? app.prefs.get('backupRelay') : null;
   const named = mac?.relay ?? (lastBackup && lastBackup.name === target.macName ? lastBackup.relay : null);
   const known = named && relayBase(named, { allowLocal: env.allowLocalRelay }) === named ? relayBroker(named) : null;
-  const brokers = [...new Set([own, known, ...env.brokers].filter(Boolean))];
+  // The owner's relay too, even when this browser remembers none (env.js, OWNER_RELAY): a frame kept apart from the
+  // site's storage, like an about:blank tab opened by a local HTML file, otherwise had only the public brokers.
+  const owner = env.ownerRelay && relayBase(env.ownerRelay) === env.ownerRelay ? relayBroker(env.ownerRelay) : null;
+  const brokers = [...new Set([own, known, owner, ...env.brokers].filter(Boolean))];
   const rendezvous = app.warm.take(brokers);
   // This browser's public address, as the relay serving this page sees it, asked for now: a sign-in that finds no
   // public address can still go direct on the Mac's own network (nearby.js), and by the time the answer is made this

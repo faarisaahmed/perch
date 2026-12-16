@@ -1349,6 +1349,26 @@ test('what the viewer showed goes in the log as one line, at most every 10 s, an
   ]);
 });
 
+test('pauses in the screen itself are told apart from freezes', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const { ScreenPauses } = await import('../src/media.mjs');
+  const p = new ScreenPauses();
+  let t = 5e6;
+  const run = (n, ms) => { for (let i = 0; i < n; i++) p.frame(t += ms * 1000); };
+  run(40, 17);
+  run(1, 120); // a little late: no freeze by the browser's rule
+  run(40, 17);
+  run(1, 400);
+  run(40, 17);
+  p.skip(); // out of sight for a minute
+  t += 60e6;
+  run(40, 17);
+  const lines = [];
+  Session.prototype._seen.call({ now: () => 0, log: { info: m => lines.push(m) }, pauses: p }, { t: 'seen', s: 20, fps: 50, kbps: 400, fz: 1, fzMs: 400 });
+  assert.deepEqual(lines, ['viewer showed (20 s): 50 fps, 400 kbit/s, 1 freeze (0.4 s), the screen itself paused 1 time (0.4 s)']);
+  assert.deepEqual(p.take(), { count: 0, ms: 0 }, 'counted once');
+});
+
 test('a viewer out of sight gets no picture, only sound; back, the picture starts again from a keyframe', async (t) => {
   const ctx = await pairedHost(t);
   const { v } = await passkey(t, ctx);

@@ -3,6 +3,13 @@
 // site can never point it at someone else's message server or turn on the demo.
 import { BROKERS, ICE_SERVERS, RP_ID } from '../shared/proto.js';
 
+// The owner's own Worker relay, also a meeting point on the normal web port. A page normally learns a relay from the
+// Mac (the remembered Mac, or the last backup sign-in) and keeps it in this browser's storage, but a page that has
+// none still needs it: a new browser, or a frame whose storage the browser keeps apart from the real site's (Perch
+// inside an about:blank tab opened by a local HTML file, or by another site). Without it such a page tried only the
+// public brokers, and where those are blocked the backup sign-in ended in "No Mac answered to that name".
+export const OWNER_RELAY = 'https://perch-relay.justrice.workers.dev';
+
 export function pageEnv(loc = globalThis.location) {
   const local = loc.hostname === 'localhost' || loc.hostname === '127.0.0.1';
   const q = new URLSearchParams(loc.search);
@@ -19,6 +26,8 @@ export function pageEnv(loc = globalThis.location) {
     test,
     demo: local && q.get('demo') === '1',
     brokers,
+    // The owner's relay, tried with every sign-in (not on a local test copy, which uses its own brokers).
+    ownerRelay: local ? null : OWNER_RELAY,
     // In tests the Mac and the browser are on the same computer; no public STUN server is needed (or wanted).
     iceServers: test ? testStun(q) : ICE_SERVERS,
     // Tests: always use the Mac's Worker relay (when it has one), and accept a relay on this computer.

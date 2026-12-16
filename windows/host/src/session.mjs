@@ -9,7 +9,7 @@ import { bindingHash, bindProof, quickChallenge, sdpFingerprint } from '../../si
 import { toB64url, fromB64url, equalBytes } from '../../site/js/shared/bytes.js';
 import { PROTO, AUTH_TIMEOUT_MS, QUALITY, EDGE_NEEDS_KBPS } from '../../site/js/shared/proto.js';
 import { AuthError } from './auth.mjs';
-import { MediaSender, ResolutionGovernor, FpsGovernor, ladderAtLeast, FLOOR_KBPS } from './media.mjs';
+import { MediaSender, ResolutionGovernor, FpsGovernor, ladderAtLeast, FLOOR_KBPS, ScreenPauses } from './media.mjs';
 import { relayDay } from './wsrelay.mjs';
 import { readAnswer, sessionKeys } from '../../site/js/shared/wsrelay.js';
 import { validateInput, RateLimiter, POINTER_RATE, INPUT_RATE, CONTROL_RATE } from './input.mjs';
@@ -606,6 +606,8 @@ export class Session {
     const parts = [`${fps} fps${w && h ? ` at ${w}x${h}` : ''}, ${kbps} kbit/s`];
     if (loss !== null) parts.push(`loss ${loss}%`);
     if (fz !== null) parts.push(`${fz} freeze${fz === 1 ? '' : 's'}${fz && fzMs !== null ? ` (${(fzMs / 1000).toFixed(1)} s)` : ''}`);
+    const still = this.pauses?.take();
+    if (still?.count) parts.push(`the screen itself paused ${still.count} time${still.count === 1 ? '' : 's'} (${(still.ms / 1000).toFixed(1)} s)`);
     if (jb !== null) parts.push(`jitter buffer ${jb} ms`);
     if (dec !== null) parts.push(`decode ${dec} ms`);
     if (ping !== null) parts.push(`ping ${ping} ms`);
@@ -830,7 +832,8 @@ export class Session {
   }
 
   pushVideo(frame) {
-    if (this.state !== 'ready' || this.away) return;
+    if (this.state !== 'ready' || this.away) { this.pauses?.skip(); return; }
+    (this.pauses ??= new ScreenPauses()).frame(frame.ptsUs);
     if (this.needKey) {
       if (!frame.keyframe) return;
       this.needKey = false;

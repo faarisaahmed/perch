@@ -20,8 +20,9 @@
 // is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
 // PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
 // After the picture: mouse moves and wheel turns from the page to the Mac's echo of them (input, scroll).
-// PERCH_BENCH_WHEELTRACE=1 also says when each wheel turn reached the page: about 28 ms of the ~31 is Chrome's own,
-// which lines wheel events up with its frames (there is no raw wheel event, as there is for the mouse).
+// PERCH_BENCH_WHEELTRACE=1 also says when each wheel turn reached the page: Chrome lines wheel events up with its frames
+// (there is no raw wheel event, as there is for the mouse), about 10 ms, or 26 on a page that runs something for every
+// frame, as this bench's probe of the picture does (PERCH_BENCH_PROBEON=1 leaves it on) and the viewer does not.
 // PERCH_BENCH_PAGECPU=1 also measures the viewer page's main thread while the picture plays, and what it runs.
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
@@ -490,6 +491,9 @@ try {
     const d = await measureInput(page);
     console.log(d ? `input     mouse move to the Mac: ${pct(d, 0.5)} ms median, ${pct(d, 0.95)} p95, ${d.at(-1)} worst (${d.length} moves)`
       : 'input     not measured (this terminal has no Accessibility permission, so the session is view only)');
+    // The picture's probe (a callback for every frame) would hold each wheel turn back a whole frame more (16 ms, below).
+    if (!process.env.PERCH_BENCH_PROBEON) await page.eval('window.__benchStop = true');
+    await sleep(100);
     const w = await measureScroll(page);
     if (w) console.log(`scroll    wheel to the Mac: ${pct(w, 0.5)} ms median, ${pct(w, 0.95)} p95, ${w.at(-1)} worst (${w.length} turns)`);
   }

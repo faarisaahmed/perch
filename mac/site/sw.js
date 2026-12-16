@@ -14,14 +14,14 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'f51c9ffbbaf79f10',
+    'version': '66a40e5b47cf29bb',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
       'img/apple-touch-icon.png': '0b462695cbc92f58',
       'js/connect.js': 'b53b04c02fef0253',
-      'js/ui/app.js': 'fd2ebf50876f0cae',
-      'js/ui/env.js': '1d181bcf8ad24ce3',
+      'js/ui/app.js': 'bff5fa683a5e58f4',
+      'js/ui/env.js': '6c2f10188ff7ec04',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
       'js/ui/prefs.js': 'bec95907822ee6d5',
       'js/ui/device.js': 'a12f18f9118a8f74',
