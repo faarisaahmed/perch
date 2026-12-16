@@ -24,6 +24,8 @@ export const FIRST_VIEW_WAIT_MS = 400;
 
 const ACTIVITY_SHOWN = 50;
 const ECHO_KEEP = 500;
+// How long the viewer's choice to hide the computer outlives a connection (see setHidden).
+const HIDE_KEPT_MS = 5 * 60_000;
 const BYE_TEXT = {
   'signed-in-elsewhere': 'another device signed in', paused: 'Roost was paused', quit: 'Roost quit', idle: 'no input for a while',
   removed: 'the device was removed', disconnected: 'disconnected', bye: 'the viewer left', denied: 'sign-in refused',
@@ -89,6 +91,10 @@ export class Controller {
     this.sessions = new Set();
     this.active = null;
     this.guests = new Set();   // signed-in guests (view only), besides the one active viewer
+    this.hideNow = null;       // the viewer's own choice to hide the PC (black screen, no sound): true, false, or null for
+                               // the settings as they are (setHidden)
+    this.hideFailed = false;   // the app could not black out the screen
+    this.hideLeftAt = -Infinity; // when the session that chose it ended
     this.guestTimer = null;
     this.listeners = new Set();
     this.changeQueued = false;
@@ -368,6 +374,21 @@ export class Controller {
         this.active?.sendError(code, typeof ev.message === 'string' ? ev.message.slice(0, 200) : 'The PC could not capture the screen.');
         break;
       }
+      case 'curtain': {
+        // Esc three times at the PC: whoever is there has its screen and sound back, and the viewer knows.
+        if (ev.lifted === true) {
+          this.hideNow = false;
+          this._applyHide();
+          this.log.info('hidden: shown again from the PC itself');
+          break;
+        }
+        const failed = ev.requested === true && ev.up !== true && ev.test !== true;
+        if (failed === this.hideFailed) return;
+        this.hideFailed = failed;
+        if (failed) this.log.warn('hidden: the app could not black out the screen');
+        this.active?.sendStatus({ hide: this.hidden() });
+        break;
+      }
       case 'lock':
         this.locked = !!ev.locked;
         this.active?.sendStatus();
@@ -519,7 +540,7 @@ export class Controller {
       kbps: session.media?.bitrate.target ?? preset.kbps, audio: true,
       ...(session.window ? { window: session.window } : {}),
       ...(maxQp ? { maxQp } : {}),
-      speakers: this.store.settings.macSpeakers, stream: this.store.settings.streamVolume,
+      speakers: this._speakers(), stream: this.store.settings.streamVolume,
       // One picture goes to every viewer: High only when all of them agreed to it.
       profile: (this.lastProfile = this._captureProfile()),
     });
@@ -571,6 +592,9 @@ export class Controller {
   sessionSignedIn(session) {
     const old = this.active;
     this.active = session;
+    // Hidden before a dropped connection or a reload: still hidden when the viewer is straight back, as they believe it is.
+    if (!old && this.now() - this.hideLeftAt > HIDE_KEPT_MS) this.hideNow = null;
+    this.hideFailed = false;
     if (old && old !== session) old.end('signed-in-elsewhere');
     const quality = Object.hasOwn(QUALITY, this.store.settings.quality) ? this.store.settings.quality : DEFAULT_QUALITY;
     const display = this._display(old?.display);
@@ -585,6 +609,7 @@ export class Controller {
       quality, audio: true, input: !!this.permissions.accessibility, locked: !!this.locked,
       ...(this.workerRelay.base ? { relay: this.workerRelay.base } : {}),
       levels: this.levels(),
+      hide: this.hidden(),
       ...(this.updateOffer() ? { update: this.updateOffer() } : {}),
     };
   }
@@ -707,6 +732,7 @@ export class Controller {
       this._changed();
       return;
     }
+    if (this.active === session) this.hideLeftAt = this.now();
     if (this.active === session && this.guests.size > 0) {
       // The owner's viewer left but guests are still watching: keep the picture going for them, showing exactly
       // what the owner was showing (the same display, and only the one window if one was chosen), never more.
@@ -891,13 +917,39 @@ export class Controller {
   relayIceServers() { return this.relay.iceServers(); }
 
   // Offered to viewers: one-tap sign-in needs the PC's fixed DTLS certificate.
-  get caps() { return [...(this.store.dtlsKeys ? ['quick'] : []), 'fps60', 'view', 'window', 'mic', 'textfocus', 'clipboard', 'clipimg', 'levels', 'ack', 'pinch']; }
+  get caps() { return [...(this.store.dtlsKeys ? ['quick'] : []), 'fps60', 'view', 'window', 'mic', 'textfocus', 'clipboard', 'clipimg', 'levels', ...(this.curtainAvailable ? ['hide'] : []), 'ack', 'pinch']; }
 
   // The two sound levels as viewers and the app see them; `speakers` is only offered where the app can tap the sound.
   levels() {
     const s = this.store.settings;
     return { speakers: s.macSpeakers, stream: s.streamVolume, speakersAvailable: !!this.appInfo?.soundTap };
   }
+
+  // --- the PC hidden while its owner uses it from elsewhere: its screens black (the privacy curtain), its speakers off ---
+
+  // For the viewer's button. sound: whether the speakers can be turned off here; failed: the screen could not be.
+  hidden() {
+    return { on: this._curtain(), sound: !!(this.appInfo?.soundTap || this.appInfo?.outputMute), ...(this.hideFailed ? { failed: true } : {}) };
+  }
+
+  // The viewer's button: for this session, whatever the settings say; they stay as they are.
+  setHidden(session, on) {
+    if (session !== this.active || on === this.hideNow) return;
+    this.hideNow = on;
+    this.hideFailed = false;
+    this.log.info(on ? 'hidden: the screen black and the speakers off, as the viewer asked' : 'hidden: off');
+    this._applyHide();
+  }
+
+  _applyHide() {
+    const a = this.active;
+    if (!a) return;
+    this.app.command('session', { active: true, viewer: a.label, route: a.route, curtain: this._curtain() });
+    if (this.captureOn) this.app.command('audio-levels', { speakers: this._speakers(), stream: this.store.settings.streamVolume });
+    a.sendStatus({ hide: this.hidden() });
+  }
+
+  _speakers() { return this.active && this.hideNow === true ? 0 : this.store.settings.macSpeakers; }
 
   // The owner's viewer moved a sound slider: saved as the levels for next time too (Setup shows the same two).
   async setLevels(session, { speakers, stream }) {
@@ -1093,14 +1145,12 @@ export class Controller {
       }
     }
     // The curtain can go up or down in the middle of a session.
-    if ('curtain' in patch && this.active) {
-      this.app.command('session', { active: true, viewer: this.active.label, route: this.active.route, curtain: this._curtain() });
-    }
+    if ('curtain' in patch && this.active) { this.hideNow = null; this._applyHide(); }
     if ('loginItem' in patch) this.app.command('login-item', { on: after.loginItem });
     // Sound levels: straight to the app during a session, and to the owner's viewer so its sliders agree.
     if (('macSpeakers' in patch && after.macSpeakers !== before.macSpeakers) ||
         ('streamVolume' in patch && after.streamVolume !== before.streamVolume)) {
-      if (this.captureOn) this.app.command('audio-levels', { speakers: after.macSpeakers, stream: after.streamVolume });
+      if (this.captureOn) this.app.command('audio-levels', { speakers: this._speakers(), stream: after.streamVolume });
       this.active?.sendStatus({ levels: this.levels() });
     }
     if ('autoUpdate' in patch && after.autoUpdate !== before.autoUpdate) {
@@ -1115,7 +1165,7 @@ export class Controller {
   get _onWindows() { return this.appInfo?.os === 'windows'; }
 
   // Whether the curtain goes up for the owner's viewer: chosen, and possible on this PC.
-  _curtain() { return !!this.store.settings.curtain && this.curtainAvailable; }
+  _curtain() { return !!(this.hideNow ?? this.store.settings.curtain) && this.curtainAvailable; }
 
   // "Control admin apps" (Windows): on registers a scheduled task that starts roost.exe as administrator and restarts
   // it that way (Windows asks once); off removes it. The app answers with an 'elevation' event.

@@ -589,7 +589,7 @@ impl App {
     fn set_curtain(&mut self, on: bool, allowed: bool) {
         if !allowed || self.o.no_ui {
             if on { info!("privacy curtain requested (not shown in a test run)"); }
-            return self.out.event(json!({"e": "curtain", "up": false, "requested": on}));
+            return self.out.event(json!({"e": "curtain", "up": false, "requested": on, "test": true}));
         }
         let up = self.pc.curtain(on);
         self.out.event(json!({"e": "curtain", "up": up, "requested": on}));

@@ -24,6 +24,13 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
     private var lastHostStatus: Int32?
 
     private let curtain = Curtain()
+    /// The speakers off while the Mac is hidden, where a tap can't do it (macOS before 14.2).
+    private lazy var outputMute: OutputMute? = {
+        guard OutputMute.needed, systemChangesAllowed else { return nil }
+        let m = OutputMute.system()
+        m.log = { Log.shared.info($0) }
+        return m
+    }()
     /// Plays the viewer's microphone. Made on first use: only the real app ever makes a sound.
     private lazy var mic: MicPlayer = {
         let m = MicPlayer(dryRun: !systemChangesAllowed)
@@ -96,7 +103,10 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         watch.onLock = { [weak self] locked in self?.sendEvent(["e": "lock", "locked": locked]) }
         watch.onDisplays = { [weak self] d in self?.sendEvent(["e": "displays", "displays": d.map(\.json)]) }
         watch.start()
-        if !options.synthetic { AudioOutputs.watch { [weak self] in self?.sendAudioOutputs() } }
+        if !options.synthetic {
+            AudioOutputs.watch { [weak self] in self?.sendAudioOutputs(); self?.outputMute?.outputsChanged() }
+        }
+        outputMute?.recover() // what a crash left muted
         // The hardware encoder's one-time start, paid now rather than by the first viewer (H264Encoder.prepareHardware).
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
             if let ms = H264Encoder.prepareHardware() { Log.shared.info("video encoder ready (\(ms) ms)") }
@@ -186,6 +196,8 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             "synthetic": options.synthetic,
             // The Mac's sound can be kept off its speakers while a viewer hears it (a Core Audio tap, macOS 14.2+).
             "soundTap": SoundTap.available && !options.synthetic,
+            // Before 14.2 only all or nothing: the output itself is muted (OutputMute).
+            "outputMute": outputMute != nil,
             "permissions": watch.permissions.json,
             "displays": watch.currentDisplays.map(\.json),
             "loginItem": LoginItem.current(bundled: bundled),
@@ -256,6 +268,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
                 // The sound levels come with it (and alone in `audio-levels` when they change mid-session).
                 if cmd["speakers"] != nil || cmd["stream"] != nil {
                     capture.setAudioLevels(AudioLevels(command: cmd, base: capture.audioLevels))
+                    outputMute?.set(capture.audioLevels.speakers < 0.001)
                 }
                 let request = CaptureRequest(command: cmd)
                 // A window just chosen comes to the front, so what the viewer sees is what their clicks reach.
@@ -267,6 +280,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         case "audio-levels":
             let levels = AudioLevels(command: cmd, base: capture.audioLevels)
             capture.setAudioLevels(levels)
+            outputMute?.set(levels.speakers < 0.001)
             Log.shared.info("sound levels: Mac speakers \(Int(levels.speakers * 100))%, sent \(Int(levels.stream * 100))%")
         case "clipboard-get":
             var e: [String: Any] = ["e": "clipboard", "ok": true, "text": clipboardText()]
@@ -576,7 +590,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
     private func setCurtain(_ on: Bool) {
         guard systemChangesAllowed, !options.noUI else {
             if on { Log.shared.info("privacy curtain requested (not shown in a test run)") }
-            sendEvent(["e": "curtain", "up": false, "requested": on])
+            sendEvent(["e": "curtain", "up": false, "requested": on, "test": true])
             return
         }
         if on {
@@ -605,6 +619,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
 
     private func endSession() {
         curtain.lower()
+        outputMute?.set(false)
         input.releaseAll()
         if micOn { micOn = false; mic.stop(); Log.shared.info("microphone off (session ended)") }
         guard sessionActive else { return }

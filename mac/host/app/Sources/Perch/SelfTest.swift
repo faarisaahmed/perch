@@ -425,6 +425,33 @@ enum SelfTest {
         check("sound levels: what a command leaves out is kept", kept.speakers == 0.3 && kept.stream == 0.5 && kept.quietSpeakers)
         check("sound levels: junk and full speakers", AudioLevels(command: ["speakers": "loud", "stream": -1]) == AudioLevels(speakers: 1, stream: 0)
               && !AudioLevels.normal.quietSpeakers)
+        // The speakers off on an older macOS: always put back, also after a crash, and never over someone's own choice.
+        final class Out: MutableOutput {
+            let uid: String; var mutes: [UInt32: Bool]; var volumes: [UInt32: Float]
+            init(_ uid: String, mutes: [UInt32: Bool] = [:], volumes: [UInt32: Float] = [:]) { self.uid = uid; self.mutes = mutes; self.volumes = volumes }
+            func setMute(_ element: UInt32, _ on: Bool) { mutes[element] = on }
+            func setVolume(_ element: UInt32, _ level: Float) { volumes[element] = level }
+        }
+        let built = Out("built-in", mutes: [0: false], volumes: [0: 0.4]), phones = Out("headphones", volumes: [1: 0.5, 2: 0.6])
+        var playing: Out? = built, left: OutputMute.Saved?
+        func muter() -> OutputMute {
+            OutputMute(main: { playing }, find: { u in [built, phones].first { $0.uid == u } }, load: { left }, store: { left = $0 })
+        }
+        var m = muter()
+        m.set(true)
+        let muted = built.mutes[0] == true && built.volumes[0] == 0.4 && left != nil
+        m.set(false)
+        check("speakers off: muted, then as they were", muted && built.mutes[0] == false && left == nil)
+        m.set(true); playing = phones; m.outputsChanged()
+        let moved = built.mutes[0] == false && phones.volumes == [1: 0, 2: 0]
+        m.outputsChanged(); m.set(false)
+        check("speakers off: follows the Mac to its headphones", moved && phones.volumes == [1: 0.5, 2: 0.6] && left == nil, "\(phones.volumes)")
+        playing = built; m.set(true); m = muter(); m.recover()
+        check("speakers off: put back at the next launch after a crash", built.mutes[0] == false && left == nil && !m.isOn)
+        built.mutes[0] = true; m.set(true); m.set(false)
+        check("speakers off: a Mac that was muted already stays muted", built.mutes[0] == true && left == nil)
+        built.mutes[0] = false; m.set(true); built.mutes[0] = false; built.volumes[0] = 0.9; m.set(false)
+        check("speakers off: sound turned on again at the Mac stays as it was set there", built.mutes[0] == false && built.volumes[0] == 0.9)
         var stage = GainStage()
         var samples: [Float] = [0.5, -0.5, 0.5, -0.5]
         stage.apply(&samples)

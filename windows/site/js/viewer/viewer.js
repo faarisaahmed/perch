@@ -440,6 +440,7 @@ export class Viewer {
     if (st.width > 0 && st.height > 0) { this.display.width = st.width; this.display.height = st.height; }
     if (Array.isArray(st.displays)) this._setDisplays(st.displays, st.display);
     if (st.levels && typeof st.levels === 'object') this._showLevels(st.levels);
+    if (st.hide && typeof st.hide === 'object') this._showHidden(st.hide);
     // Which window is being shown, if any. Just after choosing one here the PC's older notes still say otherwise.
     if ('window' in st && performance.now() >= (this.windowChosenAt ?? -Infinity) + 1500) this._showWindow(st.window ?? null);
   }
@@ -1077,6 +1078,9 @@ export class Viewer {
     // Sound levels, set on the PC: what is sent here (0–150%) and its own speakers (0–100%, 0 = silent). Sent while
     // a slider moves (at most a few times a second) and once more when it's let go; the PC's status echoes them back.
     this._showLevels(this.ready.levels);
+    this._showHidden(this.ready.hide);
+    on('dkBlack', 'click', () => this._setHidden(!this.hidden?.on));
+    on('optBlack', 'change', e => this._setHidden(e.target.checked));
     const sendLevels = (final) => {
       const now = performance.now();
       if (!final && now - (this.levelsSentAt ?? 0) < 150) return;
@@ -1205,6 +1209,37 @@ export class Viewer {
     this._levelText();
   }
 
+  // The PC hidden: its own screens black and its speakers off, while this viewer goes on seeing and hearing it. One
+  // button, only for this session and only if pressed; nothing ever asks for it.
+  _setHidden(on) {
+    this.hiddenAt = performance.now();
+    this.session.send({ t: 'hide', on });
+    this._showHidden({ ...this.hidden, on, failed: undefined }, true);
+  }
+
+  _showHidden(h, mine = false) {
+    const ok = !this.guest && !!h && !!this.session.caps?.includes('hide');
+    const b = this.$('dkBlack'), box = this.$('optBlack');
+    b.hidden = this.$('blackWrap').hidden = !ok;
+    if (!ok) return;
+    // The PC's answer to the press before this one.
+    if (!mine && h.on !== this.hidden?.on && performance.now() - (this.hiddenAt ?? -Infinity) < 600) return;
+    this.hidden = h;
+    const what = h.sound ? 'screen and sound' : 'screen';
+    const label = h.on ? `Turn the PC's ${what} back on` : `Turn off the PC's own ${what} (you still see${h.sound ? ' and hear' : ''} it here)`;
+    b.setAttribute('aria-pressed', String(!!h.on));
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    box.checked = !!h.on;
+    this.$('blackText').textContent = `Turn off the PC's own ${what}`;
+    // While it is off, the speakers' level only says what it goes back to.
+    this.$('optSpeakers').disabled = this.ready.levels?.speakersAvailable !== true || (!!h.on && !!h.sound);
+    if (h.failed) {
+      this.banners.show('hide', { kind: 'bad', icon: 'warn', title: `The PC's screen couldn't be turned off.`,
+        body: 'People near it can still see it.', dismissible: true });
+    } else this.banners.hide('hide');
+  }
+
   _levelText() {
     this.$('optStreamOut').textContent = `${this.$('optStream').value}%`;
     this.$('optSpeakersOut').textContent = Number(this.$('optSpeakers').value) === 0 ? 'Silent' : `${this.$('optSpeakers').value}%`;
@@ -1330,6 +1365,10 @@ export class Viewer {
     }
     add('Sound', { id: 'levels', icon: 'sliders', label: 'Sound levels', hint: 'This device, the PC’s speakers', keywords: 'volume speakers silent',
       run: () => this._tweaksAt('twSound') });
+    if (owner && this.session.caps?.includes('hide')) {
+      add('Sound', { id: 'black', icon: 'screenOff', label: 'Turn off the PC’s own screen and sound', hint: 'You still see and hear it here', keywords: 'black blank hide privacy curtain private silent mute dark',
+        state: () => !!this.hidden?.on, run: () => this._setHidden(!this.hidden?.on) });
+    }
     if (owner && this.session.canMic) {
       add('Sound', { id: 'mic', icon: 'mic', label: 'Talk through your PC', keywords: 'microphone voice call',
         state: () => !!this.micOn, run: () => this._toggleMic() });

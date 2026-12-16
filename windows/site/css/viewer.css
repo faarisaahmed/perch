@@ -283,6 +283,7 @@ kbd {
 /* Switches */
 .switch { display: flex; align-items: center; gap: 12px; min-height: 44px; margin: 0; font-weight: 600; cursor: pointer; }
 .switch span { flex: 1; order: -1; }
+#blackHelp { display: block; font-weight: 400; margin: 2px 0 0; }
 .switch input {
   appearance: none; -webkit-appearance: none; flex: none; position: relative; width: 46px; height: 28px; margin: 0; border-radius: 999px;
   background: var(--line-strong); cursor: pointer; transition: background-color 180ms var(--ease);

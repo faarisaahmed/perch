@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'ef69972ad4bc2ff3',
+    'version': '0c82c57d7be07255',
     'files': {
       'img/icon.svg': '7c1bc6f40ab04584',
       'app.webmanifest': 'f41b3b617a41d76a',
@@ -33,7 +33,7 @@ const PAGES = {
       'js/ui/passkey.js': '542a1e96312b18e7',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
       'js/ui/messages.js': '0657b218279ac9e9',
-      'js/ui/icons.js': '56100b5ee9e5faac',
+      'js/ui/icons.js': 'a9af5ab0c3f346dd',
       'js/blank.js': '5e5a8efe7b050cea',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
@@ -52,10 +52,10 @@ const PAGES = {
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
       'css/perch.css': '49922b95b60a6021',
-      'css/connect.css': '14afb419beb8a638',
+      'css/connect.css': '20a7f109d1bd3b31',
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
-      'js/viewer/viewer.js': '33da7946ac0300fd',
+      'js/viewer/viewer.js': '642f55bccedd1494',
       'js/viewer/pointer.js': 'e1cb81d485e943f2',
       'js/viewer/keyboard.js': '61fe5d8b72403dd5',
       'js/viewer/banners.js': '42f614e439e7d757',
@@ -74,7 +74,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '02d12b0278219576',
+    'version': '505ce80e5a1d930d',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -93,7 +93,7 @@ const PAGES = {
       'windows/js/ui/passkey.js': 'd9f5eb50957f1069',
       'windows/js/ui/quick.js': 'f3b3088c8bcfca8f',
       'windows/js/ui/messages.js': '4ed26d5324e07850',
-      'windows/js/ui/icons.js': '728f654cdf4d8202',
+      'windows/js/ui/icons.js': '0852ca49bc4184da',
       'windows/js/blank.js': 'd3315722cb82dee3',
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
@@ -114,10 +114,10 @@ const PAGES = {
       'windows/js/shared/product.js': '32dbef616aaf25a2',
       'windows/css/roost.css': '792c9a5d162517e0',
       'windows/css/connect.css': 'fe273501c95610ca',
-      'windows/css/viewer.css': 'a8e0813539ed9a8a',
+      'windows/css/viewer.css': 'a783358c958f1a5f',
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
-      'windows/js/viewer/viewer.js': '12c185f8529e6506',
+      'windows/js/viewer/viewer.js': 'ca624d7ce0729abd',
       'windows/js/viewer/pointer.js': '935f7eaa3c655570',
       'windows/js/viewer/keyboard.js': 'ce9f72d89720e5f5',
       'windows/js/viewer/banners.js': 'df730be026f13468',

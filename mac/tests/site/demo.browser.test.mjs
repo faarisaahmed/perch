@@ -605,6 +605,29 @@ test('desktop: sound levels — what is sent here and the Mac\'s speakers, set o
   await page.shot('viewer-demo-sound-levels-desktop');
 });
 
+test('desktop: one button turns off the Mac\'s own screen and sound, and back; nothing asks for it', async () => {
+  const page = await openPage(stack, demoUrl());
+  await ready(page);
+  const n = await count(page);
+  const pressed = () => page.eval(`document.getElementById('tbBlack').getAttribute('aria-pressed')`);
+  assert.equal(await pressed(), 'false');
+  await page.click('#tbBlack');
+  await sleep(100);
+  assert.equal(await pressed(), 'true');
+  assert.match(await page.eval(`document.getElementById('tbBlack').title`), /screen and sound back on/);
+  await page.shot('viewer-demo-hidden-desktop');
+  await page.click('#tbMore');
+  assert.equal(await page.eval(`document.getElementById('optBlack').checked && document.getElementById('optSpeakers').disabled`), true);
+  await page.shot('viewer-demo-hidden-menu');
+  await page.click('#optBlack');
+  await sleep(100);
+  assert.equal(await pressed(), 'false');
+  assert.deepEqual((await messages(page, n)).filter(m => m.t === 'hide').map(m => m.on), [true, false]);
+  assert.equal(await page.eval(`document.querySelectorAll('.banner').length`), 0, 'no notes about it');
+  assert.deepEqual(page.problems(), []);
+  await page.close();
+});
+
 test('desktop: displays — the map, and holding the pointer at an edge moves to the display beyond it', async () => {
   const page = await openPage(stack, demoUrl());
   await ready(page);

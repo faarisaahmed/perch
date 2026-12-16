@@ -437,6 +437,7 @@ export class Viewer {
     if (st.width > 0 && st.height > 0) { this.display.width = st.width; this.display.height = st.height; }
     if (Array.isArray(st.displays)) this._setDisplays(st.displays, st.display);
     if (st.levels && typeof st.levels === 'object') this._showLevels(st.levels);
+    if (st.hide && typeof st.hide === 'object') this._showHidden(st.hide);
     // Which window is being shown, if any. Just after choosing one here the Mac's older notes still say otherwise.
     if ('window' in st && performance.now() >= (this.windowChosenAt ?? -Infinity) + 1500) this._showWindow(st.window ?? null);
   }
@@ -1094,6 +1095,9 @@ export class Viewer {
     // Sound levels, set on the Mac: what is sent here (0–150%) and its own speakers (0–100%, 0 = silent). Sent while
     // a slider moves (at most a few times a second) and once more when it's let go; the Mac's status echoes them back.
     this._showLevels(this.ready.levels);
+    this._showHidden(this.ready.hide);
+    on('tbBlack', 'click', () => this._setHidden(!this.hidden?.on));
+    on('optBlack', 'change', e => this._setHidden(e.target.checked));
     const sendLevels = (final) => {
       const now = performance.now();
       if (!final && now - (this.levelsSentAt ?? 0) < 150) return;
@@ -1159,6 +1163,37 @@ export class Viewer {
     this.$('speakersNote').hidden = levels.speakersAvailable === true;
     this.$('speakersHelp').hidden = levels.speakersAvailable !== true;
     this._levelText();
+  }
+
+  // The Mac hidden: its own screens black and its speakers off, while this viewer goes on seeing and hearing it. One
+  // button, only for this session and only if pressed; nothing ever asks for it.
+  _setHidden(on) {
+    this.hiddenAt = performance.now();
+    this.session.send({ t: 'hide', on });
+    this._showHidden({ ...this.hidden, on, failed: undefined }, true);
+  }
+
+  _showHidden(h, mine = false) {
+    const ok = !this.guest && !!h && !!this.session.caps?.includes('hide');
+    const b = this.$('tbBlack'), box = this.$('optBlack');
+    b.hidden = this.$('blackWrap').hidden = !ok;
+    if (!ok) return;
+    // The Mac's answer to the press before this one.
+    if (!mine && h.on !== this.hidden?.on && performance.now() - (this.hiddenAt ?? -Infinity) < 600) return;
+    this.hidden = h;
+    const what = h.sound ? 'screen and sound' : 'screen';
+    const label = h.on ? `Turn the Mac's ${what} back on` : `Turn off the Mac's own ${what} (you still see${h.sound ? ' and hear' : ''} it here)`;
+    b.setAttribute('aria-pressed', String(!!h.on));
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    box.checked = !!h.on;
+    this.$('blackText').textContent = `Turn off the Mac's own ${what}`;
+    // While it is off, the speakers' level only says what it goes back to.
+    this.$('optSpeakers').disabled = this.ready.levels?.speakersAvailable !== true || (!!h.on && !!h.sound);
+    if (h.failed) {
+      this.banners.show('hide', { kind: 'bad', icon: 'warn', title: `The Mac's screen couldn't be turned off.`,
+        body: 'People near it can still see it.', dismissible: true });
+    } else this.banners.hide('hide');
   }
 
   _levelText() {

@@ -23,6 +23,8 @@ struct Options {
     var unregisterLoginItem = false
     /// Check on this Mac that the privacy curtain is left out of the picture, then exit.
     var curtainCheck = false
+    /// Check on this Mac that a viewer still hears it while its output is muted, then exit.
+    var muteCheck = false
     var micCheck = false
     var focusCheck = false
     var help = false
@@ -44,6 +46,7 @@ struct Options {
       --render-menu-icons <d> write the menu bar icons to <d> as PNGs and exit
       --unregister-login-item stop Perch starting at login and exit (used by the uninstaller)
       --curtain-check         check that the privacy curtain is hidden from viewers (shows a small square briefly)
+      --mute-check            check that a viewer still hears a muted Mac (mutes it for about three seconds)
       --mic-check             check that a viewer's microphone can be played here (plays one second of silence)
       --focus-check           say whether whatever has focus on this Mac now takes typing
     """
@@ -69,6 +72,7 @@ struct Options {
             case "--render-menu-icons": o.renderMenuIcons = value()
             case "--unregister-login-item": o.unregisterLoginItem = true
             case "--curtain-check": o.curtainCheck = true
+            case "--mute-check": o.muteCheck = true
             case "--mic-check": o.micCheck = true
             case "--focus-check": o.focusCheck = true
             case "-h", "--help": o.help = true
@@ -83,7 +87,7 @@ struct Options {
 
 /// Where things are, depending on whether we run from Perch.app or as a bare binary during development.
 enum AppPaths {
-    static let version = "0.4.48"
+    static let version = "0.4.49"
 
     /// True inside Perch.app (Launch Services, the login item, or Contents/MacOS/Perch run directly).
     static var isBundled: Bool {

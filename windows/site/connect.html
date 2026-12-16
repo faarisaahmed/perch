@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="02d12b0278219576">
+<meta name="perch-build" content="505ce80e5a1d930d">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -261,6 +261,7 @@
     <button type="button" id="dkKeyboard" class="dk" data-icon="keyboard" title="Keyboard" aria-label="Show the keyboard" hidden></button>
     <button type="button" id="dkKeys" class="dk" data-icon="keys" title="Key deck: Win, Ctrl, Alt, shortcuts" aria-label="Key deck" aria-pressed="false"></button>
     <button type="button" id="dkSound" class="dk" data-icon="sound" title="Sound" aria-label="Mute"></button>
+    <button type="button" id="dkBlack" class="dk dk-black" data-icon="screenOff" title="Turn off the PC's own screen and sound" aria-label="Turn off the PC's own screen and sound" aria-pressed="false" hidden></button>
     <button type="button" id="dkFull" class="dk" data-icon="fullscreen" title="Full screen" aria-label="Full screen"></button>
     <button type="button" id="dkCapture" class="dk" data-icon="pointer" title="Capture the mouse (Esc lets go)" aria-label="Capture the mouse" aria-pressed="false" hidden></button>
     <button type="button" id="dkTweaks" class="dk" data-icon="sliders" title="Tweaks" aria-label="Tweaks" aria-expanded="false" aria-controls="tweaks"></button>
@@ -335,6 +336,8 @@
 
       <section class="tw" id="twSound" aria-labelledby="twSoundHead">
         <h3 id="twSoundHead"><span data-icon="sound" aria-hidden="true"></span>Sound</h3>
+        <label class="switch" id="blackWrap" hidden><input type="checkbox" role="switch" id="optBlack" aria-describedby="blackHelp"><span><span id="blackText">Turn off the PC's own screen and sound</span>
+          <span class="fine" id="blackHelp">You still see and hear it here. Esc three times at the PC undoes it.</span></span></label>
         <label class="switch" id="soundWrap"><input type="checkbox" role="switch" id="optSound"><span>Sound on this device</span></label>
         <label class="level" for="optVolume"><span>Volume here</span>
           <input type="range" id="optVolume" min="0" max="1" step="0.05" value="1"><output id="optVolumeOut" for="optVolume">100%</output></label>

@@ -25,6 +25,9 @@ if let dir = options.renderMenuIcons {
 if options.curtainCheck {
     exit(CurtainCheck.run())
 }
+if options.muteCheck {
+    exit(MuteCheck.run())
+}
 if options.micCheck {
     exit(MicCheck.run())
 }

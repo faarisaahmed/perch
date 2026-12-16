@@ -636,6 +636,10 @@ export class Session {
         this._presetRates();
         this.hub.captureChanged(this);
         return;
+      case 'hide':
+        // The Mac's own screen black and its speakers off, or back.
+        if (typeof msg.on === 'boolean') this.hub.setHidden?.(this, msg.on);
+        return;
       case 'levels':
         // The owner's sound sliders: the Mac's speakers (0–1) and what is sent here (0–1.5).
         this.hub.setLevels?.(this, {

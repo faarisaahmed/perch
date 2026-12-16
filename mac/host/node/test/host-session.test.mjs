@@ -1146,6 +1146,47 @@ test('lock on disconnect and the privacy curtain: the app is told when the owner
   assert.ok(tail.lastIndexOf('lock') > tail.lastIndexOf('session'), 'locked after the session ended');
 });
 
+test('hide the Mac: one button, off until pressed, for this session; back after a drop, undone at the Mac', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app } = ctx;
+  const { v, end } = await passkey(t, ctx);
+  assert.equal(end.hide.on, false, 'nothing is hidden unless asked');
+  const cmd = (c, since) => app.waitForCommand(x => x.c === c, { since });
+  const status = async (who, ok) => { for (;;) { const m = await who.next(['status']); if (m.hide && ok(m.hide)) return; } };
+  let since = app.commands.length;
+  v.send({ t: 'hide', on: true });
+  assert.equal((await cmd('session', since)).curtain, true);
+  assert.equal((await cmd('audio-levels', since)).speakers, 0);
+  await status(v, h => h.on);
+  const s = (await app.call('state')).settings;
+  assert.equal(s.curtain, false, 'the setting is left alone');
+  assert.equal(s.macSpeakers, 1);
+  // A slider moved meanwhile doesn't bring the speakers back.
+  since = app.commands.length;
+  v.send({ t: 'levels', stream: 1.2, speakers: 0.5 });
+  assert.equal((await cmd('audio-levels', since)).speakers, 0);
+  // Gone and straight back: still hidden, as they believe it is.
+  v.send({ t: 'bye' });
+  await app.waitFor(async () => (await app.call('state')).session === null, { what: 'session over' });
+  since = app.commands.length;
+  const again = await passkey(t, ctx);
+  assert.equal(again.end.hide.on, true);
+  assert.equal(app.commands.slice(since).filter(c => c.c === 'session' && c.active).at(-1).curtain, true);
+  // Esc three times at the Mac: the screen is back already; the sound comes back with it, and the viewer is told.
+  since = app.commands.length;
+  app.event({ e: 'curtain', up: false, lifted: true });
+  assert.equal((await cmd('audio-levels', since)).speakers, 0.5);
+  await status(again.v, h => !h.on);
+  // Junk is ignored.
+  since = app.commands.length;
+  again.v.send({ t: 'hide', on: 'yes' });
+  again.v.send({ t: 'hide', on: true });
+  await cmd('session', since);
+  // A screen that could not be blacked out is never called hidden without saying so.
+  app.event({ e: 'curtain', up: false, requested: true });
+  await status(again.v, h => h.on && h.failed);
+});
+
 test('guest link: watch only, alongside the owner or alone; ends when stopped or when it runs out', async (t) => {
   const ctx = await pairedHost(t, { streamAlways: true });
   const { app } = ctx;

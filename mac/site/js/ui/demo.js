@@ -92,6 +92,7 @@ export function startDemo(app) {
     displays: DISPLAYS, quality: 'balanced', audio: params.get('sound') === 'blocked', input: params.get('viewonly') !== '1',
     locked: params.get('locked') === '1',
     levels: { speakers: 1, stream: 1, speakersAvailable: true },
+    hide: { on: false, sound: params.get('hidesound') !== '0' },
     // ?update=<version> (&restart=1): the Mac offers an update, as a real one does when a newer Perch is out.
     ...(params.get('update') ? { update: { version: params.get('update'), ...(params.get('restart') === '1' ? { restart: true } : {}) } } : {}),
   };
@@ -103,7 +104,7 @@ export function startDemo(app) {
   let shown = null;
   const session = {
     stream,
-    caps: ['window', 'textfocus', 'clipboard', 'clipimg', 'levels', 'pinch'],
+    caps: ['window', 'textfocus', 'clipboard', 'clipimg', 'levels', 'hide', 'pinch'],
     controlBacklog: () => 0,
     clipboard: 'Text copied on the demo Mac',
     onmessage: () => {},
@@ -117,6 +118,11 @@ export function startDemo(app) {
         shown = null;
         setSize(display);
         setTimeout(() => this.onmessage({ t: 'status', width: display.width, height: display.height, window: null }), 50);
+      }
+      if (m.t === 'hide') {
+        // ?hide=fails: a Mac whose screen can't be blacked out.
+        ready.hide = { ...ready.hide, on: m.on, ...(params.get('hide') === 'fails' && m.on ? { failed: true } : { failed: undefined }) };
+        setTimeout(() => this.onmessage({ t: 'status', hide: { ...ready.hide } }), 30);
       }
       if (m.t === 'levels') {
         // As the Mac does: keep them, and say back what they are now.

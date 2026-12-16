@@ -321,6 +321,11 @@ that level) and what is sent (0–1.5, soft-limited). Saved as the `macSpeakers`
 `status` carry `levels: {speakers, stream, speakersAvailable}` (`speakersAvailable`: the Mac has the tap, macOS
 14.2+), and Macs that understand it list `levels` in the offer's `caps`.
 
+viewer → Mac (owner only): `{t:"hide", on}` — the Mac's own screens black (the privacy curtain) and its speakers off, or
+back, for this session only: the settings stay as they are. `ready` and `status` carry `hide: {on, sound, failed?}`
+(`sound`: the speakers can be turned off there; `failed`: the screens could not be). Kept if the owner is back within
+five minutes, as after a dropped connection; Esc three times at the Mac ends it. Offered as `hide` in `caps`.
+
 viewer → Mac: `{t:"quality", preset}` (`smooth | balanced | sharp`; `fast`, the old name of `smooth`, is still accepted), `{t:"display", id}`, `{t:"keyframe"}`, `{t:"view", edge}` (the longest edge
 of the picture on the viewer's screen in device pixels, for Macs with `view` in `caps`: the Mac never sends a bigger
 picture than that), `{t:"ping", n, ts}`, `{t:"bye"}`.

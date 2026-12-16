@@ -286,7 +286,9 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .menu .btn[disabled] { opacity: .45; }
 .menu .btn[aria-pressed="true"] { background: rgba(45, 212, 191, .22); border-color: #2dd4bf; color: #5eead4; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; font-weight: 600; cursor: pointer; }
-.check input { width: 22px; height: 22px; accent-color: #2dd4bf; }
+.check input { flex: none; width: 22px; height: 22px; accent-color: #2dd4bf; }
+.menu > * { flex-shrink: 0; } /* two-line labels keep their height */
+#blackHelp { display: block; font-weight: 400; margin: 0; }
 .check[hidden], .menu .fine[hidden] { display: none; }
 /* On a phone the quality and display pickers live here, not in the toolbar (viewer.js moves them). */
 .menu .tb-select { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; font-weight: 600; }
@@ -421,6 +423,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .viewer.touch .demolog { right: 82px; }
 
 @media (max-width: 640px) {
+  .tb-black { display: none; } /* in the More menu there */
   .tb-mac { max-width: 120px; padding-right: 4px; }
   .screen .lead { font-size: 1rem; }
 }
