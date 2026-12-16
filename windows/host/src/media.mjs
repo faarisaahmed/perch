@@ -62,6 +62,8 @@ export const STEADY_LOSS_MS = 3000;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
 const PROVEN_SHARE = 0.7; // see noteProven
+export const PROOF_BYTES = 4096; // a picture smaller than this says nothing about the link
+const MEASURE_KBPS = 1600; // paced as for this bitrate at least (Pacer sends 2.5 times as fast), while finding out
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
 // The viewer's "The connection is slow" note follows `link`, which only changes once the link has looked slow (or
 // fine again) for this long: one Wi-Fi hiccup is not a slow connection, and flashing the note for it was misleading.
@@ -266,8 +268,8 @@ export class BitrateController {
     this._set(this.startHint);
   }
 
-  // While going by the viewer's memory of a poor link: pictures have just got through at `kbps` (over the relay, from their
-  // acks), so it is better today. Start from PROVEN_SHARE of that, at most where a session without a memory starts
+  // While going by the viewer's memory of a poor link: pictures have just got through at `kbps` (from their acks over the
+  // relay, from an echo behind them over WebRTC: MediaSender._measure), so it is better today. Start from PROVEN_SHARE of that, at most where a session without a memory starts
   // (`cautious`), and climb on as one does. A memory of 300 kbit/s, left by a bad patch of Wi-Fi, took 20 to 32 seconds to
   // climb out of, on a link with nothing wrong, in 7 of 14 sessions that had one (host.log, December 2026).
   noteProven(kbps, cautious) {
@@ -859,8 +861,8 @@ const LATE_TICK_MS = 20; // the most of a late tick that is made up for
 // because a late frame is worth less than a fresh one. A keyframe at the head of the queue gets extra time for its
 // own size, so a big keyframe on a slow link is not dropped over and over.
 export class Pacer {
-  constructor({ rateKbps, send, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300 }) {
-    Object.assign(this, { rateKbps, send, onOverflow, now, tickMs, burst, maxQueueMs });
+  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300 }) {
+    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs });
     this.queue = [];   // frames: {packets, next, bytes, keyframe, at, ts}
     this.tokens = 0;   // bytes we may still send now
     this.last = now();
@@ -912,7 +914,7 @@ export class Pacer {
       const p = f.packets[f.next++];
       this.tokens -= p.payload.length;
       try { this.send(p, f); } catch {}
-      if (f.next >= f.packets.length) this.queue.shift();
+      if (f.next >= f.packets.length) { this.queue.shift(); this.onSent(f); }
     }
     if (!this.queue.length && this.timer) {
       clearInterval(this.timer);
@@ -978,12 +980,15 @@ export function rttOf(report, ntp = ntpNow()) {
 // One per viewer session. Nothing goes out until start() (called once the viewer has signed in).
 export class MediaSender {
   constructor({ video, audio, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {},
-    now = () => Date.now() }) {
+    echo = null, now = () => Date.now() }) {
     this.video = video;   // werift RTCRtpSender (or anything with sendRtp, ssrc and the feedback events)
     this.audio = audio;
     this.log = log;
     this.onKeyframe = onKeyframe;
     this.now = now;
+    this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
+    this.echoing = null;  // the one on its way: { n, at, bytes, from }
+    this.stillPoor = false; // the last one said the link is no better than remembered
     this.enabled = false;
     this.waitingForKeyframe = true;
     this.lastKeyframeAsk = -Infinity;
@@ -1002,8 +1007,12 @@ export class MediaSender {
       onHold: why => this.log?.info(`bitrate held at ${this.bitrate.target} kbit/s (${why}; sending ${Math.round(this.sentKbps() ?? 0)})`),
     });
     this.pacer = new Pacer({
-      rateKbps: () => this.bitrate.target,
-      send: (p, f) => this._sendVideoPacket(p, f),
+      // (The first pictures of a session going by a poor link remembered are sent faster than that: they are what tells
+      // whether the link is still poor, see _measure. Until one says it is: on a 600 kbit/s link each big picture after it,
+      // sent at 4 Mbit/s, filled the buffer, and the picture stood still for 2.6 s in 20 instead of 0.8.)
+      rateKbps: () => (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease && !this.stillPoor ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
+      send: (p, f) => { f.sentFrom ??= this.now(); this._sendVideoPacket(p, f); },
+      onSent: f => this._measure(f),
       onOverflow: (freshKeyframe) => {
         this.droppedAt = now();
         if (freshKeyframe) return;
@@ -1037,6 +1046,26 @@ export class MediaSender {
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
     this.askKeyframe('session started');
+  }
+
+  // While going by the viewer's memory of a poor link: a message right behind a picture big enough to tell comes back once
+  // the picture is through, so the link carries at least the picture in that time (over the relay, the acks say it).
+  _measure(f) {
+    if (!this.echo || !this.bitrate.ceilingHinted || this.bitrate.lastDecrease || f.bytes < PROOF_BYTES) return;
+    const t = this.now();
+    if (this.echoing && t - this.echoing.at < 1000) return;
+    this.echoing = { n: (this.echoing?.n ?? 0) + 1, at: t, bytes: f.bytes, from: f.sentFrom };
+    this.echo(this.echoing.n);
+  }
+
+  noteEcho(n) {
+    const e = this.echoing;
+    if (!e || e.n !== n || e.done) return;
+    e.done = true;
+    e.at = -Infinity; // the next may go at once
+    const before = this.bitrate.target;
+    this.bitrate.noteProven(e.bytes * 8 / Math.max(1, this.now() - e.from), this.bitrate.preset.kbps);
+    this.stillPoor = this.bitrate.target <= before;
   }
 
   setQuality(name) {

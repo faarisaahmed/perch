@@ -324,6 +324,10 @@ viewer → Mac: `{t:"quality", preset}` (`smooth | balanced | sharp`; `fast`, th
 of the picture on the viewer's screen in device pixels, for Macs with `view` in `caps`: the Mac never sends a bigger
 picture than that), `{t:"ping", n, ts}`, `{t:"bye"}`.
 
+Mac → viewer: `{t:"echo", n}`, sent over WebRTC right behind a big picture while the session goes by a poor link the
+viewer remembers; the viewer sends it straight back (a viewer that doesn't know it ignores it). The time it takes says how
+fast the picture got through.
+
 For Macs with `window` in `caps` (never for guests): `{t:"windows"}` asks which windows are on screen (answered with
 `{t:"windows", list: [{id, app, title, width, height}]}`, front to back, sizes in points);
 `{t:"window", id}` shows only that window, `id: null` the whole display again; `{t:"fit", w, h}` reshapes the window

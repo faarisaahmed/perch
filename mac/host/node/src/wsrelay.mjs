@@ -11,7 +11,7 @@ import {
   fromUtf8, readAck,
 } from '../../../site/js/shared/wsrelay.js';
 import { QUALITY, DEFAULT_QUALITY } from '../../../site/js/shared/proto.js';
-import { BitrateController, STALL_MS, RTT_WINDOW_MS } from './media.mjs';
+import { BitrateController, STALL_MS, RTT_WINDOW_MS, PROOF_BYTES } from './media.mjs';
 import { NearRooms, roomName } from './rooms.mjs';
 
 const PEER_TIMEOUT_MS = 20000;       // from opening the relay WebSocket to the viewer being there
@@ -42,7 +42,6 @@ const SOUND_LATE_MS = 1000;
 // brought 60 frames no sooner: the wait for four good readings (FpsGovernor) sets that (latency.bench.mjs
 // PERCH_BENCH_RELAY, December 2026).
 const RELAY_START_KBPS = 3000;
-const PROOF_BYTES = 4096;            // less than this says nothing about the link (_proven)
 const JUDGE_MS = 500;
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
 // How long one look at which relay is up is trusted, and how old it gets before the next look (keepPick, every half minute),

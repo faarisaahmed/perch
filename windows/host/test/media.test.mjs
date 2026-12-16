@@ -1390,3 +1390,46 @@ test('over the relay, a verdict proved wrong at once is not repeated for a while
   for (; t <= 63_000; t += 500) b.onReport({ fractionLost: 0, rtt: 0.24 + (t - 60_000) / 10_000 });
   assert.ok(b.noiseRest > 60_000 + 55_000, `the second time, four times as long (${b.noiseRest})`);
 });
+
+test('a poor link remembered from last time is let go of over WebRTC too: an echo behind a picture says how fast it got through', async () => {
+  const echoes = [];
+  const video = fakeSender(1111);
+  const key = bytes => ({ keyframe: true, ptsUs: 0, data: Buffer.concat([Buffer.from([0, 0, 0, 1, 0x65]), Buffer.alloc(bytes, 7)]) });
+  const m = new MediaSender({ video, quality: 'balanced', echo: n => echoes.push(n) });
+  m.start();
+  m.pushVideo(key(9000));
+  await new Promise(r => setTimeout(r, 100));
+  assert.deepEqual(echoes, [], 'not without a memory to check');
+  m.bitrate.startFrom(300);
+  assert.equal(m.bitrate.target, 300);
+  m.pushVideo(key(2000));
+  await new Promise(r => setTimeout(r, 60));
+  assert.deepEqual(echoes, [], 'too small to say anything');
+  m.pushVideo(key(12000));
+  await new Promise(r => setTimeout(r, 150));
+  assert.deepEqual(echoes, [1], 'one, after the whole picture');
+  m.noteEcho(7);
+  assert.equal(m.bitrate.target, 300, 'not one of ours');
+  assert.equal(m.pacer.rateKbps(), 1600, 'sent fast enough to tell');
+  m.echoing.from = m.now() - 40; // 96 kbit in 40 ms
+  m.noteEcho(1);
+  const after = m.bitrate.target;
+  assert.ok(after > 1400 && after < 1900, `70% of what got through: ${after}`);
+  m.echoing.from = m.now() - 1;
+  m.noteEcho(1);
+  assert.equal(m.bitrate.target, after, 'each counts once');
+  m.bitrate.lastDecrease = m.now();
+  m.pushVideo(key(12000));
+  await new Promise(r => setTimeout(r, 150));
+  assert.deepEqual(echoes, [1], 'nor after a cut: then the link has spoken');
+  m.stop();
+  const p = new MediaSender({ video: fakeSender(1), quality: 'balanced', echo: n => echoes.push(n) });
+  p.start();
+  p.bitrate.startFrom(300);
+  p.pushVideo(key(12000));
+  await new Promise(r => setTimeout(r, 150));
+  p.echoing.from = p.now() - 400;
+  p.noteEcho(1);
+  assert.deepEqual([p.bitrate.target, p.pacer.rateKbps()], [300, 300], 'as poor as it was: nothing is sent faster from here');
+  p.stop();
+});

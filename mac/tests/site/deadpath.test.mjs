@@ -57,3 +57,22 @@ test('a direct attempt that hears nothing back goes by the Worker relay after 5 
   assert.equal(unknown.conn.closed, false, 'stats that don\'t say: the full wait, as before');
   slow.conn.close(); unknown.conn.close();
 });
+
+test('a message the computer sends to be sent straight back is, and no one else sees it', () => {
+  const conn = new Connection({ route: 'backup', brokers: [], log: () => {} });
+  const sent = [], seen = [];
+  conn.send = m => sent.push(m);
+  conn.onmessage = m => seen.push(m);
+  conn.live = true;
+  conn._dispatch({ t: 'echo', n: 3 });
+  conn._dispatch({ t: 'status' });
+  assert.deepEqual([sent, seen], [[{ t: 'echo', n: 3 }], [{ t: 'status' }]]);
+});
+
+test('a connection the page finds dead ends as lost, so it comes back', async () => {
+  const conn = new Connection({ route: 'backup', brokers: [], log: () => {} });
+  const ended = new Promise(r => { conn.onclose = r; });
+  conn.live = true;
+  conn.lost();
+  assert.equal((await ended).kind, 'lost');
+});

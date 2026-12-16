@@ -228,7 +228,7 @@ export class Connection {
       } catch (e) {
         // Wrong (the password): say so to the Mac, which frees the place this sign-in held, and stop before connecting.
         await this.rdv.send(topic, key, { t: 'cancel', sid: this.sid, reason: e?.kind ?? 'cancelled' }).catch(() => {});
-        throw this._fail(e instanceof PerchError ? e : new PerchError('unexpected', { message: e?.message }));
+        throw this._fail(e instanceof RoostError ? e : new RoostError('unexpected', { message: e?.message }));
       }
     } : null;
 
@@ -610,6 +610,8 @@ export class Connection {
   }
 
   _dispatch(msg) {
+    // Sent right behind a picture: sent straight back, it tells the PC how fast the picture got through.
+    if (msg.t === 'echo') { this.send(msg); return; }
     const w = this.waiters.find(x => x.types.includes(msg.t));
     if (w) {
       this.waiters = this.waiters.filter(x => x !== w);
@@ -635,7 +637,7 @@ export class Connection {
 
   // The page found the connection dead before the browser did (no answer after coming back to it: viewer _probe).
   lost() {
-    if (!this.closed) this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc'));
+    if (!this.closed) this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc'));
   }
 
   // A direct attempt that hears nothing back at all (deadpath.js) goes by the PC's Worker relay after NO_REPLY_MS,

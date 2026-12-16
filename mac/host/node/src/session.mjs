@@ -471,6 +471,7 @@ export class Session {
       log: this.log,
       onKeyframe: () => this.hub.keyframe(this),
       onBitrate: kbps => this.hub.bitrate(this, kbps),
+      echo: this.guest ? null : n => this._send({ t: 'echo', n }),
     };
     // Over the Worker relay, whole frames go over the WebSocket instead of RTP (wsrelay.mjs).
     this.media = this.peer.createMediaSender ? this.peer.createMediaSender(mediaOptions)
@@ -623,6 +624,7 @@ export class Session {
       case 'ping':
         if (Number.isFinite(msg.n) && Number.isFinite(msg.ts)) this._send({ t: 'pong', n: msg.n, ts: msg.ts });
         return;
+      case 'echo': this.media.noteEcho?.(msg.n); return;
       case 'quality':
         if (typeof msg.preset !== 'string' || !Object.hasOwn(QUALITY, msg.preset) || msg.preset === this.quality) return;
         this.quality = msg.preset;

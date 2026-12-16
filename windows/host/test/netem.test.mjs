@@ -12,17 +12,19 @@ test('netem: parsed only in test mode, and a bad spec is refused', () => {
   assert.equal(parseNetem(''), null);
 });
 
-test('netem: a slow link queues packets behind each other, drops past its buffer, and keeps order', async () => {
+test('netem: a slow link queues packets behind each other, drops past its buffer, and keeps order', t => {
+  // A pretend clock: by the real one, a busy CI machine was 20 ms late and stopped a release (December 2026).
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ms = 0;
   const got = [];
-  const t0 = performance.now();
-  const send = netemSend(d => { got.push([d[0], performance.now() - t0]); }, parseNetem('rate=800,queue=100,delay=5,jitter=3'));
+  const send = netemSend(d => { got.push([d[0], ms]); }, parseNetem('rate=800,queue=100,delay=5,jitter=3'), { now: () => ms });
   // 20 packets of 1000 bytes on an 800 kbit/s link: 10 ms each, so the buffer (100 ms) holds about ten.
   for (let i = 0; i < 20; i++) send(Buffer.alloc(1000, i));
-  await new Promise(r => setTimeout(r, 250));
-  assert.ok(send.stats.dropped >= 8 && send.stats.dropped <= 10, `dropped ${send.stats.dropped}`);
-  assert.deepEqual(got.map(g => g[0]), [...got.map(g => g[0])].sort((a, b) => a - b), 'in order');
+  while (ms < 250) { ms++; t.mock.timers.tick(1); }
+  assert.equal(send.stats.dropped, 9);
+  assert.deepEqual(got.map(g => g[0]), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 'in order');
   const last = got.at(-1)[1];
-  assert.ok(last >= 100 && last < 140, `the last one waited its turn: ${last.toFixed(0)} ms`);
+  assert.ok(last >= 114 && last <= 120, `the last one waited its turn: ${last} ms`);
 });
 
 test('netem: a blink loses everything for its length, once (or every blinkEvery ms)', () => {

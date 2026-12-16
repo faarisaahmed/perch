@@ -610,6 +610,8 @@ export class Connection {
   }
 
   _dispatch(msg) {
+    // Sent right behind a picture: sent straight back, it tells the Mac how fast the picture got through.
+    if (msg.t === 'echo') { this.send(msg); return; }
     const w = this.waiters.find(x => x.types.includes(msg.t));
     if (w) {
       this.waiters = this.waiters.filter(x => x !== w);
