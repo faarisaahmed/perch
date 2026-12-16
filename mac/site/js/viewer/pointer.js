@@ -19,8 +19,13 @@ import { MOUSE_SPEED, SCROLL_SPEED } from '../ui/prefs.js';
 // A speed chosen in More (ui/prefs.js), kept to its range; 1 if it's not a number.
 const speed = (v, [lo, hi]) => Math.min(hi, Math.max(lo, Number(v) || 1));
 
-// A pinch on a touchpad zooms on the Mac as a pinch on a Mac trackpad zooms most apps: ⌘+ or ⌘− for each this much
-// (the wheel's pixels: about a quarter bigger or smaller). A pause this long starts a new pinch.
+// A pinch on a touchpad is a pinch on the Mac's trackpad: the page or picture under the pointer zooms smoothly. Browsers
+// make 100 px of wheel of each time it gets e times smaller; no event counts for more than PINCH_MOST of them. After
+// PINCH_END_MS without one, the pinch is over (not sooner: Chrome on a Mac ignores the first half of each new pinch, up to
+// 1.5 times, so fingers resting for a moment shouldn't begin another).
+// A Mac whose Perch is older (no `pinch` in its caps) gets ⌘+ or ⌘− instead, for each PINCH_STEP px (about a quarter
+// bigger or smaller); a pause of PINCH_GAP_MS starts a new pinch.
+const PINCH_PX = 100, PINCH_MOST = 40, PINCH_END_MS = 500;
 const PINCH_STEP = 25, PINCH_GAP_MS = 300;
 
 // Touchpad mode: the Mac's pointer moves this many times as far as the finger, across the picture.
@@ -34,7 +39,7 @@ export class PointerInput {
   // onSwipe(dir, from): a swipe sideways (two fingers on a touchpad, three on a touch screen; +1 next, -1 previous) or
   // up and down with three fingers ('up', 'down'); `from` is 'pad' or 'touch'. swipesOn(): whether a touchpad's
   // sideways swipe is one (or scrolls). ctrlHeld(): whether Control is down on this keyboard (a pinch on a touchpad
-  // comes as the wheel with Ctrl, but no Ctrl key).
+  // comes as the wheel with Ctrl, but no Ctrl key). pinches(): whether the Mac takes a pinch as one.
   // layout: {get(), pan(p)}: the picture's shape and where a "fill" picture has slid to (coords.js), and sliding it.
   // onEdge(pos, push, locked): every mouse or pen position (0..1), for the edge flip (displays.js); `push` is how far a
   // captured mouse tried to go past the picture's edge. It may answer a new position for a captured mouse (where it
@@ -43,11 +48,11 @@ export class PointerInput {
   // that click, nor its release.
   constructor({ surface, video, session, view, size, enabled = () => true, onActivity = () => {}, touchpad = () => false,
     onSwipe = () => {}, swipesOn = () => false, layout = { get: () => FIT, pan: () => {} }, mouseSpeed = () => 1, onEdge = () => null,
-    claimDown = () => false, scrollSpeed = () => 1, ctrlHeld = () => false }) {
+    claimDown = () => false, scrollSpeed = () => 1, ctrlHeld = () => false, pinches = () => false }) {
     // mouseSpeed(): how far a captured mouse moves the Mac's pointer, 1 = as far as on this screen.
     // scrollSpeed(): how far scrolling goes on the Mac, 1 = as far as it would on this screen.
     Object.assign(this, { surface, video, session, view, size, enabled, onActivity, touchpad, onSwipe, swipesOn, layout, mouseSpeed, onEdge,
-      claimDown, scrollSpeed, ctrlHeld });
+      claimDown, scrollSpeed, ctrlHeld, pinches });
     this.pinch = { sum: 0, last: -Infinity };
     this.swipe = new SwipeDetector();
     this.clicks = new ClickCounter();
@@ -83,7 +88,17 @@ export class PointerInput {
     on(s, 'wheel', e => this._wheel(e), { passive: false });
     on(s, 'contextmenu', e => e.preventDefault());
     // Safari's own pinch-to-zoom of the whole page would fight the local zoom.
-    on(s, 'gesturestart', e => e.preventDefault());
+    on(s, 'gesturestart', e => { e.preventDefault(); this.safariScale = 1; });
+    // On a laptop, Safari reports a touchpad's pinch only this way (on an iPhone or iPad these are fingers on the
+    // screen, handled as touches).
+    on(s, 'gesturechange', e => {
+      e.preventDefault();
+      if (navigator.maxTouchPoints > 0 || !this.enabled() || !this.pinches() || !(e.scale > 0)) return;
+      this.onActivity(e);
+      this._pinchBy(e.scale / (this.safariScale || 1) - 1, this.pos(e));
+      this.safariScale = e.scale;
+    });
+    on(s, 'gestureend', e => { e.preventDefault(); this._pinchOver(); });
     on(s, 'dragstart', e => e.preventDefault());
     on(document, 'pointerlockchange', () => {
       this.locked = document.pointerLockElement === s;
@@ -122,6 +137,7 @@ export class PointerInput {
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
     this.listeners = [];
     clearTimeout(this.wheelTimer);
+    clearTimeout(this.pinchTimer);
     clearTimeout(this.moveTimer);
     clearTimeout(this.gestureTimer);
   }
@@ -216,7 +232,7 @@ export class PointerInput {
     e.preventDefault();
     this.onActivity(e);
     const { dx, dy } = wheelPixels(e, { pageWidth: this.surface.clientWidth, pageHeight: this.surface.clientHeight });
-    if (e.ctrlKey && !this.ctrlHeld()) return this._pinch(dy, e.timeStamp);
+    if (e.ctrlKey && !this.ctrlHeld()) return this._pinch(dy, e);
     // Not a mouse wheel's notches (whole lines or pages) and not Shift+wheel: a touchpad, where sideways is a swipe.
     if (e.deltaMode === 0 && !e.shiftKey && this.swipesOn()) {
       const r = this.swipe.wheel(dx, dy, e.timeStamp);
@@ -227,9 +243,29 @@ export class PointerInput {
     this._scroll(dx, dy, p);
   }
 
-  // A pinch on a touchpad (fingers apart: dy below 0): ⌘+ (⌘=) to zoom in, ⌘− to zoom out, a step at a time.
-  _pinch(dy, t) {
-    const p = this.pinch;
+  _pinchBy(dz, at) {
+    const by = Math.round(dz * 10000) / 10000;
+    if (!by) return;
+    this._flushMove();
+    this.pinchAt = { x: at.x, y: at.y };
+    this.session.sendInput({ t: 'z', dz: by, ...this.pinchAt });
+    clearTimeout(this.pinchTimer);
+    this.pinchTimer = setTimeout(() => this._pinchOver(), PINCH_END_MS);
+  }
+
+  _pinchOver() {
+    clearTimeout(this.pinchTimer);
+    if (!this.pinchAt) return;
+    this.session.sendInput({ t: 'z', dz: 0, end: true, ...this.pinchAt });
+    this.pinchAt = null;
+  }
+
+  // A pinch on a touchpad (fingers apart: dy below 0). For an older Perch: ⌘+ (⌘=) to zoom in, ⌘− to zoom out.
+  _pinch(dy, e) {
+    if (this.pinches()) {
+      return this._pinchBy(Math.exp(-Math.min(PINCH_MOST, Math.max(-PINCH_MOST, dy)) / PINCH_PX) - 1, this.pos(e));
+    }
+    const p = this.pinch, t = e.timeStamp;
     if (t - p.last > PINCH_GAP_MS) p.sum = 0;
     p.last = t;
     p.sum -= dy;

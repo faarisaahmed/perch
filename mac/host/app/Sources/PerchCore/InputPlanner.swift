@@ -12,6 +12,9 @@ public enum MouseButton: Int {
     case left = 0, middle = 1, right = 2
 }
 
+/// The parts of a trackpad gesture, as IOKit numbers them in the event (IOHIDEventPhaseBits).
+public enum GesturePhase: Int64 { case began = 1, changed = 2, ended = 4 }
+
 /// CGEventFlags bits, as plain numbers so plans stay simple values.
 public enum EventFlags {
     public static let capsLock: UInt64 = 0x0001_0000
@@ -49,6 +52,8 @@ public struct PlannedEvent: Equatable {
         case flagsChanged(UInt16, down: Bool)
         /// Text typed as Unicode, at most 20 UTF-16 units (the most one keyboard event can carry).
         case text(String)
+        /// A pinch on a trackpad: how much bigger (0.02: 2%) since the last one, and which part of the pinch it is.
+        case magnify(Double, GesturePhase)
         /// One of the Mac's special keys (volume, brightness, media), pressed or let go: an NX key type.
         case system(Int32, down: Bool)
     }
@@ -89,6 +94,8 @@ public struct PlannedEvent: Equatable {
             return ["type": "\(Self.name(b))MouseUp", "button": b.rawValue, "x": x, "y": y, "click": clickState, "flags": flags]
         case .scroll(let w1, let w2):
             return ["type": "scrollWheel", "wheel1": Int(w1), "wheel2": Int(w2), "x": x, "y": y, "flags": flags]
+        case .magnify(let by, let phase):
+            return ["type": "magnify", "by": by, "phase": "\(phase)", "x": x, "y": y, "flags": flags]
         case .keyDown(let k, let rep):
             return ["type": "keyDown", "keyCode": Int(k), "repeat": rep, "flags": flags]
         case .keyUp(let k):
@@ -119,12 +126,15 @@ public final class InputPlanner {
     /// Fractions of a pixel left over from earlier scrolls (phones and trackpads send fractional deltas).
     private var scrollRemainder = (x: 0.0, y: 0.0)
 
+    /// A pinch has begun and not ended.
+    private var pinching = false
+
     public static let maxText = 256
     public static let maxClicks = 10
 
     public init(bounds: CGRect) { self.bounds = bounds }
 
-    public var isHoldingAnything: Bool { !heldButtons.isEmpty || !heldKeys.isEmpty }
+    public var isHoldingAnything: Bool { !heldButtons.isEmpty || !heldKeys.isEmpty || pinching }
 
     public func plan(_ msg: [String: Any]) -> [PlannedEvent] {
         guard let t = JSONValue.string(msg["t"]) else { return [] }
@@ -132,6 +142,7 @@ public final class InputPlanner {
         case "m": return planMove(msg)
         case "b": return planButton(msg)
         case "w": return planScroll(msg)
+        case "z": return planPinch(msg)
         case "k": return planKey(msg)
         case "txt": return planText(msg)
         case "rel": return releaseAll()
@@ -145,6 +156,7 @@ public final class InputPlanner {
     public func releaseAll() -> [PlannedEvent] {
         var out: [PlannedEvent] = []
         let p = cursor ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        if pinching { pinching = false; out.append(PlannedEvent(.magnify(0, .ended), point: p, flags: currentFlags)) }
         for b in heldButtons.reversed() {
             out.append(PlannedEvent(.up(b), point: p, clickState: 1, flags: currentFlags))
         }
@@ -237,6 +249,24 @@ public final class InputPlanner {
         scrollRemainder = (x: tx - w2, y: ty - w1)
         if w1 != 0 || w2 != 0 {
             out.append(PlannedEvent(.scroll(wheel1: Int32(w1), wheel2: Int32(w2)), point: p, flags: currentFlags))
+        }
+        return out
+    }
+
+    /// A pinch on the viewer's touchpad, passed on as one on a trackpad here: the app under the pointer zooms its page,
+    /// picture or map smoothly, around the pointer. It begins with the first message and ends with one that says so.
+    private func planPinch(_ msg: [String: Any]) -> [PlannedEvent] {
+        guard let p = point(msg) else { return [] }
+        let by = min(max(JSONValue.number(msg["dz"]) ?? 0, -0.5), 1), end = JSONValue.bool(msg["end"]) == true
+        var out: [PlannedEvent] = []
+        if by != 0 {
+            moveIfNeeded(to: p, into: &out)
+            if !pinching { pinching = true; out.append(PlannedEvent(.magnify(0, .began), point: p, flags: currentFlags)) }
+            out.append(PlannedEvent(.magnify(by, .changed), point: p, flags: currentFlags))
+        }
+        if end && pinching {
+            pinching = false
+            out.append(PlannedEvent(.magnify(0, .ended), point: cursor ?? p, flags: currentFlags))
         }
         return out
     }
@@ -394,6 +424,18 @@ public final class InputPoster {
         case .scroll(let w1, let w2):
             guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                    wheel1: w1, wheel2: w2, wheel3: 0) else { return [] }
+            ev.location = e.point
+            return [apply(ev, e.flags)]
+        case .magnify(let by, let phase):
+            // What a trackpad's driver sends for a pinch: a gesture event (NSEventTypeGesture, 29) of the zoom kind
+            // (kIOHIDEventTypeZoom, 8), with its amount and phase in fields CoreGraphics has no public names for.
+            // AppKit gives it to apps as a .magnify event (the self-test checks that it still does).
+            guard let ev = CGEvent(source: source), let type = CGEventType(rawValue: 29), let kind = CGEventField(rawValue: 110),
+                  let amount = CGEventField(rawValue: 113), let phaseField = CGEventField(rawValue: 132) else { return [] }
+            ev.type = type
+            ev.setIntegerValueField(kind, value: 8)
+            ev.setDoubleValueField(amount, value: by)
+            ev.setIntegerValueField(phaseField, value: phase.rawValue)
             ev.location = e.point
             return [apply(ev, e.flags)]
         case .keyDown(let k, let rep):

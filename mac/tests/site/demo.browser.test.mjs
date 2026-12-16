@@ -420,10 +420,28 @@ test('desktop: mouse moves, clicks, double clicks, right clicks and scrolling', 
   await page.close();
 });
 
-test('touchpad pinch: ⌘+ and ⌘− on the Mac, a step at a time; Ctrl held on the keyboard still scrolls', async () => {
+test('touchpad pinch: a pinch on the Mac, and no keys', async () => {
   const page = await openPage(stack, demoUrl());
   await ready(page);
   await floatingBar(page);
+  const n = await count(page);
+  for (const dy of [-10, -10, 5]) {
+    await page.eval(`document.getElementById('surface').dispatchEvent(new WheelEvent('wheel',
+      { bubbles: true, cancelable: true, clientX: 640, clientY: 400, deltaY: ${dy}, ctrlKey: true }))`);
+  }
+  await page.waitFor(`window.__perch.demoMessages.slice(${n}).some(m => m.t === 'z' && m.end)`, { what: 'the end of the pinch' });
+  const sent = await messages(page, n);
+  assert.deepEqual(sent.filter(m => m.t === 'z').map(m => m.dz), [0.1052, 0.1052, -0.0488, 0]);
+  assert.equal(sent.filter(m => m.t === 'k' || m.t === 'w').length, 0, 'no keys, no scrolling');
+  assert.deepEqual(page.problems(), []);
+  await page.close();
+});
+
+test('touchpad pinch on an older Perch: ⌘+ and ⌘− on the Mac, a step at a time; Ctrl held on the keyboard still scrolls', async () => {
+  const page = await openPage(stack, demoUrl());
+  await ready(page);
+  await floatingBar(page);
+  await page.eval(`window.__perch.demoSession.caps = window.__perch.demoSession.caps.filter(c => c !== 'pinch')`);
   const wheel = (dy, ctrl) => page.eval(`document.getElementById('surface').dispatchEvent(new WheelEvent('wheel',
     { bubbles: true, cancelable: true, clientX: 640, clientY: 400, deltaY: ${dy}, ctrlKey: ${ctrl} }))`);
   const keys = list => list.filter(m => m.t === 'k').map(m => `${m.c}${m.d ? '↓' : '↑'}`);

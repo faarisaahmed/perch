@@ -294,6 +294,15 @@ enum SelfTest {
         for _ in 0..<3 { fractional += p.plan(["t": "w", "dx": 0, "dy": 0.4, "x": 0.3, "y": 0.3]) }
         check("input: fractional scrolls add up", fractional.map(\.kind) == [.scroll(wheel1: -1, wheel2: 0)], "\(fractional)")
 
+        e = p.plan(["t": "z", "dz": 0.1, "x": 0.3, "y": 0.3]) + p.plan(["t": "z", "dz": 0.05, "x": 0.3, "y": 0.3])
+            + p.plan(["t": "z", "dz": 0, "end": true, "x": 0.3, "y": 0.3])
+        check("input: a pinch begins, changes and ends", e.map(\.kind) == [.magnify(0, .began), .magnify(0.1, .changed), .magnify(0.05, .changed), .magnify(0, .ended)], "\(e)")
+        check("input: nothing to end without a pinch", p.plan(["t": "z", "dz": 0, "end": true, "x": 0.3, "y": 0.3]).isEmpty)
+        _ = p.plan(["t": "z", "dz": 0.1, "x": 0.3, "y": 0.3])
+        check("input: rel ends a pinch", p.releaseAll().map(\.kind) == [.magnify(0, .ended)] && !p.isHoldingAnything)
+        let magnify = InputPoster().events(for: PlannedEvent(.magnify(0.125, .changed), point: CGPoint(x: 580, y: 320))).first.flatMap { NSEvent(cgEvent: $0) }
+        check("input: macOS takes it for a trackpad's pinch", magnify?.type == .magnify && magnify?.phase == .changed && abs((magnify?.magnification ?? 0) - 0.125) < 0.001, "\(String(describing: magnify))")
+
         e = p.plan(["t": "k", "c": "KeyA", "k": "A", "d": true, "m": 9])
         check("input: key with Shift+Command bitmask", e == [PlannedEvent(.keyDown(0, autorepeat: false), flags: EventFlags.shift | EventFlags.command)], "\(e)")
         e = p.plan(["t": "k", "c": "KeyA", "k": "A", "d": true, "m": 9])

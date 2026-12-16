@@ -74,7 +74,7 @@ export function startDemo(app) {
   app.demoMessages = messages;
   const log = (channel, m) => {
     messages.push({ channel, ...m });
-    if (m.t === 'm' || m.t === 'b' || m.t === 'w') last = { x: m.x, y: m.y };
+    if (m.t === 'm' || m.t === 'b' || m.t === 'w' || m.t === 'z') last = { x: m.x, y: m.y };
     if (m.t === 'b' && m.d) clicks.push({ x: m.x, y: m.y, b: m.b, t: performance.now() });
     // Pointer moves come many times a second: show only the latest one, at the top.
     let li = m.t === 'm' ? list.querySelector('li.move') : null;
@@ -103,7 +103,7 @@ export function startDemo(app) {
   let shown = null;
   const session = {
     stream,
-    caps: ['window', 'textfocus', 'clipboard', 'clipimg', 'levels'],
+    caps: ['window', 'textfocus', 'clipboard', 'clipimg', 'levels', 'pinch'],
     controlBacklog: () => 0,
     clipboard: 'Text copied on the demo Mac',
     onmessage: () => {},

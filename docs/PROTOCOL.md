@@ -378,6 +378,7 @@ having arrived:
 | `{t:"m", x, y, dx?, dy?}` | pointer moved; with the viewer's mouse captured (pointer lock), `dx`/`dy` say how far it moved in fractions of the picture (−1..1), passed on as the event's movement even where the position is pinned at the screen's edge. Every move carries its movement in the Quartz event (`mouseEventDeltaX/Y`), which games and 3D apps read |
 | `{t:"b", b, d, x, y, n}` | button `b` (0 left, 1 middle, 2 right) down (`d:true`) or up, `n` = click count |
 | `{t:"w", dx, dy, x, y}` | scroll, DOM `WheelEvent` deltas in CSS pixels (positive `dy` = page moves up) |
+| `{t:"z", dz, x, y, end?}` | a pinch on the viewer's touchpad, for Macs with `pinch` in `caps`: `dz` is how much bigger since the last one (0.02 = 2%, −0.5..1). The first begins the gesture, `end:true` ends it. The app posts it as a trackpad's pinch (AppKit's `.magnify`), so a web page zooms smoothly around the pointer. Older Macs get ⌘+ and ⌘− |
 | `{t:"k", c, k, d, m}` | key: DOM `code` (`"KeyA"`), DOM `key`, down/up, modifiers bitmask (1 shift, 2 ctrl, 4 alt, 8 meta) |
 | `{t:"txt", s}` | typed text (phone keyboards, emoji, IME), at most 256 characters |
 | `{t:"rel"}` | release every held key and button (viewer lost focus) |

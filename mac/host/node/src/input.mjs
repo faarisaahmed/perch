@@ -44,6 +44,12 @@ export function validateInput(msg, channel) {
       if (msg.dx === 0 && msg.dy === 0) return null;
       return { t: 'w', dx: clamp(msg.dx, -MAX_SCROLL, MAX_SCROLL), dy: clamp(msg.dy, -MAX_SCROLL, MAX_SCROLL), x, y };
     }
+    case 'z': {
+      // A pinch on a touchpad: how much bigger since the last one, or that it is over.
+      const x = coord(msg.x), y = coord(msg.y);
+      if (x === null || y === null || !isNum(msg.dz) || (msg.dz === 0 && msg.end !== true)) return null;
+      return { t: 'z', dz: clamp(msg.dz, -0.5, 1), x, y, ...(msg.end === true ? { end: true } : {}) };
+    }
     case 'k': {
       if (typeof msg.c !== 'string' || !CODE_RE.test(msg.c) || typeof msg.d !== 'boolean') return null;
       const k = typeof msg.k === 'string' && msg.k.length <= 32 ? msg.k : '';

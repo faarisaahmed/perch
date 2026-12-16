@@ -103,7 +103,7 @@ export class Viewer {
       enabled, onActivity: activity, touchpad: () => this._touchpad(),
       onSwipe: (dir, from) => this._swipe(dir, from),
       swipesOn: () => this.inputAllowed && this.prefs.get('padSwipe') in SWIPE_ACTIONS && this.prefs.get('padSwipe') !== 'off',
-      ctrlHeld: () => !!this.keys?.ctrlHeld(),
+      ctrlHeld: () => !!this.keys?.ctrlHeld(), pinches: () => !!session.caps?.includes('pinch'),
       mouseSpeed: () => this.prefs.get('mouseSpeed'),
       onEdge: (p, push, locked) => this._edge(p, push, locked),
       claimDown: e => this._captureByClick(e),
