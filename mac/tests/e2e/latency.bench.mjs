@@ -372,6 +372,7 @@ try {
       PERCH_SETUP_PORT: String(setup.port), PERCH_SETUP_KEY: setup.key,
       ...(process.env.PERCH_TEST_NETEM ? { PERCH_TEST_NETEM: process.env.PERCH_TEST_NETEM } : {}),
       ...(process.env.PERCH_SYNTHETIC_BUSY ? { PERCH_SYNTHETIC_BUSY: process.env.PERCH_SYNTHETIC_BUSY } : {}),
+      ...(process.env.PERCH_SYNTHETIC_STILL ? { PERCH_SYNTHETIC_STILL: process.env.PERCH_SYNTHETIC_STILL } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

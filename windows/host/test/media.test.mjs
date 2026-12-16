@@ -2,7 +2,7 @@
 // pacer, bitrate control and the per-session sender.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ResolutionGovernor, ladderAtLeast } from '../src/media.mjs';
+import { ResolutionGovernor, FpsGovernor, ladderAtLeast } from '../src/media.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1580,4 +1580,22 @@ test('picture size: a size that hardly moves on a full link gives way to the nex
   const m = new ResolutionGovernor();
   for (let i = 0; i < 10; i++) m.update(300, 1280, { kbps: 290, fps: 5 });
   assert.equal(m.cap, 640);
+});
+
+test('60 frames a second: one reading with room on a link that never ran out, four on one that has', () => {
+  const g = new FpsGovernor({ min: 30, max: 60, floor: 3000 });
+  assert.equal(g.update(3630, 900, true), undefined, 'no room yet');
+  assert.equal(g.update(4000, 900, true), 60);
+  for (let i = 0; i < 2; i++) g.update(2000, 900, false);
+  assert.equal(g.fps, 30);
+  for (let i = 0; i < 3; i++) assert.equal(g.update(4000, 900, false), undefined);
+  assert.equal(g.update(4000, 900, false), 60);
+  let t = 1000;
+  const b = new BitrateController({ preset: P.balanced, now: () => t });
+  assert.equal(b.unspent, true);
+  b.noteMeasured(2000);
+  assert.equal(b.unspent, false);
+  const h = new BitrateController({ preset: P.balanced, now: () => t });
+  h.startFrom(1500);
+  assert.equal(h.unspent, false, 'a poor link remembered is no clean one');
 });

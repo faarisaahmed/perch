@@ -698,8 +698,10 @@ test('which relay is up is looked up ahead of time, so an offer does not wait fo
 
 // A session's first seconds over a pretend relay link: `rate` kbit/s (TCP: everything queues, nothing is lost), `rtt` ms
 // there and back, held back at some moment (`stall`: [from, until]); the viewer acks at most every 200 ms.
-function firstSeconds({ rate = Infinity, rtt = 60, stall = null, hint = 0 }) {
-  let t = 1000, free = 0, due = null, lastAck = -Infinity, cutAt = 0, held = 0, roomAt = 0;
+// `still`: hardly anything to send after the first picture; `wifi`: up to so many ms late at random (the order kept).
+function firstSeconds({ rate = Infinity, rtt = 60, stall = null, hint = 0, still = false, wifi = 0, seed = 1 }) {
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  let last = 0, t = 1000, free = 0, due = null, lastAck = -Infinity, cutAt = 0, held = 0, roomAt = 0;
   const arriving = [], acks = [];
   const peer = { bufferedAmount: 0, av: true, _send: () => {} };
   const m = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {}, onRoom: () => { roomAt = t - 1000; } });
@@ -709,11 +711,11 @@ function firstSeconds({ rate = Infinity, rtt = 60, stall = null, hint = 0 }) {
   for (let ms = 0; ms < 2500; ms++) {
     t = 1000 + ms;
     if (ms % 33 === 0) {
-      const n = m.totals.videoFrames, bytes = ms === 0 || m.waitingForKeyframe ? 28_000 : Math.round(m.bitrate.target * 1000 / 8 / 30);
+      const n = m.totals.videoFrames, bytes = ms === 0 || m.waitingForKeyframe ? 28_000 : still ? 900 : Math.round(m.bitrate.target * 1000 / 8 / 30);
       m.pushVideo({ keyframe: ms === 0 || m.waitingForKeyframe, ptsUs: ms * 1000, data: new Uint8Array(bytes) });
       if (m.totals.videoFrames > n) {
         free = Math.max(free, t) + bytes * 8 / rate;
-        let at = free + rtt / 2;
+        let at = last = Math.max(last, free + rtt / 2 + wifi * random());
         if (stall && at > stall[0] && at < stall[1]) at = stall[1];
         arriving.push({ at, pts: ms * 1000 });
       } else held += 33;
@@ -745,6 +747,17 @@ test('... and one that carries it, near, far or held up by Wi-Fi for a moment, i
     assert.equal(r.cutAt, 0, JSON.stringify(link));
     assert.ok(r.target >= 3000, JSON.stringify(link));
     assert.ok(r.held <= 330, `${JSON.stringify(link)}: held back ${r.held} ms`);
+  }
+});
+
+test('... and a still screen on Wi-Fi that holds its small pictures up is not taken for a slow link', () => {
+  for (let seed = 1; seed <= 200; seed++) {
+    const r = firstSeconds({ rate: 50000, rtt: 45, still: true, wifi: 160, seed });
+    assert.equal(r.cutAt, 0, `seed ${seed}: ${r.target}`);
+  }
+  for (let seed = 1; seed <= 20; seed++) {
+    const r = firstSeconds({ rate: 300, still: true, wifi: 60, seed });
+    assert.ok(r.roomAt === 0, `a slow one is not taken for a fast one either (seed ${seed})`);
   }
 });
 

@@ -496,7 +496,7 @@ export class Session {
         // Today's relay allowance for 60 frames a second used up during the session: 30 from now.
         const capped = this.transport === 'relay' && this.relayCap > relayDay.maxFps();
         if (capped) { this._presetRates(); this.log?.info('relay: 30 frames a second from now (today\'s allowance for 60 is used)'); }
-        const timed = this.fpsGovernor.update(target, need30) !== undefined;
+        const timed = this.fpsGovernor.update(target, need30, this.media.bitrate.unspent) !== undefined;
         if (this.fpsGovernor.fps > fps) this.media.bitrate.rampUp(this.fpsGovernor.need60(need30) * 1.3);
         if (sized || timed || capped) this.hub.captureChanged(this);
       }

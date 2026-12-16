@@ -10,7 +10,9 @@
 //     rows: a browser on the same Mac reads it back and knows how long that picture took to reach its screen;
 //   * with PERCH_SYNTHETIC_BUSY=1 in the environment, noise that changes every frame across the lower half: as hard
 //     to compress as scrolling text or a video, so every frame is as big as the bitrate allows (for the latency
-//     bench, where the plain pattern's small frames say nothing about pacing).
+//     bench, where the plain pattern's small frames say nothing about pacing);
+//   * with PERCH_SYNTHETIC_STILL=1, the same noise on every frame and no scrolling: a desktop nobody touches, one big
+//     first picture and next to nothing after it.
 import Foundation
 import CoreVideo
 
@@ -20,6 +22,7 @@ public final class SyntheticVideoSource {
     private var pool: CVPixelBufferPool?
 
     private let busy = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_BUSY"] == "1"
+    private let still = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_STILL"] == "1"
     private var noise: UInt32 = 0x1234_5678
 
     public init(width: Int, height: Int) {
@@ -47,10 +50,11 @@ public final class SyntheticVideoSource {
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
 
-        let shift = index * 4
+        let shift = still ? 0 : index * 4
+        if still { noise = 0x1234_5678 }
         let box = max(min(width, height) / 8, 16)
-        let bx = bounce(index * 7, range: width - box)
-        let by = bounce(index * 5, range: height - box)
+        let bx = bounce(still ? 0 : index * 7, range: width - box)
+        let by = bounce(still ? 0 : index * 5, range: height - box)
         let block = Self.counterBlock(width: width)
         let counter = UInt32(truncatingIfNeeded: index)
         let madeAt = UInt32(truncatingIfNeeded: Int64(Date().timeIntervalSince1970 * 1000))
@@ -66,7 +70,7 @@ public final class SyntheticVideoSource {
                 continue
             }
             let inBoxRow = y >= by && y < by + box
-            if busy && y >= height / 2 {
+            if (busy || still) && y >= height / 2 {
                 // 16-pixel blocks of a new grey each frame: nothing to predict from the last frame, but each block
                 // is flat, so it compresses about as well as real busy content instead of not at all.
                 if y % 16 == 0 || y == height / 2 {

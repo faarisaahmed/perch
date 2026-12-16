@@ -536,7 +536,7 @@ export class WsMediaSender {
     this.enabled = true;
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
-    this.firsts = { at: this.now(), last: 0, min: Infinity, kbps: Infinity, rtts: [], key: 0 }; // see _judgeFirst
+    this.firsts = { at: this.now(), last: 0, min: Infinity, kbps: Infinity, proven: 0, rtts: [], key: 0 }; // see _judgeFirst
     this.askKeyframe('session started');
     // Twice a second: tell the bitrate controller how the link is doing. With acks a round trip is measured about
     // five times a second, and a queue showed in two readings once a second only when it had grown to 170–250 ms.
@@ -648,7 +648,11 @@ export class WsMediaSender {
     this.ackAt = t;
     // (A first ack that proves FIRST_OK_KBPS at least: a far link, not a slow one.)
     if (!this.acks && sentAt !== null && bytes * 8 / Math.max(1, t - heldMs - this.inflight[0][1]) >= FIRST_OK_KBPS) this.firstFull = false;
-    if (sentAt !== null) { this._proven(i, t - heldMs); this._judgeFirst(t - heldMs, bytes, t - heldMs - sentAt); }
+    if (sentAt !== null) {
+      const carried = this._carried(i, t - heldMs);
+      if (carried && this.bitrate.ceilingHinted) this.bitrate.noteProven(carried, RELAY_START_KBPS);
+      this._judgeFirst(t - heldMs, bytes, t - heldMs - sentAt, carried);
+    }
     this.inflight.splice(0, i);
     if (!this.inflight.length) this.firstFull = false;
     this.acks = true;
@@ -665,15 +669,19 @@ export class WsMediaSender {
   // speed. Said by two in a row it is taken at once (BitrateController.noteMeasured), not after the readings that show a
   // queue: those came 1.2-2.6 s in, with up to a second of pictures waiting in the network by then. The quicker of
   // the two, as Wi-Fi holding everything back for a moment makes one slow and the next quick.
-  _judgeFirst(at, bytes, rtt) {
+  // (A still screen's small pictures, held up by Wi-Fi now and then, look the same: 200 kbit/s read off a 50 Mbit/s link, and
+  // the session stood there. But its first picture had got through at 1500, and a link doesn't carry less than it has
+  // carried: far less than that is the Wi-Fi.)
+  _judgeFirst(at, bytes, rtt, carried = 0) {
     const q = this.firsts;
     if (!q || at - q.at > FIRST_MS) { this.firsts = null; return; }
     q.min = Math.min(q.min, rtt);
+    q.proven = Math.max(q.proven, carried);
     const kbps = q.last && rtt - q.min >= FIRST_LATE_MS ? bytes * 8 / Math.max(1, at - q.last) : Infinity;
     const two = Math.max(kbps, q.kbps);
     q.last = at;
     q.kbps = kbps;
-    if (Number.isFinite(two) && this.bitrate.noteMeasured(two)) this.firsts = null;
+    if (Number.isFinite(two) && two >= q.proven * 0.7 && this.bitrate.noteMeasured(Math.max(two, q.proven))) this.firsts = null;
     else this._judgeRoom(q, bytes, rtt);
   }
 
@@ -698,15 +706,16 @@ export class WsMediaSender {
   }
 
   // The first `n` frames out have all arrived by `at` (and the ack has come back): the link carries at least that, from any
-  // of them on, in that time. Told to the bitrate controller while it goes by the viewer's memory of a poor link.
-  _proven(n, at) {
-    if (!this.bitrate.ceilingHinted) return;
+  // of them on, in that time (kbit/s; 0: too little to say). Told to the bitrate controller while it goes by the viewer's
+  // memory of a poor link, and what a session's first acks are held against.
+  _carried(n, at) {
+    if (!this.firsts && !this.bitrate.ceilingHinted) return 0;
     let bytes = 0, best = 0;
     for (let i = n - 1; i >= 0; i--) {
       bytes += this.inflight[i][2];
       if (bytes >= PROOF_BYTES) best = Math.max(best, bytes * 8 / Math.max(1, at - this.inflight[i][1]));
     }
-    if (best) this.bitrate.noteProven(best, RELAY_START_KBPS);
+    return best;
   }
 
   pushAudio({ ptsUs, data }) {

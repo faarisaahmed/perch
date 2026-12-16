@@ -342,6 +342,9 @@ export class BitrateController {
     this.trying = true;
   }
 
+  // Nothing in this session, nor the viewer's memory of the last, says where the link runs out.
+  get unspent() { return !this.lastDecrease && !this.ceiling; }
+
   // The rate the link last ran out at, while it is remembered (kbit/s), or 0.
   get room() { return this._knowsCeiling(this.now()) ? Math.round(this.ceiling) : 0; }
 
@@ -861,7 +864,9 @@ export class FpsGovernor {
   need60(need30) { return Math.max(this.floor, need30 * 1.5); }
 
   // `need30`: kbit/s the picture being sent needs at 30 frames a second. Returns the new rate when it changed.
-  update(targetKbps, need30) {
+  // `clean`: the link has not run out in this session, so one reading with room will do. Four are for a link that comes
+  // and goes: a session that started cautiously had its bitrate after 5 s and stood at 30 for 7 more (host.log, December 2026).
+  update(targetKbps, need30, clean = false) {
     if (this.max <= this.min) return undefined;
     const need = this.need60(need30);
     if (this.fps === this.max) {
@@ -876,7 +881,7 @@ export class FpsGovernor {
       return undefined;
     }
     if (targetKbps >= need * 1.3) {
-      if (++this.up < 4) return undefined;
+      if (++this.up < (clean ? 1 : 4)) return undefined;
       this.up = 0;
       this.fps = this.max;
       return this.fps;
