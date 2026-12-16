@@ -105,6 +105,16 @@ const QUIET_AGAIN_MS = 3000;
 // So is a queue after the link stood still (stalled(): nothing acked for STALL_MS with frames out), busy screen or not:
 // what got through in a second with a stall in it is no measure of the link. A link that is merely slow keeps acking.
 export const STALL_MS = 450;
+// But a link far too slow for what is sent looks like that too (a frame takes longer than STALL_MS to cross it), and cut
+// softly each time, a 400 kbit/s relay link took 20 s to get there. A link that only stands still now and then carries all
+// that is sent in between: the most that got through in any second of the last CARRIES_OVER_MS is close to the most that
+// was sent in one. Below CARRIES of it, it is the link, cut for in full. (Except the first time: nothing is known yet.)
+const CARRIES_OVER_MS = 10000;
+const CARRIES = 0.6;
+// The first time, it shows soon after: what waited behind a stall arrives all at once. Still queueing SOFT_CHECK_MS after a
+// soft cut, with data getting through again and far less of it than was sent: the link, cut for then and not at the next
+// queue, six seconds of five times too much later.
+const SOFT_CHECK_MS = 1000;
 // Over the relay: what looked like a queue may be the link's own unevenness (busy Wi-Fi). A queue of ours drains once less is
 // sent; unevenness stays as it was. So after a cut for a queue, from NOISE_AFTER_MS on, the last NOISE_OVER_MS are looked at:
 // clearly less going out than before, all of it arriving, and the round trips at least NOISE_STAYS as late as they were in
@@ -188,6 +198,8 @@ export class BitrateController {
     this.ceilingGuessed = false; // the ceiling is where the browser's estimate (not loss or a queue) cut the target
     this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
     this.quietCutAt = -Infinity; // the last queue on a quiet screen (QUIET_OFFERED)
+    this.carried = [];          // the last CARRIES_OVER_MS: { t, sent, got }
+    this.softCut = null;        // the last soft cut, until it is known what it was: { t, flowing: reports with data arriving }
     this.noiseMs = 0;           // delay that comes and goes whatever is sent (see NOISE_AFTER_MS)
     this.noiseAt = -Infinity;   // when it was last there
     this.verdictAt = -Infinity; // when that was last decided
@@ -381,6 +393,27 @@ export class BitrateController {
 
   _recently(k) { return this.readings.reduce((n, r) => n + r[k], 0) / (this.readings.length || 1); }
 
+  // Does the link carry what is sent, when it isn't standing still? See CARRIES_OVER_MS.
+  _carries() {
+    let sent = 0, got = 0;
+    for (const c of this.carried) { sent = Math.max(sent, c.sent); got = Math.max(got, c.got); }
+    return got >= sent * CARRIES;
+  }
+
+  // After a soft cut: was it the link after all? See SOFT_CHECK_MS.
+  _checkSoftCut(t) {
+    const soft = this.softCut;
+    if (!soft) return;
+    const got = this.deliveredKbps() ?? 0;
+    soft.flowing = got > 0 ? soft.flowing + 1 : 0;
+    if (t - soft.t < SOFT_CHECK_MS || soft.flowing < 2) return;
+    this.softCut = null;
+    if (this.queueMs <= QUEUE_FULL_MS || this._carries()) return;
+    this._full(t);
+    const most = Math.max(...this.carried.map(c => c.got)); // (the last second may have a wait in it)
+    this._cut(t, Math.min(this.target, most * 0.85), `packets still queueing ${Math.round(this.queueMs)} ms, ${Math.round(most)} kbit/s at most getting through`);
+  }
+
   // After a cut for a queue (over the relay): did the round trips get shorter? See NOISE_AFTER_MS.
   _judgeNoise(t) {
     if (!this.ceilingMeasured || !this.rtt) return;
@@ -481,6 +514,11 @@ export class BitrateController {
     else if (!this.holdSince) this.holdSince = t;
     this.noteRtt(rtt);
     this._judgeNoise(t);
+    if (this.ceilingMeasured) {
+      this.carried.push({ t, sent: this.sentKbps() ?? 0, got: this.deliveredKbps() ?? 0 });
+      while (t - this.carried[0].t > CARRIES_OVER_MS) this.carried.shift();
+      this._checkSoftCut(t);
+    }
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
     if (this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this._full(t);
@@ -520,11 +558,12 @@ export class BitrateController {
       if (!wifi && this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
       const offered = this.offeredKbps();
       const quiet = fractionLost <= 0.1 && offered !== null && (offered < this.target * QUIET_OFFERED || this.stalled());
-      const spike = quiet && t - this.quietCutAt >= QUIET_AGAIN_MS;
+      const spike = quiet && t - this.quietCutAt >= QUIET_AGAIN_MS && (this.quietCutAt === -Infinity || this._carries());
       if (quiet) this.quietCutAt = t;
       if (spike) {
         this.why = `packets queueing ${Math.round(this.queueMs)} ms, ${this.stalled() ? 'after a stall' : 'little being sent'}`;
         this.lastDecrease = this.hintAt = t;
+        this.softCut = { t, flowing: 0 };
         this._set(Math.max(to, this.target * QUIET_CUT));
         return;
       }

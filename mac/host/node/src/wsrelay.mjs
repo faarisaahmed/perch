@@ -678,7 +678,10 @@ export class WsMediaSender {
     const total = sent + dropped;
     // Frames dropped to catch up are no news about the link when acks say how far behind the viewer is (they made
     // the cut a deep one: 6 Mbit/s to 375 kbit/s on a 4 Mbit/s link): the round trip below says it instead.
-    let fractionLost = total && !this.acks ? dropped / total : 0;
+    // Nor are those held back until a viewer that acks has the first one (_beforeFirstAck): a first second with a stall in
+    // it read as "71% lost", and what little had gone out by then was remembered as the link's limit: 2.4 Mbit/s and 20
+    // frames a second for two minutes, on a link with no limit (PERCH_BENCH_RELAY=0,20,10,900,8000, December 2026).
+    let fractionLost = total && !this.acks && !this.peer.av ? dropped / total : 0;
     // A queue that is growing but hasn't overflowed yet is the early sign: ease off before frames have to go.
     if (!fractionLost && this.peer.bufferedAmount > this._maxQueued / 2) fractionLost = 0.12;
     // With acks: the round trip, with the time the oldest frame still out has waited (a stalled link sends no acks

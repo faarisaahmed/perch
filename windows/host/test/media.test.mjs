@@ -184,6 +184,48 @@ test('bitrate: over the relay, the link standing still for a moment is a moderat
   assert.ok(longer.cut <= longer.before * 0.3, `still queueing seconds later: ${longer.before} to ${longer.cut}`);
 });
 
+test('bitrate: over the relay, a link far too slow looks like one standing still, but is cut for in full the second time', () => {
+  // What gets through besides the stalls: all of it, or 400 kbit/s of it.
+  const twice = link => {
+    const clock = fakeClock();
+    let rtt = 0.06, still = false;
+    const sent = () => b.target * 0.9;
+    const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => b ? sent() : 0, deliveredKbps: () => still ? Math.min(link, 300) : Math.min(link, sent()),
+      offeredKbps: () => sent(), stalled: () => still });
+    const run = n => { for (let i = 0; i < n; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt }); } };
+    const stall = () => { const before = b.target; still = true; rtt = 0.6; run(2); still = false; rtt = 0.06; return b.target / before; };
+    run(4);
+    const first = stall();
+    run(12);
+    return { first, second: stall() };
+  };
+  const pausing = twice(Infinity), slow = twice(400);
+  assert.ok(pausing.first >= 0.55 && pausing.second >= 0.55, `a link that pauses: ${JSON.stringify(pausing)}`);
+  assert.ok(slow.first >= 0.55, 'at first they look the same');
+  assert.ok(slow.second <= 0.3, `a slow link: ${JSON.stringify(slow)}`);
+});
+
+test('bitrate: over the relay, a queue that does not clear once data flows again is a slow link, found within two seconds', () => {
+  // One wait at the start, taken for a stall. Then what waited either arrives, or keeps coming at 400 kbit/s.
+  const after = slow => {
+    const clock = fakeClock();
+    let got = 0, rtt = 0.06, still = false, out = 2500;
+    const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => out, deliveredKbps: () => got,
+      offeredKbps: () => out, holdingBack: () => still, stalled: () => still });
+    const run = n => { for (let i = 0; i < n; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt }); } };
+    got = slow ? 350 : 2500; run(2);
+    const before = b.target;
+    still = true; rtt = 0.9; got = 0; run(2);
+    const soft = b.target;
+    out = 300; got = slow ? 350 : 2500; rtt = slow ? 0.8 : 0.06; run(4);
+    return { before, soft, then: b.target };
+  };
+  const slow = after(true), pausing = after(false);
+  assert.ok(slow.soft >= slow.before * 0.55 && pausing.soft >= pausing.before * 0.55, JSON.stringify({ slow, pausing }));
+  assert.ok(slow.then <= 350, `cut to what gets through: ${JSON.stringify(slow)}`);
+  assert.ok(pausing.then >= pausing.soft, `left alone: ${JSON.stringify(pausing)}`);
+});
+
 // Two losses a second apart, then a clean link: the highest target in the half minute after. `clean`: reports with the
 // link's own round trip before that; `with41`, `rtt`: the round trips that come with the losses.
 function afterTwoLosses({ clean = 0, early, with41, rtt }) {

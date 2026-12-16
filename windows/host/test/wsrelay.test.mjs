@@ -507,6 +507,24 @@ test('before the first ack, only a little goes out beyond the first frame: a slo
   assert.equal(older.out, 60_000 + 44 * 12_500);
 });
 
+test('frames held back before the first ack are not taken for a full link', () => {
+  let t = 1000;
+  const peer = { av: true, bufferedAmount: 0, _send: () => {} };
+  const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  media.enabled = true;
+  const start = media.bitrate.target;
+  // The link stands still for the first 900 ms: nothing is acked, and most frames are held back.
+  let pts = 0;
+  for (; t < 1900; t += 33) {
+    media.pushVideo({ keyframe: pts % 10 === 0, ptsUs: ++pts, data: Buffer.alloc(12_000) });
+    if (pts % 15 === 0) media._judge();
+  }
+  assert.ok(media.totals.dropped > 5, 'frames were held back');
+  assert.equal(media.bitrate.target, start, 'the bitrate stays');
+  assert.equal(media.bitrate.room, 0, 'and no limit is remembered');
+  media.stop();
+});
+
 test('sound that would arrive over a second late is dropped; once the picture catches up it goes again', () => {
   let t = 0;
   const sent = [];
