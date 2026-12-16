@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statSync, readFileSync } from 'node:fs';
+import { statSync, readFileSync, chmodSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
 import { lockedFor, recordFailure, recordSuccess, freshLimit, MAX_FAILS } from '../src/limits.mjs';
 import { MAC_NAME_RE } from '../../../site/js/shared/rendezvous.js';
+import { spawn } from 'node:child_process';
 import { tempDir } from './tmp.mjs';
 
 const tmp = () => tempDir('perch-store-');
@@ -68,4 +69,30 @@ test('lockout starts after five failures and doubles up to an hour', () => {
   assert.equal(lockedFor(l, t), 3_600_000);
   assert.equal(lockedFor(l, t + 3_600_001), 0);
   assert.deepEqual(recordSuccess(), freshLimit());
+});
+
+test('settings that cannot be read just now are not taken for a first run', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const home = tmp(), path = join(home, 'config.json');
+  const a = await Store.open({ home, secrets: 'file' });
+  a.addDevice({ id: 'cred1', publicKey: 'pk', counter: 0, label: 'iPad' });
+  chmodSync(path, 0o000);
+  await assert.rejects(Store.open({ home, secrets: 'file' }), /EACCES/);
+  chmodSync(path, 0o600);
+  const b = await Store.open({ home, secrets: 'file' });
+  assert.deepEqual(b.hostId, a.hostId);
+  assert.equal(b.devices.length, 1);
+  // Only for a moment (an antivirus has it open): waited for.
+  chmodSync(path, 0o000);
+  const free = spawn('sh', ['-c', `sleep 0.3; chmod 600 "${path}"`]);
+  assert.deepEqual((await Store.open({ home, secrets: 'file' })).hostId, a.hostId);
+  free.kill();
+});
+
+test('settings that are no longer JSON are kept beside the new ones', async () => {
+  const home = tmp(), path = join(home, 'config.json');
+  await Store.open({ home, secrets: 'file' });
+  writeFileSync(path, '{"v":1,"hostId":');
+  await Store.open({ home, secrets: 'file' });
+  assert.equal(readFileSync(`${path}.broken`, 'utf8'), '{"v":1,"hostId":');
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).v, 1);
 });

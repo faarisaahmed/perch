@@ -63,7 +63,9 @@ export class KeychainSecrets {
   constructor(service = KEYCHAIN_SERVICE) { this.service = service; }
   async read() {
     const r = await run('/usr/bin/security', ['find-generic-password', '-s', this.service, '-a', KEYCHAIN_ACCOUNT, '-w']);
-    if (r.code !== 0) return null; // 44 = not found
+    if (r.code === 44) return null; // not there: a first run
+    // Anything else (a locked Keychain) must not pass for a first run: starting afresh would unpair every device.
+    if (r.code !== 0) throw new Error(`could not read the Keychain (security answered ${r.code}): ${r.stderr.trim().slice(0, 300)}`);
     try { return JSON.parse(r.stdout.trim()); } catch { return null; }
   }
   async write(obj) {
@@ -89,9 +91,19 @@ export class FileSecrets {
 
 function writeAtomic(path, text) {
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text, { mode: 0o600 });
+  writeFileSync(tmp, text, { mode: 0o600, flush: true }); // on the disk before it takes the old one's place
   chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
+  patiently(() => renameSync(tmp, path));
+}
+
+// Antivirus and backup programs hold files open for a moment: tries again for up to a second.
+function patiently(f) {
+  for (let i = 0; ; i++) {
+    try { return f(); } catch (e) {
+      if (i >= 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(e?.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
 }
 
 // --- the store ---
@@ -115,7 +127,13 @@ export class Store {
   async _load() {
     let cfg = null;
     if (existsSync(this.path)) {
-      try { cfg = JSON.parse(readFileSync(this.path, 'utf8')); } catch { cfg = null; }
+      // A file that can't be read just now is no first run: starting afresh would unpair every device. That fails
+      // loudly instead. One that isn't JSON any more (the power went) is kept beside the new one.
+      const text = patiently(() => readFileSync(this.path, 'utf8'));
+      try { cfg = JSON.parse(text); } catch {
+        cfg = null;
+        try { writeFileSync(`${this.path}.broken`, text, { mode: 0o600 }); } catch {}
+      }
     }
     let sec = await this.backend.read();
     // A config without its secrets (or the reverse) can't be used: the rendezvous key is in every passkey.

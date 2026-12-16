@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { statSync, readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, DpapiSecrets, DPAPI_FILE } from '../src/store.mjs';
@@ -150,4 +150,30 @@ test('DPAPI secrets: a failed write or a missing roost.exe is an error', async (
   const missing = new DpapiSecrets({ exe: join(home, 'no-such-roost.exe'), home });
   await assert.rejects(missing.read(), /could not read the secrets \(roost\.exe answered ENOENT\)/);
   assert.throws(() => new DpapiSecrets({ exe: null, home }), /path of roost\.exe/);
+});
+
+test('settings that cannot be read just now are not taken for a first run', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const home = tmp(), path = join(home, 'config.json');
+  const a = await Store.open({ home, secrets: 'file' });
+  a.addDevice({ id: 'cred1', publicKey: 'pk', counter: 0, label: 'iPad' });
+  chmodSync(path, 0o000);
+  await assert.rejects(Store.open({ home, secrets: 'file' }), /EACCES/);
+  chmodSync(path, 0o600);
+  const b = await Store.open({ home, secrets: 'file' });
+  assert.deepEqual(b.hostId, a.hostId);
+  assert.equal(b.devices.length, 1);
+  // Only for a moment (an antivirus has it open): waited for.
+  chmodSync(path, 0o000);
+  const free = spawn('sh', ['-c', `sleep 0.3; chmod 600 "${path}"`]);
+  assert.deepEqual((await Store.open({ home, secrets: 'file' })).hostId, a.hostId);
+  free.kill();
+});
+
+test('settings that are no longer JSON are kept beside the new ones', async () => {
+  const home = tmp(), path = join(home, 'config.json');
+  await Store.open({ home, secrets: 'file' });
+  writeFileSync(path, '{"v":1,"hostId":');
+  await Store.open({ home, secrets: 'file' });
+  assert.equal(readFileSync(`${path}.broken`, 'utf8'), '{"v":1,"hostId":');
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).v, 1);
 });

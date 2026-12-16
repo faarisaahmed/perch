@@ -72,9 +72,10 @@ async function main() {
     store = await Store.open({ home: config.home, secrets: config.secrets });
   } catch (e) {
     log.error('could not open the store:', e);
-    ipc.command('status', { state: 'error', text: 'Perch couldn’t read its settings or the Keychain. Quit and open Perch again.', macName: '', setupUrl: null, settings: {} });
+    ipc.command('status', { state: 'error', text: 'Perch couldn’t read its settings or the Keychain. Trying again in half a minute.', macName: '', setupUrl: null, settings: {} });
     ipc.on('close', () => process.exit(1));
     ipc.start();
+    setTimeout(() => process.exit(1), 30_000); // the app starts a new host, which tries again
     return;
   }
   // Sign-in time (authenticator codes, lockouts, link expiry). Tests may move it forward; nothing else can.

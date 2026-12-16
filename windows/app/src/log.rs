@@ -15,6 +15,8 @@ pub fn init(home: Option<&std::path::Path>) {
     if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         *FILE.lock().unwrap() = Some(f);
     }
+    // Roost has no console: without this, what ended it would be lost.
+    std::panic::set_hook(Box::new(|p| write("ERROR", "app", &format!("crashed: {p}"))));
 }
 
 pub fn write(level: &str, source: &str, msg: &str) {

@@ -38,6 +38,7 @@ const WM_REMOVE_TRAY: u32 = WM_APP + 7;
 const WM_SHOW_PANEL: u32 = WM_APP + 8;
 const WM_QUIT_APP: u32 = WM_APP + 9;
 const WM_OPEN_SETUP: u32 = WM_APP + 11;
+const WM_KEEP_PANEL: u32 = WM_APP + 12;
 const TRAY_ID: u32 = 1;
 /// NIN_SELECT | NINF_KEY: the tray icon chosen with the keyboard.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -401,35 +402,46 @@ struct Panel {
     pressed: Option<Hit>,
     height: f32,
     backdrop: bool,
+    shown_at: std::time::Instant,
     hidden_at: std::time::Instant,
 }
 
+// Never call anything that shows, hides, moves, sizes or activates the panel's window while PANEL is borrowed: Windows
+// calls panel_proc before such a call returns, panel_proc borrows PANEL too, and a panic in there ends Roost. Take the
+// window out with panel_hwnd() first.
 thread_local! { static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) }; }
 
 const PANEL_W: f32 = 344.0;
 
+fn panel_hwnd() -> Option<HWND> { PANEL.with(|p| p.borrow().as_ref().map(|p| p.hwnd)) }
+fn panel_visible() -> bool { panel_hwnd().is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() }) }
+/// Opened so lately that a second click belongs to a double-click, and a lost focus to the taskbar's ^ window closing.
+fn just_shown() -> bool {
+    let double = std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64 + 100);
+    PANEL.with(|p| p.borrow().as_ref().is_some_and(|p| p.shown_at.elapsed() < double))
+}
+
 fn toggle_panel() {
-    let visible = PANEL.with(|p| p.borrow().as_ref().is_some_and(|p| unsafe { IsWindowVisible(p.hwnd).as_bool() }));
+    // Many people double-click tray icons: the second click must not close what the first one opened.
+    if just_shown() { if !panel_visible() { show_panel(); } return; }
+    let visible = panel_visible();
     // A click on the tray icon while the panel is open first deactivates it (hiding it): don't reopen at once.
     let just_hidden = PANEL.with(|p| p.borrow().as_ref().is_some_and(|p| p.hidden_at.elapsed().as_millis() < 300));
     if visible || just_hidden { hide_panel(); } else { show_panel(); }
 }
 
 fn hide_panel() {
-    PANEL.with(|p| if let Some(p) = p.borrow_mut().as_mut() {
-        unsafe { let _ = ShowWindow(p.hwnd, SW_HIDE); }
-        p.hidden_at = std::time::Instant::now();
-    });
+    PANEL.with(|p| if let Some(p) = p.borrow_mut().as_mut() { p.hidden_at = std::time::Instant::now(); });
+    if let Some(h) = panel_hwnd() { unsafe { let _ = ShowWindow(h, SW_HIDE); } }
 }
 
 fn panel_refresh() {
-    PANEL.with(|p| if let Some(p) = p.borrow().as_ref() { unsafe { let _ = InvalidateRect(Some(p.hwnd), None, false); } });
-    let visible = PANEL.with(|p| p.borrow().as_ref().is_some_and(|p| unsafe { IsWindowVisible(p.hwnd).as_bool() }));
-    if visible { place_panel(); }
+    if let Some(h) = panel_hwnd() { unsafe { let _ = InvalidateRect(Some(h), None, false); } }
+    if panel_visible() { place_panel(); }
 }
 
 fn theme_changed() {
-    PANEL.with(|p| if let Some(p) = p.borrow().as_ref() { apply_dwm(p.hwnd); unsafe { let _ = InvalidateRect(Some(p.hwnd), None, false); } });
+    if let Some(h) = panel_hwnd() { apply_dwm(h); unsafe { let _ = InvalidateRect(Some(h), None, false); } }
 }
 
 fn apply_dwm(h: HWND) -> bool {
@@ -452,8 +464,7 @@ fn apply_dwm(h: HWND) -> bool {
 }
 
 fn show_panel() {
-    let exists = PANEL.with(|p| p.borrow().is_some());
-    if !exists {
+    if panel_hwnd().is_none() {
         let made = unsafe {
             let wc = WNDCLASSW { lpfnWndProc: Some(panel_proc), hInstance: instance(), lpszClassName: w!("RoostPanel"),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), style: CS_DROPSHADOW, ..Default::default() };
@@ -466,23 +477,30 @@ fn show_panel() {
         let dwrite: Result<IDWriteFactory, _> = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) };
         let (Ok(factory), Ok(dwrite)) = (factory, dwrite) else { return };
         PANEL.with(|p| *p.borrow_mut() = Some(Panel { hwnd: h, target: None, factory, dwrite, logo: None, hits: vec![], hover: None,
-            focus: None, pressed: None, height: 400.0, backdrop, hidden_at: std::time::Instant::now() - std::time::Duration::from_secs(5) }));
+            focus: None, pressed: None, height: 400.0, backdrop, shown_at: long_ago(), hidden_at: long_ago() }));
     }
     place_panel();
-    PANEL.with(|p| if let Some(p) = p.borrow().as_ref() {
+    PANEL.with(|p| if let Some(p) = p.borrow_mut().as_mut() { p.shown_at = std::time::Instant::now(); });
+    if let Some(h) = panel_hwnd() {
         unsafe {
-            let _ = ShowWindow(p.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(p.hwnd);
-            let _ = InvalidateRect(Some(p.hwnd), None, false);
+            let _ = ShowWindow(h, SW_SHOW);
+            let _ = SetForegroundWindow(h);
+            let _ = InvalidateRect(Some(h), None, false);
         }
-    });
+    }
+}
+
+/// Five seconds ago, or now on a PC started less than that ago (an Instant can't go back past the start).
+fn long_ago() -> std::time::Instant {
+    let now = std::time::Instant::now();
+    now.checked_sub(std::time::Duration::from_secs(5)).unwrap_or(now)
 }
 
 /// Above the tray icon (or beside it, for a taskbar on the side), inside the work area.
 fn place_panel() {
-    PANEL.with(|cell| {
+    let placed = PANEL.with(|cell| {
         let mut b = cell.borrow_mut();
-        let Some(p) = b.as_mut() else { return };
+        let p = b.as_mut()?;
         // Lay out once to know the height.
         p.height = layout(&Model::now(), &mut vec![]);
         let id = NOTIFYICONIDENTIFIER { cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: hwnd(), uID: TRAY_ID, ..Default::default() };
@@ -509,9 +527,10 @@ fn place_panel() {
         };
         let x = x.clamp(work.left + gap, (work.right - w - gap).max(work.left));
         let y = y.clamp(work.top + gap, (work.bottom - h - gap).max(work.top));
-        unsafe { let _ = SetWindowPos(p.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE); }
-        if let Some(t) = &p.target { unsafe { let _ = t.Resize(&D2D_SIZE_U { width: w as u32, height: h as u32 }); } }
+        Some((p.hwnd, x, y, w, h))
     });
+    // (WM_SIZE fits the drawing to the new size.)
+    if let Some((hwnd, x, y, w, h)) = placed { unsafe { let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE); } }
 }
 
 fn rect(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F { D2D_RECT_F { left: l, top: t, right: r, bottom: b } }
@@ -820,7 +839,16 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE { hide_panel(); }
+            if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                // Opened from the ^ window, the taskbar closes that window next and takes the focus along: take it back
+                // rather than vanish as soon as it came.
+                if just_shown() && panel_visible() { unsafe { let _ = PostMessageW(Some(h), WM_KEEP_PANEL, WPARAM(0), LPARAM(0)); } } else { hide_panel(); }
+            }
+            LRESULT(0)
+        }
+        WM_KEEP_PANEL => {
+            // Without the focus it would never hear that it lost it: then it goes.
+            if panel_visible() && !unsafe { SetForegroundWindow(h) }.as_bool() { hide_panel(); }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
@@ -955,4 +983,41 @@ fn handle_lift() {
     curtain(false);
     info!("privacy curtain lifted at the PC");
     send(AppMsg::CurtainLifted);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pump() {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        let mut msg = MSG::default();
+        while std::time::Instant::now() < until {
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() { unsafe { let _ = TranslateMessage(&msg); DispatchMessageW(&msg); } }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Windows calls the panel's window procedure in the middle of showing, sizing and hiding it: a panic there ends
+    /// Roost (and this test run).
+    #[test]
+    fn the_panel_opens_and_closes() {
+        show_panel();
+        assert!(panel_visible());
+        let h = panel_hwnd().unwrap();
+        let mut rc = RECT::default();
+        unsafe { GetClientRect(h, &mut rc).unwrap(); }
+        assert!(rc.right >= PANEL_W as i32 && rc.bottom > 100, "{rc:?}");
+        toggle_panel();
+        assert!(panel_visible(), "the second click of a double-click leaves it open");
+        pump();
+        hide_panel();
+        pump();
+        assert!(!panel_visible());
+        // Opened again, and closed with Esc.
+        show_panel();
+        unsafe { SendMessageW(h, WM_KEYDOWN, Some(WPARAM(VK_ESCAPE.0 as usize)), Some(LPARAM(0))); }
+        pump();
+        assert!(!panel_visible());
+    }
 }

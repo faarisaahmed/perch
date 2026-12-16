@@ -113,9 +113,19 @@ export class FileSecrets {
 
 function writeAtomic(path, text) {
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text, { mode: 0o600 });
+  writeFileSync(tmp, text, { mode: 0o600, flush: true }); // on the disk before it takes the old one's place
   chmodSync(tmp, 0o600);
-  renameSync(tmp, path);
+  patiently(() => renameSync(tmp, path));
+}
+
+// Antivirus and backup programs hold files open for a moment: tries again for up to a second.
+function patiently(f) {
+  for (let i = 0; ; i++) {
+    try { return f(); } catch (e) {
+      if (i >= 10 || !['EPERM', 'EACCES', 'EBUSY'].includes(e?.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
 }
 
 // --- the store ---
@@ -141,7 +151,13 @@ export class Store {
   async _load() {
     let cfg = null;
     if (existsSync(this.path)) {
-      try { cfg = JSON.parse(readFileSync(this.path, 'utf8')); } catch { cfg = null; }
+      // A file that can't be read just now is no first run: starting afresh would unpair every device. That fails
+      // loudly instead. One that isn't JSON any more (the power went) is kept beside the new one.
+      const text = patiently(() => readFileSync(this.path, 'utf8'));
+      try { cfg = JSON.parse(text); } catch {
+        cfg = null;
+        try { writeFileSync(`${this.path}.broken`, text, { mode: 0o600 }); } catch {}
+      }
     }
     let sec = await this.backend.read();
     // A config without its secrets (or the reverse) can't be used: the rendezvous key is in every passkey.

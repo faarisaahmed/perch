@@ -300,13 +300,30 @@ pub fn bind_child_to_job(child: &std::process::Child) {
 const ENTROPY: &[u8] = b"roost secrets v1";
 
 /// `roost --secrets read|write --home <dir>` (docs/WINDOWS-APP.md): exit 0 ok, 3 no file yet, 1 anything else.
+/// Tries again for a second and a half: antivirus and backup programs hold files open for a moment.
+fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..15 {
+        match f() {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(std::time::Duration::from_millis(100)),
+            r => return r,
+        }
+    }
+    f()
+}
+
 pub fn secrets(cmd: &str, home: &str) -> i32 {
     use std::io::{Read, Write};
     let path = std::path::Path::new(home).join("secrets.dpapi");
     let blob = |b: &[u8]| CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 };
     match cmd {
         "read" => {
-            let Ok(data) = std::fs::read(&path) else { return 3 };
+            // Only a file that isn't there means there are no secrets yet (3): the host then starts afresh. One that can't
+            // be read just now (an antivirus has it open) must never pass for that.
+            let data = match patiently(|| std::fs::read(&path)) {
+                Ok(d) => d,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return 3,
+                Err(e) => { eprintln!("could not read {}: {e}", path.display()); return 1; }
+            };
             let mut out = CRYPT_INTEGER_BLOB::default();
             let ent = blob(ENTROPY);
             unsafe {
@@ -339,7 +356,7 @@ pub fn secrets(cmd: &str, home: &str) -> i32 {
             };
             let _ = std::fs::create_dir_all(home);
             let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, sealed).is_err() || std::fs::rename(&tmp, &path).is_err() {
+            if patiently(|| std::fs::write(&tmp, &sealed)).is_err() || patiently(|| std::fs::rename(&tmp, &path)).is_err() {
                 eprintln!("could not write {}", path.display());
                 return 1;
             }
