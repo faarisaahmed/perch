@@ -1579,3 +1579,39 @@ test('60 frames a second: one reading with room on a link that never ran out, fo
   h.startFrom(1500);
   assert.equal(h.unspent, false, 'a poor link remembered is no clean one');
 });
+
+// Over the relay, a still screen after a cut near the floor: where the link runs out is a guess.
+function guessedStill({ busy = false } = {}) {
+  const clock = fakeClock();
+  let sent = 120;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, startAt: 3000, floor: 120, sentKbps: () => busy ? b.target * 0.9 : sent, deliveredKbps: () => busy ? b.target * 0.9 : sent });
+  clock.tick(1500);
+  assert.ok(b.noteMeasured(392));
+  const run = s => { for (let i = 0; i < s * 2; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.1 }); } };
+  return { b, run };
+}
+
+test('bitrate: a still screen is no reason to go far past a guess at where the link runs out', () => {
+  const still = guessedStill();
+  still.run(40);
+  assert.ok(still.b.target > 392 && still.b.target <= Math.round(392 * 1.2), `${still.b.target}`);
+  assert.equal(still.b.unsure, true);
+  const busy = guessedStill({ busy: true });
+  busy.run(30);
+  assert.ok(busy.b.target > 2000, `a moving screen shows whether it is right, and climbs as before: ${busy.b.target}`);
+});
+
+test('bitrate: a picture tried on a still screen settles a guess at where the link runs out', () => {
+  const { b, run } = guessedStill();
+  run(5);
+  const at = b.target;
+  assert.equal(b.noteTried(400, 3000), false, 'no faster than guessed');
+  assert.equal(b.target, at);
+  assert.equal(b.ceiling, 400);
+  assert.equal(b.noteTried(1600, 3000), true, 'well over it: it was a hiccup');
+  assert.equal(b.target, 1120);
+  assert.equal(b.noteTried(20000, 3000), true);
+  assert.equal(b.target, 3000, 'no higher than where a session with nothing remembered starts');
+  assert.equal(b.unsure, false);
+  assert.equal(b.noteTried(20000, 3000), false, 'nothing left to settle');
+});

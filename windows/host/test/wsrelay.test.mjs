@@ -779,3 +779,38 @@ test('a fast relay link with nothing remembered starts as one remembered does, w
   // A poor link remembered is climbed out of by what gets through (noteProven), as before.
   assert.equal(firstSeconds({ hint: 300 }).roomAt, 0);
 });
+
+// A still screen (900 bytes a frame, a whole picture 12 KB) after the first pictures were read as a 400 kbit/s link,
+// over a link of `rate`: when it got out of that, how many pictures were asked for, and the highest target.
+function stillAfterGuess(rate, seconds = 40) {
+  let t = 1000, free = 0, want = false, asked = 0, due = null, lastAck = -Infinity, most = 0, outAt = 0;
+  const arriving = [], acks = [], rtt = 80;
+  const m = new WsMediaSender({ peer: { bufferedAmount: 0, av: true, _send: () => {} }, now: () => t, onKeyframe: () => { want = true; asked++; }, onBitrate: () => {} });
+  m.start();
+  asked = 0;
+  m.firsts = null;
+  for (let ms = 0; ms < seconds * 1000; ms++) {
+    t = 1000 + ms;
+    if (ms % 33 === 0) {
+      const n = m.totals.videoFrames, key = want || ms === 0, bytes = key ? 12_000 : 900;
+      m.pushVideo({ keyframe: key, ptsUs: ms * 1000, data: new Uint8Array(bytes) });
+      if (m.totals.videoFrames > n) { want = false; free = Math.max(free, t) + bytes * 8 / rate; arriving.push({ at: free + rtt / 2, pts: ms * 1000, key }); }
+    }
+    while (arriving.length && arriving[0].at <= t && !due?.key) due = arriving.shift();
+    if (due && (due.key || t - lastAck >= 200)) { acks.push({ at: t + rtt / 2, pts: due.pts, held: t - due.at }); lastAck = t; due = null; }
+    while (acks.length && acks[0].at <= t) { const a = acks.shift(); m.onAck(a.pts, a.held); }
+    if (ms === 1000) assert.ok(m.bitrate.noteMeasured(400));
+    if (ms > 1000 && ms % 500 === 0) m._judge();
+    if (ms > 1000) { most = Math.max(most, m.bitrate.target); if (!outAt && m.bitrate.target > 600) outAt = ms - 1000; }
+  }
+  m.stop();
+  return { most, outAt, asked };
+}
+
+test('a still screen on a link taken for a slow one: one whole picture shows whether it is', () => {
+  const fast = stillAfterGuess(50_000);
+  assert.ok(fast.outAt > 0 && fast.outAt < 4500, `out of it after ${fast.outAt} ms`);
+  const slow = stillAfterGuess(400);
+  assert.equal(slow.outAt, 0, `a slow one stays where it was: ${slow.most}`);
+  assert.ok(slow.asked >= 2 && slow.asked <= 4, `and is asked ever less often: ${slow.asked} in 40 s`);
+});

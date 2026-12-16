@@ -482,7 +482,7 @@ export class Connection {
         if (type === RELAY_T.VIDEO) {
           const v = readVideo(payload);
           if (v?.audio) this.media.audioPackets(readAudio(v.audio));
-          if (v) { this._ack(v.ptsUs); this.media.video(v); }
+          if (v) { this._ack(v.ptsUs, v.keyframe); this.media.video(v); }
           return;
         }
         if (type === RELAY_T.AUDIO) { this.media.audioPackets(readAudio(payload)); return; }
@@ -497,10 +497,12 @@ export class Connection {
   // see a backlog building in the relay and the network and send less (host wsrelay.mjs, WsMediaSender).
   // The newest frame always gets acked in the end (a moment later, if one was acked just now): a last frame never acked
   // would look to the PC like a picture falling further and further behind.
-  _ack(ptsUs) {
+  // A whole picture is acked at once: how long it took is what says how fast the link is (host wsrelay.mjs, _tryLink).
+  _ack(ptsUs, atOnce = false) {
     if (!this.caps.includes('ack')) return;
     this.ackAt = performance.now(); // when the newest frame came
     this.ackPts = ptsUs;
+    if (atOnce) { clearTimeout(this.ackTimer); this.ackTimer = null; this._sendAck(); return; }
     if (this.ackTimer) return;
     const wait = RELAY_ACK_GAP_MS - (performance.now() - (this.lastAck ?? -Infinity));
     if (wait > 0) { this.ackTimer = setTimeout(() => { this.ackTimer = null; this._sendAck(); }, wait); return; }

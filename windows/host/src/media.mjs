@@ -66,6 +66,7 @@ export const CEILING_MEMORY_MS = 120000;
 const PROVEN_SHARE = 0.7; // see noteProven
 const MEASURED_SHARE = 0.8; // see noteMeasured
 const ROOM_SHARE = 0.75, ROOM_STEP = 1.5; // see noteRoom
+const UNSURE_OVER = 1.2, SURE_OVER = 1.25; // see unsure, noteTried
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
 const FIRST_ECHOES = 14;    // ... and at most this many
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
@@ -325,6 +326,36 @@ export class BitrateController {
     return true;
   }
 
+  // Going by a guess at where the link runs out (the relay's acks gave it, near the floor, where a Wi-Fi hiccup looks the
+  // same), with too little moving on screen to show whether it is right. Climbed past all the same, a still screen on a
+  // 400 kbit/s link was taken for a 1.2 Mbit/s one after 14 s with 120 kbit/s going out, given a larger picture for it, and
+  // stood still until the cut (latency.bench.mjs, PERCH_BENCH_RELAY=400, December 2026). So no further than UNSURE_OVER
+  // of it until a picture has been tried (WsMediaSender._tryLink).
+  get unsure() { return this.guessing && this._appLimited(); }
+
+  get guessing() {
+    return this.ceilingGuessed && !this.ceilingHinted && !this.ceilingWifi && this.ceilingMeasured && this._knowsCeiling(this.now());
+  }
+
+  // While guessing: a picture got through at `kbps`. Well over the guess: it was a hiccup, go on from there (at most from
+  // where a session with nothing remembered starts, `cautious`). Else the guess stands. Returns whether it was one.
+  // (Not only while unsure: the picture tried is itself enough going out to look like a moving screen.)
+  noteTried(kbps, cautious) {
+    if (!this.guessing) return false;
+    const t = this.now();
+    if (kbps < this.ceiling * SURE_OVER) {
+      if (this.unsure) { this.ceiling = Math.max(this.ceiling, kbps); this.ceilingAt = t; }
+      return false;
+    }
+    const most = Math.min(cautious, this.preset.kbps), to = Math.min(kbps * PROVEN_SHARE, most);
+    this.why = `a picture got through at ${kbps < 20000 ? Math.round(kbps) : 'over 20000'}: not the slow link it looked like`;
+    if (to >= most) { this.ceiling = 0; this.ceilingGuessed = false; } else this.ceiling = kbps;
+    this.ceilingAt = this.lastIncrease = t;
+    this.trying = true;
+    if (to > this.target) this._set(to);
+    return true;
+  }
+
   // Twice the frames a second are about to go out (30 to 60): more than this link has been seen to carry. Until it
   // has, no more than a quarter above what goes out now (but at least `keep`, what 60 frames a second need), then up
   // as on any clean link, a quarter a second, so a full link shows as a queue a step at a time. Switching at once took
@@ -493,7 +524,9 @@ export class BitrateController {
     // (More arriving than is sent: still draining. Less: the link is full even now.)
     const sent = this._recently('sent'), got = this._recently('got');
     const less = sent <= trial.sent * 0.9 || sent <= trial.target * 0.5;
-    if (!less || this.stalled() || got < sent * 0.9 || got > sent * 1.1) return;
+    // (Frames held back: there is a queue. Little goes out then whatever the link does, and 738 ms of queue on a 400 kbit/s
+    // link passed for its usual delay, and where it ran out was forgotten.)
+    if (!less || this.stalled() || this.holdingBack() || got < sent * 0.9 || got > sent * 1.1) return;
     this.cutTrial = null;
     this.noiseMs = Math.min(NOISE_MAX_MS, Math.max(this.noiseMs, late));
     this.noiseAt = t;
@@ -673,6 +706,7 @@ export class BitrateController {
           : Math.min(next, this.target * (this.ceilingHinted || this.ceilingGuessed ? 1.15 : 1.03));
       }
     }
+    if (this.unsure) next = Math.min(next, Math.max(this.target, this.ceiling * UNSURE_OVER));
     // The browser's estimate is a ceiling only while we are really using the link and something backs it up (onRemb).
     if (this.remb && t - this.rembAt < 5000 && !quiet && this._hinted(t)) next = Math.min(next, Math.max(this.target, this.remb));
     return Math.max(next, this.target);

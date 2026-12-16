@@ -46,6 +46,7 @@ const JUDGE_MS = 500;
 const ROOM_ACKS = 3;                 // after the first ack, how many more _judgeRoom waits for
 const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
 const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
+const TRY_AFTER_MS = 2000, TRY_MOST_MS = 60000; // see _tryLink
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
 // How long one look at which relay is up is trusted, and how old it gets before the next look (keepPick, every half minute),
 // so that a viewer's offer never waits for one: it took 120-300 ms of each sign-in, the offer otherwise being ready in 20.
@@ -523,12 +524,13 @@ export class WsMediaSender {
       offeredKbps: () => this.offeredKbps(), stalled: () => this.stalled(),
       onTarget: kbps => {
         // As MediaSender does: why the picture got sharper or blurrier, in host.log.
-        this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
+        this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''}) CEIL ${Math.round(this.bitrate?.ceiling ?? 0)} guessed ${this.bitrate?.ceilingGuessed} unsure ${this.bitrate?.unsure}`);
         onBitrate(kbps);
       },
       onHold: why => this.log?.info?.(`bitrate held at ${this.bitrate.target} kbit/s over the relay (${why}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''})`),
     });
     this.tick = null;
+    this.tryAt = this.tryWait = 0; // see _tryLink
   }
 
   start() {
@@ -652,6 +654,10 @@ export class WsMediaSender {
       const carried = this._carried(i, t - heldMs);
       if (carried && this.bitrate.ceilingHinted) this.bitrate.noteProven(carried, RELAY_START_KBPS);
       this._judgeFirst(t - heldMs, bytes, t - heldMs - sentAt, carried);
+      // (Whatever picture it was: a window opening says as much as the one _tryLink asks for. Round trip and all, so never
+      // more than the link carries: less the shortest round trip, a 400 kbit/s link read as 4.7 and over 20 Mbit/s, as every
+      // round trip so far had been through a queue.)
+      if (carried && this._calm(t) && this.bitrate.noteTried(carried, RELAY_START_KBPS)) this.tryWait = this.tryAt = 0;
     }
     this.inflight.splice(0, i);
     if (!this.inflight.length) this.firstFull = false;
@@ -707,15 +713,31 @@ export class WsMediaSender {
 
   // The first `n` frames out have all arrived by `at` (and the ack has come back): the link carries at least that, from any
   // of them on, in that time (kbit/s; 0: too little to say). Told to the bitrate controller while it goes by the viewer's
-  // memory of a poor link, and what a session's first acks are held against.
+  // memory of a poor link, or by a guess (guessing), and what a session's first acks are held against.
   _carried(n, at) {
-    if (!this.firsts && !this.bitrate.ceilingHinted) return 0;
+    if (!this.firsts && !this.bitrate.ceilingHinted && !this.bitrate.guessing) return 0;
     let bytes = 0, best = 0;
     for (let i = n - 1; i >= 0; i--) {
       bytes += this.inflight[i][2];
       if (bytes >= PROOF_BYTES) best = Math.max(best, bytes * 8 / Math.max(1, at - this.inflight[i][1]));
     }
     return best;
+  }
+
+  // The bitrate goes by a guess at what the link carries, and too little moves on screen to show whether it is right
+  // (BitrateController.unsure): ask for a whole picture, which a still screen has room for, and see how long it takes.
+  // Ever less often, as on a link that is slow each one takes a moment.
+  _tryLink() {
+    const t = this.now();
+    if (!this._calm(t) || !this.bitrate.unsure || t < this.tryAt) return;
+    this.tryWait = Math.min(TRY_MOST_MS, (this.tryWait || TRY_AFTER_MS) * 3);
+    this.tryAt = t + this.tryWait;
+    this.askKeyframe('to see what the link carries');
+  }
+
+  // Nothing cut or held back for a moment.
+  _calm(t) {
+    return !this.waitingForKeyframe && !this.firsts && t - Math.max(this.bitrate.lastDecrease, this.droppedAt) >= TRY_AFTER_MS;
   }
 
   pushAudio({ ptsUs, data }) {
@@ -760,6 +782,7 @@ export class WsMediaSender {
     // at all, and the last round trip would say all is well).
     const rtt = this.acks && this.rtt !== null ? Math.max(this.rtt, this.inflight.length ? this.now() - this.inflight[0][1] - ACK_GAP_MS : 0) / 1000 : undefined;
     this.bitrate.onReport({ fractionLost, rtt });
+    this._tryLink();
   }
 
   // Nothing has been acked for STALL_MS with frames out, or hadn't until a second and a half ago: the link stood still.
