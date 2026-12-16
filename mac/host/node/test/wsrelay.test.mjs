@@ -505,18 +505,20 @@ test('before the first ack, only a little goes out beyond the first frame: a slo
       if (media.totals.videoFrames > before) out += bytes;
     }
     const totals = { ...media.totals, out };
-    // The first ack: frames go again (from a keyframe), as usual.
+    // The first ack, 60 kB in a second and a half: a slow link, so not yet. Once it has everything, from a keyframe.
+    const again = () => { t += 33; media.pushVideo({ keyframe: true, ptsUs: t * 1000, data: new Uint8Array(12_500) }); return media.totals.videoFrames - totals.videoFrames; };
+    const last = media.inflight.at(-1)[0];
     media.onAck(0, 0);
-    t += 33;
-    media.pushVideo({ keyframe: true, ptsUs: t * 1000, data: new Uint8Array(12_500) });
-    totals.after = media.totals.videoFrames - totals.videoFrames;
+    totals.after = [again()];
+    media.onAck(last, 0);
+    totals.after.push(again());
     media.stop();
     return totals;
   };
   const acking = run(true);
   assert.ok(acking.out <= 60_000 + 64 * 1024, `the first keyframe and at most 64 kB more (${acking.out})`);
   assert.ok(acking.dropped > 30, `the rest dropped (${acking.dropped})`);
-  assert.equal(acking.after, 1, 'the first ack lets frames through again');
+  assert.deepEqual(acking.after, [0, 1], 'frames go again once what was out has arrived');
   // A viewer that never acks (an older one): as before, nothing held back for acks that won't come.
   const older = run(false);
   assert.equal(older.dropped, 0);
@@ -708,4 +710,55 @@ test('which relay is up is looked up ahead of time, so an offer does not wait fo
   await looking;
   assert.equal(r._picked, null);
   assert.equal(await r.pick(), BASE);
+});
+
+// A session's first seconds over a pretend relay link: `rate` kbit/s (TCP: everything queues, nothing is lost), `rtt` ms
+// there and back, held back at some moment (`stall`: [from, until]); the viewer acks at most every 200 ms.
+function firstSeconds({ rate = Infinity, rtt = 60, stall = null, hint = 0 }) {
+  let t = 1000, free = 0, due = null, lastAck = -Infinity, cutAt = 0, held = 0;
+  const arriving = [], acks = [];
+  const peer = { bufferedAmount: 0, av: true, _send: () => {} };
+  const m = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  m.start();
+  if (hint) m.bitrate.startFrom(hint);
+  const start = m.bitrate.target;
+  for (let ms = 0; ms < 2500; ms++) {
+    t = 1000 + ms;
+    if (ms % 33 === 0) {
+      const n = m.totals.videoFrames, bytes = ms === 0 || m.waitingForKeyframe ? 28_000 : Math.round(m.bitrate.target * 1000 / 8 / 30);
+      m.pushVideo({ keyframe: ms === 0 || m.waitingForKeyframe, ptsUs: ms * 1000, data: new Uint8Array(bytes) });
+      if (m.totals.videoFrames > n) {
+        free = Math.max(free, t) + bytes * 8 / rate;
+        let at = free + rtt / 2;
+        if (stall && at > stall[0] && at < stall[1]) at = stall[1];
+        arriving.push({ at, pts: ms * 1000 });
+      } else held += 33;
+    }
+    while (arriving.length && arriving[0].at <= t) due = arriving.shift();
+    if (due && t - lastAck >= 200) { acks.push({ at: t + rtt / 2, pts: due.pts, held: t - due.at }); lastAck = t; due = null; }
+    while (acks.length && acks[0].at <= t) { const a = acks.shift(); m.onAck(a.pts, a.held); }
+    if (!cutAt && m.bitrate.target < start) cutAt = ms;
+  }
+  m.stop();
+  return { target: m.bitrate.target, start, cutAt, held };
+}
+
+test('a first session over a slow relay link: its first acks say how fast it is, and nothing is piled on before', () => {
+  for (const [rate, within, held] of [[600, 1500, 1500], [1000, 1000, 900], [2000, 1000, 500]]) {
+    const r = firstSeconds({ rate });
+    assert.ok(r.target > rate * 0.7 && r.target < rate * 0.9, `${rate}: ${r.target}`);
+    assert.ok(r.cutAt > 0 && r.cutAt < within, `${rate}: after ${r.cutAt} ms`);
+    assert.ok(r.held < held, `${rate}: held back ${r.held} ms`);
+  }
+  const was = firstSeconds({ rate: 800, hint: 8000 });
+  assert.equal(was.start, 6000);
+  assert.ok(was.target < 800 && was.cutAt < 1500, `a good link remembered that is poor today: ${was.target} after ${was.cutAt} ms`);
+});
+
+test('... and one that carries it, near, far or held up by Wi-Fi for a moment, is left alone', () => {
+  for (const link of [{}, { rtt: 10 }, { rtt: 220 }, { rate: 12000 }, { stall: [1100, 1300] }, { stall: [1300, 1700] }, { rate: 20000, stall: [1500, 1750] }]) {
+    const r = firstSeconds(link);
+    assert.deepEqual([r.target, r.cutAt], [3000, 0], JSON.stringify(link));
+    assert.ok(r.held <= 330, `${JSON.stringify(link)}: held back ${r.held} ms`);
+  }
 });

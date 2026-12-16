@@ -11,7 +11,7 @@ import {
   fromUtf8, readAck,
 } from '../../../site/js/shared/wsrelay.js';
 import { QUALITY, DEFAULT_QUALITY } from '../../../site/js/shared/proto.js';
-import { BitrateController, STALL_MS, RTT_WINDOW_MS, PROOF_BYTES } from './media.mjs';
+import { BitrateController, STALL_MS, RTT_WINDOW_MS, PROOF_BYTES, FIRST_MS } from './media.mjs';
 import { NearRooms, roomName } from './rooms.mjs';
 
 const PEER_TIMEOUT_MS = 20000;       // from opening the relay WebSocket to the viewer being there
@@ -43,6 +43,8 @@ const SOUND_LATE_MS = 1000;
 // PERCH_BENCH_RELAY, December 2026).
 const RELAY_START_KBPS = 3000;
 const JUDGE_MS = 500;
+const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
+const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
 // How long one look at which relay is up is trusted, and how old it gets before the next look (keepPick, every half minute),
 // so that a viewer's offer never waits for one: it took 120-300 ms of each sign-in, the offer otherwise being ready in 20.
@@ -505,6 +507,8 @@ export class WsMediaSender {
     this.acked = [];        // [time, bytes] acked in the last second
     this.ackedBytes = 0;
     this.acks = false;      // this viewer acks
+    this.firstFull = false; // as much went out before the first ack as may (_beforeFirstAck), and isn't all acked yet
+    this.firsts = null;     // the first acks, until they have said how fast the link is or FIRST_MS is over
     this.rtt = null;        // ms, the newest round trip from an ack
     this.ackAt = -Infinity; // the newest ack,
     this.stallAt = -Infinity; // and when one last came after a wait of STALL_MS or more (stalled)
@@ -531,6 +535,7 @@ export class WsMediaSender {
     this.enabled = true;
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
+    this.firsts = { at: this.now(), last: 0, min: Infinity, kbps: Infinity }; // see _judgeFirst
     this.askKeyframe('session started');
     // Twice a second: tell the bitrate controller how the link is doing. With acks a round trip is measured about
     // five times a second, and a queue showed in two readings once a second only when it had grown to 170–250 ms.
@@ -576,10 +581,15 @@ export class WsMediaSender {
   // A viewer that acks (every one that takes sound inside video does: they came later), none acked yet, and this frame
   // would put more than FIRST_ACK_BYTES out beyond the first one.
   _beforeFirstAck(bytes) {
-    if (!this.peer.av || this.acks || !this.inflight.length) return false;
+    if (!this.peer.av || !this.inflight.length) return false;
+    // Once that much was out with no ack: a slow link, or a far one. Nothing more until it has all arrived, or the acks
+    // have said how fast the link is (_judgeFirst). Started again at the first ack, a second burst at the same bitrate
+    // went after the first: on a 1 Mbit/s link the picture then stood still for another 1.3 s.
+    if (this.firstFull) return !this.acks || (this.firsts !== null && this.now() - this.firsts.at < FIRST_MS);
+    if (this.acks) return false;
     let out = 0;
     for (let i = 1; i < this.inflight.length; i++) out += this.inflight[i][2];
-    return out + bytes > FIRST_ACK_BYTES;
+    return (this.firstFull = out + bytes > FIRST_ACK_BYTES);
   }
 
   _minRtt() {
@@ -635,8 +645,11 @@ export class WsMediaSender {
     if (!i) return;
     if (this.acks && t - Math.max(this.ackAt, this.inflight[0][1]) >= STALL_MS) this.stallAt = t;
     this.ackAt = t;
-    if (sentAt !== null) this._proven(i, t - heldMs);
+    // (A first ack that proves FIRST_OK_KBPS at least: a far link, not a slow one.)
+    if (!this.acks && sentAt !== null && bytes * 8 / Math.max(1, t - heldMs - this.inflight[0][1]) >= FIRST_OK_KBPS) this.firstFull = false;
+    if (sentAt !== null) { this._proven(i, t - heldMs); this._judgeFirst(t - heldMs, bytes, t - heldMs - sentAt); }
     this.inflight.splice(0, i);
+    if (!this.inflight.length) this.firstFull = false;
     this.acks = true;
     this.acked.push([t, bytes]);
     this.ackedBytes += bytes;
@@ -645,6 +658,21 @@ export class WsMediaSender {
       this.rtts.push([t, this.rtt]);
       while (this.rtts.length > 1 && t - this.rtts[0][0] > RTT_WINDOW_MS) this.rtts.shift();
     }
+  }
+
+  // A session's first acks: while frames queue, what came between two arrivals over the time between them is the link's
+  // speed. Said by two in a row it is taken at once (BitrateController.noteMeasured), not after the readings that show a
+  // queue: those came 1.2-2.6 s in, with up to a second of pictures waiting in the network by then. The quicker of
+  // the two, as Wi-Fi holding everything back for a moment makes one slow and the next quick.
+  _judgeFirst(at, bytes, rtt) {
+    const q = this.firsts;
+    if (!q || at - q.at > FIRST_MS) { this.firsts = null; return; }
+    q.min = Math.min(q.min, rtt);
+    const kbps = q.last && rtt - q.min >= FIRST_LATE_MS ? bytes * 8 / Math.max(1, at - q.last) : Infinity;
+    const two = Math.max(kbps, q.kbps);
+    q.last = at;
+    q.kbps = kbps;
+    if (Number.isFinite(two) && this.bitrate.noteMeasured(two)) this.firsts = null;
   }
 
   // The first `n` frames out have all arrived by `at` (and the ack has come back): the link carries at least that, from any
