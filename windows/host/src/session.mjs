@@ -472,6 +472,8 @@ export class Session {
       onKeyframe: () => this.hub.keyframe(this),
       onBitrate: kbps => this.hub.bitrate(this, kbps),
       echo: this.guest ? null : n => this._send({ t: 'echo', n }),
+      // (The frame rate is chosen again: 60 at once where the link has room, not after four readings two seconds apart.)
+      onRoom: () => { if (!this.guest) { this._presetRates(); this.hub.captureChanged(this); } },
     };
     // Over the Worker relay, whole frames go over the WebSocket instead of RTP (wsrelay.mjs).
     this.media = this.peer.createMediaSender ? this.peer.createMediaSender(mediaOptions)

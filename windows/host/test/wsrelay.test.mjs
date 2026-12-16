@@ -699,10 +699,10 @@ test('which relay is up is looked up ahead of time, so an offer does not wait fo
 // A session's first seconds over a pretend relay link: `rate` kbit/s (TCP: everything queues, nothing is lost), `rtt` ms
 // there and back, held back at some moment (`stall`: [from, until]); the viewer acks at most every 200 ms.
 function firstSeconds({ rate = Infinity, rtt = 60, stall = null, hint = 0 }) {
-  let t = 1000, free = 0, due = null, lastAck = -Infinity, cutAt = 0, held = 0;
+  let t = 1000, free = 0, due = null, lastAck = -Infinity, cutAt = 0, held = 0, roomAt = 0;
   const arriving = [], acks = [];
   const peer = { bufferedAmount: 0, av: true, _send: () => {} };
-  const m = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+  const m = new WsMediaSender({ peer, now: () => t, onKeyframe: () => {}, onBitrate: () => {}, onRoom: () => { roomAt = t - 1000; } });
   m.start();
   if (hint) m.bitrate.startFrom(hint);
   const start = m.bitrate.target;
@@ -724,7 +724,7 @@ function firstSeconds({ rate = Infinity, rtt = 60, stall = null, hint = 0 }) {
     if (!cutAt && m.bitrate.target < start) cutAt = ms;
   }
   m.stop();
-  return { target: m.bitrate.target, start, cutAt, held };
+  return { target: m.bitrate.target, start, cutAt, held, roomAt };
 }
 
 test('a first session over a slow relay link: its first acks say how fast it is, and nothing is piled on before', () => {
@@ -742,7 +742,27 @@ test('a first session over a slow relay link: its first acks say how fast it is,
 test('... and one that carries it, near, far or held up by Wi-Fi for a moment, is left alone', () => {
   for (const link of [{}, { rtt: 10 }, { rtt: 220 }, { rate: 12000 }, { stall: [1100, 1300] }, { stall: [1300, 1700] }, { rate: 20000, stall: [1500, 1750] }]) {
     const r = firstSeconds(link);
-    assert.deepEqual([r.target, r.cutAt], [3000, 0], JSON.stringify(link));
+    assert.equal(r.cutAt, 0, JSON.stringify(link));
+    assert.ok(r.target >= 3000, JSON.stringify(link));
     assert.ok(r.held <= 330, `${JSON.stringify(link)}: held back ${r.held} ms`);
   }
+});
+
+test('a fast relay link with nothing remembered starts as one remembered does, within a second; a slower one is found out', () => {
+  for (const link of [{}, { rtt: 220 }, { rate: 20000 }]) {
+    const r = firstSeconds(link);
+    assert.equal(r.target, 6000, JSON.stringify(link));
+    assert.ok(r.roomAt > 0 && r.roomAt < 1100, `${JSON.stringify(link)}: after ${r.roomAt} ms`);
+  }
+  for (const rate of [1000, 2000]) assert.equal(firstSeconds({ rate }).roomAt, 0);
+  // Where the first pictures don't say, more is tried, and the next acks say how much was too much.
+  for (const rate of [3500, 4000, 5000]) {
+    const r = firstSeconds({ rate });
+    assert.ok(r.target >= rate * 0.75 && r.target < rate, `${rate}: ${r.target}`);
+  }
+  const far = firstSeconds({ rate: 8000, rtt: 100 });
+  assert.equal(far.target, 6000);
+  assert.ok(far.roomAt < 2000, `after ${far.roomAt} ms`);
+  // A poor link remembered is climbed out of by what gets through (noteProven), as before.
+  assert.equal(firstSeconds({ hint: 300 }).roomAt, 0);
 });

@@ -65,6 +65,7 @@ export const STEADY_LOSS_MS = 3000;
 export const CEILING_MEMORY_MS = 120000;
 const PROVEN_SHARE = 0.7; // see noteProven
 const MEASURED_SHARE = 0.8; // see noteMeasured
+const ROOM_SHARE = 0.75, ROOM_STEP = 1.5; // see noteRoom
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
 const FIRST_ECHOES = 14;    // ... and at most this many
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
@@ -297,7 +298,8 @@ export class BitrateController {
   // (Within a tenth of the link's speed at 1, 2 and 4 Mbit/s, so climbed past as a ceiling found is, 3% a second.)
   noteMeasured(kbps) {
     const to = kbps * MEASURED_SHARE;
-    if (this.lastDecrease || this._clamp(to) >= this.target) return false;
+    // (What carries the target is no slow link: a 4 Mbit/s one was cut to 2.6 for 3.2 getting through of the 3 asked for.)
+    if (kbps >= this.target * 0.95 || this.lastDecrease || this._clamp(to) >= this.target) return false;
     const t = this.now();
     this.why = `the first pictures got through at ${Math.round(kbps)}`;
     this.ceiling = kbps;
@@ -305,6 +307,19 @@ export class BitrateController {
     this.ceilingHinted = this.ceilingWifi = false;
     this.ceilingGuessed = false;
     this._set(to);
+    return true;
+  }
+
+  // A session that started low with nothing remembered, and its first pictures say the link carries about `kbps`
+  // (WsMediaSender._judgeRoom): go on from ROOM_SHARE of that, at most where the preset starts. 0: they
+  // don't say, but nothing queues.
+  noteRoom(kbps) {
+    const to = Math.min(kbps ? kbps * ROOM_SHARE : this.target * ROOM_STEP, this.preset.kbps);
+    if (this.lastDecrease || this.ceilingHinted || this.queueMs >= QUEUE_HINT_MS || to < this.target * 1.25) return false;
+    this.why = kbps ? `the first pictures got through at ${kbps < 20000 ? Math.round(kbps) : 'over 20000'}` : 'the first pictures got through, trying more';
+    this.startHint = to < this.preset.kbps ? to : 0;
+    this._set(to);
+    this.lastIncrease = this.now();
     return true;
   }
 

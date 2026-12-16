@@ -43,6 +43,7 @@ const SOUND_LATE_MS = 1000;
 // PERCH_BENCH_RELAY, December 2026).
 const RELAY_START_KBPS = 3000;
 const JUDGE_MS = 500;
+const ROOM_ACKS = 3;                 // after the first ack, how many more _judgeRoom waits for
 const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
 const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
@@ -490,8 +491,8 @@ export class WsPeer {
 // The acks give what WebRTC's reports do: the round trip (and so the queue building up) and what really got through,
 // and a picture too far behind has frames dropped until it catches up.
 export class WsMediaSender {
-  constructor({ peer, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {}, now = () => Date.now() }) {
-    Object.assign(this, { peer, log, onKeyframe, now });
+  constructor({ peer, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {}, onRoom = () => {}, now = () => Date.now() }) {
+    Object.assign(this, { peer, log, onKeyframe, onRoom, now }); // onRoom: the link turned out fast (_judgeRoom)
     this.enabled = false;
     this.waitingForKeyframe = true;
     this.lastKeyframeAsk = -Infinity;
@@ -535,7 +536,7 @@ export class WsMediaSender {
     this.enabled = true;
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
-    this.firsts = { at: this.now(), last: 0, min: Infinity, kbps: Infinity }; // see _judgeFirst
+    this.firsts = { at: this.now(), last: 0, min: Infinity, kbps: Infinity, rtts: [], key: 0 }; // see _judgeFirst
     this.askKeyframe('session started');
     // Twice a second: tell the bitrate controller how the link is doing. With acks a round trip is measured about
     // five times a second, and a queue showed in two readings once a second only when it had grown to 170–250 ms.
@@ -673,6 +674,25 @@ export class WsMediaSender {
     q.last = at;
     q.kbps = kbps;
     if (Number.isFinite(two) && this.bitrate.noteMeasured(two)) this.firsts = null;
+    else this._judgeRoom(q, bytes, rtt);
+  }
+
+  // ... and a fast link shows in them too: the first picture, two or three times the size of the next, takes hardly longer
+  // than those do. What it had more than they, over how much longer it took, is the link's speed. Started at
+  // RELAY_START_KBPS, a link that carries 50 Mbit/s was at the preset's bitrate after 8 s and at 60 frames a second after
+  // 10. Should it be wrong, frames queue, and the next two acks say so.
+  _judgeRoom(q, bytes, rtt) {
+    if (!q.rtts.length) q.key = bytes;
+    q.rtts.push(rtt);
+    if (q.rtts.length <= ROOM_ACKS) return;
+    const [first, ...later] = q.rtts, least = Math.min(...later), more = q.key - this.bitrate.target * 1000 / 8 / 30;
+    const steady = Math.max(...later) - least < FIRST_LATE_MS;
+    const kbps = q.key && more > PROOF_BYTES ? more * 8 / Math.max(1, first - least) : 0;
+    q.rtts = [rtt];
+    q.key = 0;
+    // (A far link's first picture takes a round trip more, its TCP window still small, and jitter hides the rest: where
+    // that doesn't say it, half as much again while nothing queues, and the same once more.)
+    if (steady && (this.bitrate.noteRoom(kbps) || (this.sentKbps() ?? 0) > this.bitrate.target * 0.6 && this.bitrate.noteRoom(0))) this.onRoom();
   }
 
   // The first `n` frames out have all arrived by `at` (and the ack has come back): the link carries at least that, from any
