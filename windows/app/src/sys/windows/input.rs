@@ -1,7 +1,7 @@
 //! Performs planned input with SendInput. Every event Roost sends is marked (dwExtraInfo = ROOST_MARK) so the
 //! privacy curtain can tell the viewer's keys from ones pressed at the PC itself (only the latter lift it).
 use crate::keymap::Key;
-use crate::planner::{Button, Planned};
+use crate::planner::{Button, Planned, Touch};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
 
@@ -46,6 +46,12 @@ pub fn post(plan: &[Planned]) {
             Planned::Wheel { dx, dy, .. } => {
                 if *dy != 0 { inputs.push(mouse(MOUSEEVENTF_WHEEL, 0, 0, *dy)); }
                 if *dx != 0 { inputs.push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, *dx)); }
+            }
+            Planned::Touch { phase, a, b } => {
+                flush(&mut inputs);
+                if let Err(e) = super::touch::send(*phase, [*a, *b]) {
+                    if *phase == Touch::Down { crate::log::write("WARN", "input", &format!("Windows took no pinch: {e}")); }
+                }
             }
             Planned::Key { key: Key::Scan { code, ext }, down } => {
                 let mut f = KEYEVENTF_SCANCODE;

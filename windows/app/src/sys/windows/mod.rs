@@ -5,6 +5,7 @@ mod capture;
 mod clipboard;
 mod input;
 mod screens;
+mod touch;
 mod uia;
 mod ui;
 

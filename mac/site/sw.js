@@ -74,7 +74,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '403918f226851133',
+    'version': '2b5ea149828f9f68',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -117,9 +117,9 @@ const PAGES = {
       'windows/css/viewer.css': 'a8e0813539ed9a8a',
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
-      'windows/js/viewer/viewer.js': '4d18707a713c9753',
-      'windows/js/viewer/pointer.js': '7ee2825aa5506911',
-      'windows/js/viewer/keyboard.js': '604be9808b0476e7',
+      'windows/js/viewer/viewer.js': '12c185f8529e6506',
+      'windows/js/viewer/pointer.js': '935f7eaa3c655570',
+      'windows/js/viewer/keyboard.js': 'ce9f72d89720e5f5',
       'windows/js/viewer/banners.js': 'df730be026f13468',
       'windows/js/viewer/palette.js': 'd9cf1982da2bfa6b',
       'windows/js/viewer/stats.js': '81c55874c5384cca',

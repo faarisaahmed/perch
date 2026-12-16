@@ -24,6 +24,7 @@ export class KeyboardInput {
     Object.assign(this, { surface, softkbd, keysBar, session, swapCtrlCmd, enabled, onActivity, shortcut, onPasteKey, onScroll });
     this.heldBackV = false;
     this.held = new HeldKeys();
+    this.down = new Set(); // this keyboard's keys held down now (its own codes)
     this.sticky = 0;       // modifier bits latched on the Key deck
     this.composing = false;
     this.listeners = [];
@@ -85,6 +86,7 @@ export class KeyboardInput {
 
   // Lets go of every key and button on the PC (the viewer lost focus, so it would never see them come back up).
   releaseAll() {
+    this.down.clear();
     if (this.held.size || this.sticky) this.session.sendInput({ t: 'rel' });
     this.held.clear();
     this._setSticky(0);
@@ -92,7 +94,13 @@ export class KeyboardInput {
 
   // --- real keyboard ---
 
+  // Is Ctrl held down on this keyboard itself (not a pinch, which browsers report as Ctrl and the wheel)?
+  ctrlHeld() { return this.down.has('ControlLeft') || this.down.has('ControlRight'); }
+
   _key(e) {
+    if (e.code) {
+      if (e.type === 'keydown') this.down.add(e.code); else this.down.delete(e.code);
+    }
     if (!this.enabled()) return;
     const target = e.target;
     const inSoft = target === this.softkbd;

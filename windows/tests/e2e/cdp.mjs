@@ -49,10 +49,10 @@ function outliveGuard(proc, dir) {
   watch.unref();
 }
 
-export async function launchChrome({ port = randomPort(), userDataDir, extraArgs = [], baseDir } = {}) {
+export async function launchChrome({ port = randomPort(), userDataDir, extraArgs = [], baseDir, headed = false } = {}) {
   const dir = userDataDir || mkdtempSync(path.join(baseDir || tmpdir(), 'chrome-prof-'));
   const args = [
-    '--headless=new',
+    ...(headed ? [] : ['--headless=new']),
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${dir}`,
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',

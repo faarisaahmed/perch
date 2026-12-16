@@ -132,7 +132,25 @@ impl App {
                     sys::post_input(&plan);
                 }
             };
-            for m in rx {
+            // A resting pinch is repeated this often, and is over after this long without a word from the viewer (its
+            // page ends one itself after half a second).
+            const PINCH_HOLD: Duration = Duration::from_millis(40);
+            const PINCH_LOST: Duration = Duration::from_millis(1500);
+            let mut heard = Instant::now();
+            loop {
+                let m = if planner.hold_pinch().is_empty() || echo {
+                    match rx.recv() { Ok(m) => m, Err(_) => break }
+                } else {
+                    match rx.recv_timeout(PINCH_HOLD) {
+                        Ok(m) => m,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            sys::post_input(&if heard.elapsed() > PINCH_LOST { planner.end_pinch() } else { planner.hold_pinch() });
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                };
+                heard = Instant::now();
                 match m {
                     InputMsg::Frame(payload) => {
                         let Some(msg) = ipc::parse_object(&payload) else { warn!("ignored an input frame that isn't a JSON object"); continue };

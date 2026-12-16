@@ -27,6 +27,33 @@ impl Rect {
     pub fn is_empty(&self) -> bool { self.w <= 0.0 || self.h <= 0.0 }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch { Down, Move, Up }
+
+/// A pinch under way: two fingers either side of `center`, `spread` pixels apart, side by side or one above the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pinch { center: (f64, f64), across: bool, spread: f64, min: f64, max: f64 }
+
+impl Pinch {
+    /// Fingers for a pinch at `p`: along whichever way has more room, the middle moved in from an edge it is too near.
+    fn begin(p: (f64, f64), bounds: Rect, growing: bool) -> Self {
+        let side = bounds.w.min(bounds.h);
+        let room = |at: f64, from: f64, len: f64| (at - from).min(from + len - 1.0 - at).max(side * 0.2).min((len - 1.0) / 2.0);
+        let (rx, ry) = (room(p.0, bounds.x, bounds.w), room(p.1, bounds.y, bounds.h));
+        let across = rx >= ry;
+        let half = rx.max(ry).floor();
+        let inside = |at: f64, from: f64, len: f64| at.clamp(from + half, (from + len - 1.0 - half).max(from + half));
+        let center = if across { (inside(p.0, bounds.x, bounds.w), p.1) } else { (p.0, inside(p.1, bounds.y, bounds.h)) };
+        let (min, max) = (side * 0.08, half * 2.0);
+        Self { center, across, spread: if growing { side * 0.15 } else { (side * 0.5).min(max) }, min, max }
+    }
+    fn touch(&self, phase: Touch) -> Planned {
+        let h = self.spread / 2.0;
+        let at = |d: f64| if self.across { ((self.center.0 + d).round(), self.center.1) } else { (self.center.0, (self.center.1 + d).round()) };
+        Planned::Touch { phase, a: at(-h), b: at(h) }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Planned {
     /// Absolute move to a pixel of the virtual desktop.
@@ -36,6 +63,8 @@ pub enum Planned {
     Button { b: Button, down: bool, x: f64, y: f64 },
     /// Wheel amounts in Windows units (120 = one notch); positive dy = content moves down (wheel turned away).
     Wheel { dx: i32, dy: i32, x: f64, y: f64 },
+    /// Two fingers on the screen, for a pinch.
+    Touch { phase: Touch, a: (f64, f64), b: (f64, f64) },
     Key { key: Key, down: bool },
     Text(String),
     Sys(String),
@@ -51,6 +80,8 @@ impl Planned {
             Planned::Button { b, down, x, y } =>
                 json!({"type": if *down { "down" } else { "up" }, "button": b.name(), "x": r(*x), "y": r(*y)}),
             Planned::Wheel { dx, dy, x, y } => json!({"type": "wheel", "dx": dx, "dy": dy, "x": r(*x), "y": r(*y)}),
+            Planned::Touch { phase, a, b } =>
+                json!({"type": "touch", "phase": format!("{phase:?}").to_lowercase(), "a": [r(a.0), r(a.1)], "b": [r(b.0), r(b.1)]}),
             Planned::Key { key: Key::Scan { code, ext }, down } => json!({"type": "key", "scan": code, "ext": ext, "down": down}),
             Planned::Key { key: Key::Vk(vk), down } => json!({"type": "key", "vk": vk, "down": down}),
             Planned::Text(s) => json!({"type": "text", "s": s}),
@@ -70,20 +101,22 @@ pub struct Planner {
     cursor: Option<(f64, f64)>,
     /// Fractions of a wheel unit left over from earlier scrolls (touchpads and phones send small deltas).
     wheel_rest: (f64, f64),
+    pinch: Option<Pinch>,
 }
 
 impl Planner {
     pub fn new(bounds: Rect) -> Self {
-        Self { bounds, held_buttons: vec![], held_keys: vec![], cursor: None, wheel_rest: (0.0, 0.0) }
+        Self { bounds, held_buttons: vec![], held_keys: vec![], cursor: None, wheel_rest: (0.0, 0.0), pinch: None }
     }
 
-    pub fn is_holding_anything(&self) -> bool { !self.held_buttons.is_empty() || !self.held_keys.is_empty() }
+    pub fn is_holding_anything(&self) -> bool { !self.held_buttons.is_empty() || !self.held_keys.is_empty() || self.pinch.is_some() }
 
     pub fn plan(&mut self, msg: &Obj) -> Vec<Planned> {
         match jsonv::s(msg, "t") {
             Some("m") => self.plan_move(msg),
             Some("b") => self.plan_button(msg),
             Some("w") => self.plan_wheel(msg),
+            Some("z") => self.plan_pinch(msg),
             Some("k") => self.plan_key(msg),
             Some("txt") => self.plan_text(msg),
             Some("rel") => self.release_all(),
@@ -100,6 +133,7 @@ impl Planner {
     pub fn release_all(&mut self) -> Vec<Planned> {
         let mut out = vec![];
         let (x, y) = self.cursor.unwrap_or_else(|| self.bounds.mid());
+        if let Some(p) = self.pinch.take() { out.push(p.touch(Touch::Up)); }
         for b in self.held_buttons.drain(..).rev() { out.push(Planned::Button { b, down: false, x, y }); }
         let keys: Vec<Key> = self.held_keys.drain(..).rev().collect();
         for k in keys.iter().filter(|k| keymap::modifier(**k).is_none()) { out.push(Planned::Key { key: *k, down: false }); }
@@ -168,6 +202,45 @@ impl Planner {
         if wx != 0.0 || wy != 0.0 { out.push(Planned::Wheel { dx: wx as i32, dy: wy as i32, x: p.0, y: p.1 }); }
         out
     }
+
+    /// A pinch on the viewer's touchpad, passed on as two fingers on this PC's screen: the app under them zooms its
+    /// page, picture or map smoothly. Fingers that run out of screen (or of space between them) are lifted and put down
+    /// again further in (or apart), as a person does.
+    fn plan_pinch(&mut self, msg: &Obj) -> Vec<Planned> {
+        let Some(p) = self.point(msg) else { return vec![] };
+        let by = jsonv::n(msg, "dz").unwrap_or(0.0).clamp(-0.5, 1.0);
+        let mut out = vec![];
+        if by != 0.0 {
+            self.move_if_needed(p, &mut out);
+            let mut pinch = self.pinch.take();
+            if let Some(q) = pinch {
+                let next = q.spread * (1.0 + by);
+                if next < q.min || next > q.max { out.push(q.touch(Touch::Up)); pinch = None; }
+            }
+            let mut q = pinch.unwrap_or_else(|| {
+                let q = Pinch::begin(p, self.bounds, by > 0.0);
+                out.push(q.touch(Touch::Down));
+                q
+            });
+            q.spread = (q.spread * (1.0 + by)).clamp(q.min, q.max);
+            out.push(q.touch(Touch::Move));
+            self.pinch = Some(q);
+        }
+        if jsonv::b(msg, "end") == Some(true) {
+            if let Some(q) = self.pinch.take() {
+                out.push(q.touch(Touch::Up));
+                // A touch hides the mouse pointer until it next moves.
+                if let Some((x, y)) = self.cursor { out.push(Planned::Move { x, y }); }
+            }
+        }
+        out
+    }
+
+    /// Fingers resting in the middle of a pinch: the same again, as Windows lifts those it hears nothing of.
+    pub fn hold_pinch(&self) -> Vec<Planned> { self.pinch.iter().map(|q| q.touch(Touch::Move)).collect() }
+
+    /// A pinch whose end never came: lift the fingers.
+    pub fn end_pinch(&mut self) -> Vec<Planned> { self.pinch.take().iter().map(|q| q.touch(Touch::Up)).collect() }
 
     fn holds_modifier(&self, m: Modifier) -> bool {
         self.held_keys.iter().any(|k| keymap::modifier(*k) == Some(m))
@@ -243,6 +316,38 @@ mod tests {
 
     fn p() -> Planner { Planner::new(Rect::new(1920.0, 0.0, 2560.0, 1440.0)) }
     fn m(v: Value) -> Obj { v.as_object().unwrap().clone() }
+
+    #[test]
+    fn a_pinch_is_two_fingers_that_stay_on_the_screen() {
+        let spread = |t: &Planned| match t { Planned::Touch { a, b, .. } => (b.0 - a.0).hypot(b.1 - a.1), _ => panic!("{t:?}") };
+        let phase = |t: &Planned| match t { Planned::Touch { phase, .. } => Some(*phase), _ => None };
+        for (x, y) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.5), (0.5, 1.0), (1.0, 1.0)] {
+            let mut pl = p();
+            let mut all = vec![];
+            for by in [0.1, 0.1, 0.05] { all.extend(pl.plan(&m(json!({"t":"z","dz":by,"x":x,"y":y})))); }
+            assert!(pl.is_holding_anything());
+            assert!(matches!(all[0], Planned::Move { .. }));
+            assert_eq!(all[1..].iter().map(|t| phase(t).unwrap()).collect::<Vec<_>>(), [Touch::Down, Touch::Move, Touch::Move, Touch::Move]);
+            let grown = spread(&all[4]) / spread(&all[1]);
+            assert!((grown - 1.1 * 1.1 * 1.05).abs() < 0.02, "{grown} at {x},{y}");
+            // Far more than fits: lifted and put down again, never off the display.
+            for i in 0..60 { all.extend(pl.plan(&m(json!({"t":"z","dz":if i < 30 { 0.2 } else { -0.2 },"x":x,"y":y})))); }
+            all.extend(pl.plan(&m(json!({"t":"z","dz":0,"end":true,"x":x,"y":y}))));
+            assert!(matches!(all.last(), Some(Planned::Move { .. })) && !pl.is_holding_anything());
+            let mut down = false;
+            for t in &all {
+                let Planned::Touch { phase, a, b } = t else { continue };
+                for q in [a, b] { assert!(q.0 >= 1920.0 && q.0 < 4480.0 && q.1 >= 0.0 && q.1 < 1440.0, "{q:?} at {x},{y}"); }
+                assert_eq!(down, *phase != Touch::Down);
+                down = *phase != Touch::Up;
+            }
+            assert!(!down);
+        }
+        let mut pl = p();
+        assert!(pl.plan(&m(json!({"t":"z","dz":0,"end":true,"x":0.5,"y":0.5}))).is_empty(), "nothing to end");
+        pl.plan(&m(json!({"t":"z","dz":-0.1,"x":0.5,"y":0.5})));
+        assert_eq!(pl.release_all().iter().filter_map(phase).collect::<Vec<_>>(), [Touch::Up], "let go of when the viewer is gone");
+    }
 
     #[test]
     fn pointer_maps_onto_the_display_and_stays_inside() {

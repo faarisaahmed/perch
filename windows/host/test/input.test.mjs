@@ -32,6 +32,11 @@ test('buttons, scrolling, keys, text and release are checked field by field', ()
   assert.deepEqual(validateInput({ t: 'w', dx: 0, dy: -120, x: 0.5, y: 0.5 }, 'input'), { t: 'w', dx: 0, dy: -120, x: 0.5, y: 0.5 });
   assert.deepEqual(validateInput({ t: 'w', dx: 1e9, dy: -1e9, x: 0.5, y: 0.5 }, 'input'), { t: 'w', dx: MAX_SCROLL, dy: -MAX_SCROLL, x: 0.5, y: 0.5 });
   assert.equal(validateInput({ t: 'w', dx: 0, dy: 0, x: 0.5, y: 0.5 }, 'input'), null, 'a scroll of nothing');
+  assert.deepEqual(validateInput({ t: 'z', dz: 0.05, x: 0.5, y: 0.5, more: 1 }, 'input'), { t: 'z', dz: 0.05, x: 0.5, y: 0.5 });
+  assert.deepEqual(validateInput({ t: 'z', dz: -9, x: 0.5, y: 0.5 }, 'input'), { t: 'z', dz: -0.5, x: 0.5, y: 0.5 });
+  assert.deepEqual(validateInput({ t: 'z', dz: 0, end: true, x: 0.5, y: 0.5 }, 'input'), { t: 'z', dz: 0, x: 0.5, y: 0.5, end: true });
+  assert.equal(validateInput({ t: 'z', dz: 0, x: 0.5, y: 0.5 }, 'input'), null, 'a pinch of nothing');
+  assert.equal(validateInput({ t: 'z', dz: NaN, x: 0.5, y: 0.5 }, 'input'), null);
 
   assert.deepEqual(validateInput({ t: 'k', c: 'KeyA', k: 'a', d: true, m: 9 }, 'input'), { t: 'k', c: 'KeyA', k: 'a', d: true, m: 9 });
   assert.deepEqual(validateInput({ t: 'k', c: 'Enter', d: false, m: 255 }, 'input'), { t: 'k', c: 'Enter', k: '', d: false, m: 15 });

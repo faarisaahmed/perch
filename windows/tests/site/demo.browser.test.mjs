@@ -397,6 +397,37 @@ test('desktop: mouse moves, clicks, double clicks, right clicks and scrolling', 
   await page.close();
 });
 
+test('touchpad pinch: a pinch on the PC; a scroll with Ctrl held on the keyboard, or on an older Roost', async () => {
+  const page = await openPage(stack, demoUrl());
+  await ready(page);
+  await floatingDock(page);
+  const wheel = dy => page.eval(`document.getElementById('surface').dispatchEvent(new WheelEvent('wheel',
+    { bubbles: true, cancelable: true, clientX: 640, clientY: 400, deltaY: ${dy}, ctrlKey: true }))`);
+  let n = await count(page);
+  for (const dy of [-10, -10, 5]) await wheel(dy);
+  await page.waitFor(`window.__roost.demoMessages.slice(${n}).some(m => m.t === 'z' && m.end)`, { what: 'the end of the pinch' });
+  const sent = await messages(page, n);
+  assert.deepEqual(sent.filter(m => m.t === 'z').map(m => m.dz), [0.1052, 0.1052, -0.0488, 0]);
+  assert.equal(sent.filter(m => m.t === 'k' || m.t === 'w').length, 0, 'no keys, no scrolling');
+  const scrolls = async what => {
+    await page.waitFor(`window.__roost.demoMessages.slice(${n}).some(m => m.t === 'w')`, { what });
+    assert.equal((await messages(page, n)).filter(m => m.t === 'z').length, 0, what);
+  };
+  const ctrl = type => page.eval(`document.getElementById('surface').dispatchEvent(new KeyboardEvent('${type}',
+    { bubbles: true, cancelable: true, code: 'ControlLeft', key: 'Control', ctrlKey: ${type === 'keydown'} }))`);
+  n = await count(page);
+  await ctrl('keydown');
+  await wheel(-50);
+  await scrolls('Ctrl and the wheel');
+  await ctrl('keyup');
+  await page.eval(`window.__roost.demoSession.caps = window.__roost.demoSession.caps.filter(c => c !== 'pinch')`);
+  n = await count(page);
+  await wheel(-50);
+  await scrolls('an older Roost');
+  assert.deepEqual(page.problems(), []);
+  await page.close();
+});
+
 test('desktop: keys go to the PC with the protocol\'s code, key and modifier bits; ⌘ is Ctrl on a Mac; focus loss releases them', async () => {
   const page = await openPage(stack, demoUrl());
   await ready(page);
