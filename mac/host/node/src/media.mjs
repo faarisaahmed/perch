@@ -64,6 +64,11 @@ export const STEADY_LOSS_MS = 3000;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
 const PROVEN_SHARE = 0.7; // see noteProven
+const MEASURED_SHARE = 0.8; // see noteMeasured
+const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
+const FIRST_ECHOES = 14;    // ... and at most this many
+const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
+const FIRST_LATE_MS = 30;   // later than the quickest by this much: packets are queueing
 export const PROOF_BYTES = 4096; // a picture smaller than this says nothing about the link
 const MEASURE_KBPS = 1600; // paced as for this bitrate at least (Pacer sends 2.5 times as fast), while finding out
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
@@ -285,6 +290,22 @@ export class BitrateController {
     this._set(to);
     this.lastIncrease = this.now();
     this.trying = true;
+  }
+
+  // A session's first pictures came back from the viewer later and later (MediaSender._judgeFirst): the link is full, and
+  // `kbps` is what it carries. Start again from a little below that, before its buffer overflows.
+  // (Within a tenth of the link's speed at 1, 2 and 4 Mbit/s, so climbed past as a ceiling found is, 3% a second.)
+  noteMeasured(kbps) {
+    const to = kbps * MEASURED_SHARE;
+    if (this.lastDecrease || this._clamp(to) >= this.target) return false;
+    const t = this.now();
+    this.why = `the first pictures got through at ${Math.round(kbps)}`;
+    this.ceiling = kbps;
+    this.ceilingAt = this.hintAt = this.lastDecrease = t;
+    this.ceilingHinted = this.ceilingWifi = false;
+    this.ceilingGuessed = false;
+    this._set(to);
+    return true;
   }
 
   // Twice the frames a second are about to go out (30 to 60): more than this link has been seen to carry. Until it
@@ -986,6 +1007,8 @@ export class MediaSender {
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
     this.echoing = null;  // the one on its way: { n, at, bytes, from }
+    this.answered = null; // the first pictures' cut, until what was sent before it is past: see _lossOver
+    this.firsts = null;   // the echoes behind a session's first pictures, with nothing remembered: see _judgeFirst
     this.stillPoor = false; // the last one said the link is no better than remembered
     this.enabled = false;
     this.waitingForKeyframe = true;
@@ -1053,20 +1076,32 @@ export class MediaSender {
     this.enabled = true;
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
+    if (this.echo) {
+      this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], first: Infinity, last: 0 };
+      this.echo(0);
+    }
     this.askKeyframe('session started');
   }
 
   // While going by the viewer's memory of a poor link: a message right behind a picture big enough to tell comes back once
   // the picture is through, so the link carries at least the picture in that time (over the relay, the acks say it).
   _measure(f) {
-    if (!this.echo || !this.bitrate.ceilingHinted || this.bitrate.lastDecrease || f.bytes < PROOF_BYTES) return;
+    if (!this.echo || this.bitrate.lastDecrease || f.bytes < PROOF_BYTES) return;
     const t = this.now();
+    if (!this.bitrate.ceilingHinted) {
+      const q = this.firsts;
+      if (!q || q.n >= FIRST_ECHOES || t - q.at > FIRST_MS) return;
+      q.out.set(-++q.n, { from: f.sentFrom, bytes: f.bytes });
+      this.echo(-q.n);
+      return;
+    }
     if (this.echoing && t - this.echoing.at < 1000) return;
     this.echoing = { n: (this.echoing?.n ?? 0) + 1, at: t, bytes: f.bytes, from: f.sentFrom };
     this.echo(this.echoing.n);
   }
 
   noteEcho(n) {
+    if (n <= 0) { this._judgeFirst(n); return; }
     const e = this.echoing;
     if (!e || e.n !== n || e.done) return;
     e.done = true;
@@ -1074,6 +1109,40 @@ export class MediaSender {
     const before = this.bitrate.target;
     this.bitrate.noteProven(e.bytes * 8 / Math.max(1, this.now() - e.from), this.bitrate.preset.kbps);
     this.stillPoor = this.bitrate.target <= before;
+  }
+
+  // With nothing remembered a session starts at the preset's bitrate, and on a slower link its buffer overflowed: 30-70%
+  // of the first second lost, and the first cut only after it. An echo behind each of the first pictures says it sooner:
+  // on a full link each comes back later than the one before, and the time between two is the time the link took for the
+  // picture between them. The quicker of the last two is taken, as Wi-Fi holding everything back for a moment makes one
+  // slow and the next quick. On a link so slow that its buffer is full before that, one, if the first picture (its time
+  // less an empty round trip) says much the same.
+  _judgeFirst(n) {
+    const q = this.firsts, e = q?.out.get(n);
+    if (!e) return;
+    q.out.delete(n);
+    const t = this.now(), rtt = t - e.from;
+    const rate = took => (took > 0 ? e.bytes * 8 / took : Infinity);
+    if (e.bytes && q.last) q.rates.push(rate(t - q.last));
+    else if (e.bytes) q.first = q.rtts.length ? rate(rtt - q.rtts[0]) : Infinity;
+    if (e.bytes) q.last = t;
+    q.rtts.push(rtt);
+    const late = rtt - Math.min(...q.rtts), rtts = q.rtts.slice(-3);
+    if (late < FIRST_LATE_MS || rtts.some((x, i) => i && x <= rtts[i - 1])) return;
+    const two = q.rates.slice(-2), kbps = two.length === 2 ? Math.max(...two)
+      : q.rates.length && late >= FIRST_LATE_MS * 3 && q.first < q.rates[0] * 1.5 ? q.rates[0] : Infinity;
+    if (!Number.isFinite(kbps)) return;
+    if (!this.bitrate.noteMeasured(kbps)) return;
+    this.answered = { t, seq: this.vseq };
+    // This late, the link's buffer is about to overflow, or has: what waits here would be lost too, and with it every
+    // picture until the viewer misses one and asks (most of a second). A fresh start at the new bitrate instead, once
+    // what is in the buffer is through.
+    if (late >= FIRST_LATE_MS * 3) {
+      this.pacer.clear();
+      this.waitingForKeyframe = true;
+      this.lastKeyframeAsk = t + late - KEYFRAME_MIN_GAP_MS;
+      this.askKeyframe('started again for a slow link');
+    }
   }
 
   setQuality(name) {
@@ -1258,8 +1327,18 @@ export class MediaSender {
     let lost = r.packetsLost;
     if (!Number.isFinite(highest) || !Number.isFinite(lost)) return r.fractionLost / 256;
     if (lost >= 0x800000) lost -= 0x1000000; // a signed 24-bit total (duplicates can make it negative)
-    const base = this.lossBase;
     const t = this.now();
+    // What was sent before the first pictures' cut (and until the encoder had followed it) was lost to the rate it ended:
+    // counted again, a 1 Mbit/s link measured at 915 was cut to 734, 455 and 290 in its first two seconds.
+    const a = this.answered;
+    if (a) {
+      if (t - a.t < ANSWERED_MS) a.seq = this.vseq;
+      if (((highest - a.seq) & 0xffff) >= 0x8000 || t - a.t < ANSWERED_MS) return null;
+      this.answered = null;
+      this.lossBase = { highest, lost, t };
+      return null;
+    }
+    const base = this.lossBase;
     if (!base || highest < base.highest) {
       this.lossBase = { highest, lost, t };
       return null;

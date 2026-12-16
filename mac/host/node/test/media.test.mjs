@@ -1389,7 +1389,8 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   m.start();
   m.pushVideo(key(9000));
   await new Promise(r => setTimeout(r, 100));
-  assert.deepEqual(echoes, [], 'not without a memory to check');
+  assert.deepEqual(echoes, [0, -1], 'the ones behind a first session\'s pictures (_judgeFirst)');
+  echoes.length = 0;
   m.bitrate.startFrom(300);
   assert.equal(m.bitrate.target, 255, 'a little under it');
   m.pushVideo(key(2000));
@@ -1445,5 +1446,77 @@ test('sender: over WebRTC the bitrate goes below the relay\'s floor, for a link 
   assert.equal(m.bitrate.target, RTP_FLOOR_KBPS);
   assert.ok(RTP_FLOOR_KBPS < FLOOR_KBPS);
   assert.equal(new BitrateController()._clamp(50), FLOOR_KBPS);
+  m.stop();
+});
+
+// A session's first pictures (16 kB, one each 17 ms) over a pretend link: `rate` kbit/s, `rtt` ms there and back, and
+// held back for a while at some moment (`stall`: [from, until]). The target a second on, and when it was first cut.
+function firstPictures({ rate = Infinity, rtt = 40, stall = null }) {
+  let t = 1000;
+  const backs = [];
+  let free = 0;
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: n => {
+    let there = Math.max(free, t) + rtt / 2;
+    if (stall && there > stall[0] && there < stall[1]) there = stall[1];
+    backs.push({ n, at: there + rtt / 2 });
+  } });
+  m.start();
+  let cutAt = 0;
+  for (let ms = 1; ms <= 600; ms++) {
+    t = 1000 + ms;
+    if (ms % 17 === 0 && ms <= 400) {
+      const from = t;
+      free = Math.max(free, t) + 16000 * 8 / rate;
+      m._measure({ bytes: 16000, keyframe: ms === 17, sentFrom: from });
+    }
+    for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); if (!cutAt && m.bitrate.lastDecrease) cutAt = ms; }
+  }
+  const r = { target: m.bitrate.target, cutAt, guessed: m.bitrate.ceilingGuessed };
+  m.stop();
+  return r;
+}
+
+test('a first session on a slow link: its first pictures say how fast it is, within a fraction of a second', () => {
+  for (const rate of [1000, 2000, 4000]) {
+    const r = firstPictures({ rate });
+    assert.ok(r.target > rate * 0.75 && r.target < rate * 0.85, `${rate}: ${r.target}`);
+    assert.ok(r.cutAt > 0 && r.cutAt < 450, `${rate}: after ${r.cutAt} ms`);
+    assert.equal(r.guessed, false, 'climbed past gently');
+  }
+});
+
+test('... and a link that carries them, near, far or with Wi-Fi holding them back for a moment, is left alone', () => {
+  for (const link of [{}, { rtt: 5 }, { rtt: 220 }, { rate: 12000 }, { rate: 30000, stall: [1100, 1300] }, { stall: [1020, 1220] },
+    { stall: [1200, 1260] }, { rtt: 10, stall: [1050, 1400] }]) {
+    const r = firstPictures(link);
+    assert.deepEqual([r.target, r.cutAt], [6000, 0], JSON.stringify(link));
+  }
+});
+
+test('a first session on a slow link: what was lost before its first cut is not cut for again, and a fresh picture goes out', async () => {
+  let t = 1000;
+  const video = fakeSender(1111), keyframes = [];
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: () => {}, onKeyframe: () => keyframes.push(t) });
+  m.start();
+  const pictures = n => { for (let i = 0; i < n; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: i % 10 === 9 }, { ts: i }); };
+  const seq = () => video.sent.at(-1).header.sequenceNumber;
+  const rr = lost => video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence: seq(), packetsLost: lost, fractionLost: 0 }] });
+  pictures(60); rr(0);
+  m.firsts.out.set(-1, { from: t, bytes: 16000 }); m.firsts.out.set(-2, { from: t + 17, bytes: 16000 });
+  t += 20; m.noteEcho(0);
+  t += 130; m.noteEcho(-1);
+  t += 128; m.noteEcho(-2);
+  const target = m.bitrate.target;
+  assert.ok(target > 750 && target < 850, `1 Mbit/s: ${target}`);
+  assert.equal(m.waitingForKeyframe, true);
+  await new Promise(r => setTimeout(r, 400));
+  assert.equal(keyframes.length, 2, 'asked for once the buffer has had time to empty');
+  pictures(100); t += 250; rr(90);
+  t += 400; pictures(60); rr(110);
+  assert.equal(m.bitrate.target, target, 'lost before the cut, or before the encoder followed it');
+  t += 1000; pictures(60); rr(110);
+  assert.equal(m.bitrate.target, target);
+  t += 1000; pictures(60); rr(140);
+  assert.ok(m.bitrate.target < target, 'lost after it: cut for as ever');
   m.stop();
 });

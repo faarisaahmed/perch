@@ -327,7 +327,8 @@ picture than that), `{t:"ping", n, ts}`, `{t:"bye"}`.
 
 Mac → viewer: `{t:"echo", n}`, sent over WebRTC right behind a big picture while the session goes by a poor link the
 viewer remembers; the viewer sends it straight back (a viewer that doesn't know it ignores it). The time it takes says how
-fast the picture got through.
+fast the picture got through. With nothing remembered, one goes at the start (`n` 0) and one behind each of the first
+pictures (`n` below 0): when they come back later and later, the time between them says how fast the link is.
 
 For Macs with `window` in `caps` (never for guests): `{t:"windows"}` asks which windows are on screen (answered with
 `{t:"windows", list: [{id, app, title, width, height}]}`, front to back, sizes in points);
