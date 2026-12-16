@@ -19,6 +19,9 @@ import { fromBase32, totp } from '../../host/src/totp.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // ROOST_E2E_APP=<folder of an unzipped release> tests a packaged Roost instead: its own bundled Node.js and host.
 const BUNDLE = process.env.ROOST_E2E_APP || null;
+// ROOST_E2E_REAL=1 (build machines only): the PC's own screen and sound, the tray icon and the privacy curtain, as on
+// someone's PC; only input is still reported instead of performed. Checks that Roost is still there afterwards.
+const REAL = process.env.ROOST_E2E_REAL === '1';
 const EXE = process.platform === 'win32' ? 'roost.exe' : 'roost';
 const APP = BUNDLE ? join(BUNDLE, EXE) : join(ROOT, 'app/target/release', EXE);
 const HOST = join(ROOT, 'host/src/main.mjs');
@@ -57,7 +60,7 @@ test.before(async () => {
   home = mkdtempSync(join(tmpdir(), 'roost-app-e2e-'));
   setup = { port: await freePort(), key: randomBytes(32).toString('base64url') };
   const node = process.execPath;
-  const args = ['--synthetic', '--echo-input', '--no-ui', ...(BUNDLE ? [] : ['--node', node, '--host', HOST])];
+  const args = [...(REAL ? ['--allow-system-changes'] : ['--synthetic', '--no-ui']), '--echo-input', ...(BUNDLE ? [] : ['--node', node, '--host', HOST])];
   roost = spawn(APP, args, {
     env: {
       ...process.env,
@@ -92,7 +95,35 @@ test.after(async () => {
   if (home) rmSync(home, { recursive: true, force: true });
 });
 
-test('the real app and host: set up, pair from the website, picture from OpenH264, sound from Opus, input reported', async () => {
+test('a real session: the PC\'s own screen and sound, with the curtain; Roost is still there after it', { skip: !REAL }, async (t) => {
+  await api('updateSettings', { patch: { curtain: true } });
+  const { result } = await api('totpStart', {});
+  secret = fromBase32(result.secret);
+  await api('totpConfirm', { code: await freshCode() });
+  const { result: pairing } = await api('pairStart', {});
+  const alive = (when) => assert.ok(roost.exitCode === null && roost.signalCode === null,
+    `Roost ended (${roost.exitCode === null ? roost.signalCode : `0x${(roost.exitCode >>> 0).toString(16)}`}) ${when}:\n${roost.log.slice(-3000)}`);
+  const page = await openPage(stack,
+    pairing.link.replace('connect.html#', `connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'app-real' });
+  await page.waitScreen('pair', { timeoutMs: 20000 });
+  await page.click('#btnCreate');
+  await page.waitScreen('code', { timeoutMs: 20000 });
+  await page.click('#code');
+  await page.type(await freshCode());
+  await page.waitScreen('viewer', { timeoutMs: 20000 }).catch(e => { alive('signing in'); throw e; });
+  await page.waitFor(`document.getElementById('video').videoWidth > 0`, { timeoutMs: 20000, what: 'the PC\'s screen' })
+    .catch(e => { alive('before the first picture'); throw e; });
+  await sleep(8000);
+  alive('during the session');
+  assert.equal((await state()).state, 'connected');
+  await page.close?.();
+  await stack.closePages();
+  await sleep(3000);
+  alive('after the session');
+  t.diagnostic(roost.log.split('\n').filter(l => /capture|curtain|sound|loopback|session/i.test(l)).slice(-25).join('\n'));
+});
+
+test('the real app and host: set up, pair from the website, picture from OpenH264, sound from Opus, input reported', { skip: REAL }, async () => {
   const s0 = await state();
   assert.equal(s0.test, true);
   assert.equal(s0.permissions.screen, true, 'Windows has no Screen Recording permission');

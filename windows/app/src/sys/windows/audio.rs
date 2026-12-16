@@ -98,14 +98,16 @@ fn process_loopback_client() -> Result<IAudioClient, String> {
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
                 TargetProcessId: GetCurrentProcessId(), ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE } },
         };
-        let pv = PROPVARIANT { Anonymous: PROPVARIANT_0 { Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+        // Never dropped: dropping one has Windows free what it points to, and `params` is on this stack. Windows ends a
+        // program for that at once, with nothing logged: every session with sound ended Roost just as it began.
+        let pv = std::mem::ManuallyDrop::new(PROPVARIANT { Anonymous: PROPVARIANT_0 { Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
             vt: VT_BLOB, wReserved1: 0, wReserved2: 0, wReserved3: 0,
             Anonymous: PROPVARIANT_0_0_0 { blob: windows::Win32::System::Com::BLOB {
                 cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &mut params as *mut _ as *mut u8 } },
-        }) } };
+        }) } });
         let (tx, rx) = mpsc::channel();
         let handler: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
-        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&pv), &handler)
+        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*pv), &handler)
             .map_err(|e| format!("process loopback: {e}"))?;
         rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "process loopback didn't start".to_string())?;
         let (mut hr, mut unknown) = (windows::core::HRESULT(0), None);
@@ -414,5 +416,24 @@ fn play(device: Option<&str>, rx: mpsc::Receiver<Vec<f32>>, stop: &AtomicBool, r
         }
         let _ = client.Stop();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The PC's own sound, started and stopped twice as two sessions do. A PC without sound may refuse: that is an
+    /// error, not the end of Roost (and of this test run), which freeing Windows' parameter block twice was.
+    #[test]
+    fn sound_capture_starts_and_stops() {
+        com();
+        for _ in 0..2 {
+            match process_loopback_client() { Ok(_) => println!("process loopback: started"), Err(e) => println!("process loopback: {e}") }
+            match capture(Box::new(|_: &[f32], _: u64| {}), AudioLevels::NORMAL) {
+                Ok(mut c) => { std::thread::sleep(Duration::from_millis(300)); c.stop(); println!("sound capture: ran"); }
+                Err(e) => println!("sound capture: {e}"),
+            }
+        }
     }
 }

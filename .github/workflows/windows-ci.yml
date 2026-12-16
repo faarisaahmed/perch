@@ -110,6 +110,12 @@ jobs:
         run: |
           run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/app.test.mjs; }
           run || { echo "::warning::app end-to-end test failed once; retrying"; run; }
+      - name: A real session (this machine's own screen and sound, the tray and the curtain); Roost must outlive it
+        shell: bash
+        env: { ROOST_E2E_REAL: '1' }
+        run: |
+          run() { node --test --test-force-exit --test-timeout=180000 tests/e2e/app.test.mjs; }
+          run || { echo "::warning::the real session failed once; retrying"; run; }
       - name: A pinch, with the real roost.exe over a real Chrome window
         shell: bash
         run: |

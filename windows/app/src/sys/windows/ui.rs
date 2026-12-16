@@ -871,8 +871,12 @@ thread_local! {
 /// on the PC's own keyboard lift it. Returns whether it is up.
 fn curtain(on: bool) -> bool {
     if !on {
-        CURTAINS.with(|c| for h in c.borrow_mut().drain(..) { unsafe { let _ = DestroyWindow(h); } });
-        HOOK.with(|k| if let Some(k) = k.borrow_mut().take() { unsafe { let _ = UnhookWindowsHookEx(k); } });
+        // (Taken out first: these calls can run our own window procedures, and the curtain again, before they return.)
+        let windows = CURTAINS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        for h in windows { unsafe { let _ = DestroyWindow(h); } }
+        let hook = HOOK.with(|k| k.borrow_mut().take());
+        if let Some(k) = hook { unsafe { let _ = UnhookWindowsHookEx(k); } }
+        unsafe { let _ = KillTimer(Some(hwnd()), 77); }
         return false;
     }
     if !super::curtain_supported() { return false; }
@@ -916,9 +920,10 @@ fn curtain_refit() {
 
 unsafe extern "system" fn curtain_timer(_: HWND, _: u32, _: usize, _: u32) {
     // Other always-on-top windows can come over it; put it back on top now and then.
-    CURTAINS.with(|c| for h in c.borrow().iter() {
-        unsafe { let _ = SetWindowPos(*h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
-    });
+    let windows = CURTAINS.with(|c| c.borrow().clone());
+    for h in windows {
+        unsafe { let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+    }
 }
 
 unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1022,5 +1027,22 @@ mod tests {
         unsafe { SendMessageW(h, WM_KEYDOWN, Some(WPARAM(VK_ESCAPE.0 as usize)), Some(LPARAM(0))); }
         pump();
         assert!(!panel_visible());
+    }
+
+    /// The privacy curtain, really shown (every other test only asks for it): up, fitted to the displays again, down.
+    #[test]
+    fn the_curtain_goes_up_and_down() {
+        // It covers the screen: only on a build machine, never on the PC of someone running the tests.
+        if std::env::var_os("CI").is_none() { return; }
+        for _ in 0..2 {
+            let up = curtain(true);
+            println!("curtain up: {up}");
+            pump();
+            curtain_refit();
+            unsafe { curtain_timer(HWND::default(), 0, 0, 0); }
+            pump();
+            assert!(!curtain(false));
+            pump();
+        }
     }
 }
