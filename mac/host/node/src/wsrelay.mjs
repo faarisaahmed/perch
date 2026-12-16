@@ -524,7 +524,7 @@ export class WsMediaSender {
       offeredKbps: () => this.offeredKbps(), stalled: () => this.stalled(),
       onTarget: kbps => {
         // As MediaSender does: why the picture got sharper or blurrier, in host.log.
-        this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''}) CEIL ${Math.round(this.bitrate?.ceiling ?? 0)} guessed ${this.bitrate?.ceilingGuessed} unsure ${this.bitrate?.unsure}`);
+        this.log?.info?.(`bitrate ${kbps} kbit/s over the relay (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''}${this.rtt !== null ? `, round trip ${Math.round(this.rtt)} ms` : ''})`);
         onBitrate(kbps);
       },
       onHold: why => this.log?.info?.(`bitrate held at ${this.bitrate.target} kbit/s over the relay (${why}; sending ${Math.round(this.sentKbps() ?? 0)}${this.acks ? `, getting through ${Math.round(this.deliveredKbps() ?? 0)}` : ''})`),
