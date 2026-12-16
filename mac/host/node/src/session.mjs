@@ -615,6 +615,9 @@ export class Session {
     if (jb !== null) parts.push(`jitter buffer ${jb} ms`);
     if (dec !== null) parts.push(`decode ${dec} ms`);
     if (ping !== null) parts.push(`ping ${ping} ms`);
+    // Over the relay: the viewer's half of the way (connection.js relayLegs).
+    const leg = n(msg.leg, 1e5), near = n(msg.near, 1e5);
+    if (leg !== null) parts.push(`relay ${leg} ms from the viewer${near !== null ? ` (one opened by it: ${near} ms)` : ''}`);
     this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
   }
 

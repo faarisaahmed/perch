@@ -798,11 +798,18 @@ export class Viewer {
   // hidden: a hidden page shows nothing, and the stretch starts again when it is back.
   _seen(snap) {
     if (document.hidden) { this.seenFrom = null; return; }
-    if (!this.seenFrom) { this.seenFrom = snap; return; }
+    if (!this.seenFrom) {
+      this.seenFrom = snap;
+      if (this.legs === undefined && !this.guest) {
+        this.legs = null;
+        this.session.relayLegs?.().then(l => { this.legs = l; }, () => {});
+      }
+      return;
+    }
     if (snap.t - this.seenFrom.t < SEEN_EVERY_MS) return;
     const report = seenReport(this.seenFrom, snap, { pingMs: this.pingMs });
     this.seenFrom = snap;
-    if (report) this.session.send(report);
+    if (report) { this.session.send({ ...report, ...this.legs }); this.legs = null; }
   }
 
   async _stats() {
