@@ -61,6 +61,7 @@ export const STEADY_LOSS = 0.08;
 export const STEADY_LOSS_MS = 3000;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
+const PROVEN_SHARE = 0.7; // see noteProven
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
 // The viewer's "The connection is slow" note follows `link`, which only changes once the link has looked slow (or
 // fine again) for this long: one Wi-Fi hiccup is not a slow connection, and flashing the note for it was misleading.
@@ -263,6 +264,22 @@ export class BitrateController {
     if (this.startHint >= this.target) return;
     this.why = 'the link as it was last time';
     this._set(this.startHint);
+  }
+
+  // While going by the viewer's memory of a poor link: pictures have just got through at `kbps` (over the relay, from their
+  // acks), so it is better today. Start from PROVEN_SHARE of that, at most where a session without a memory starts
+  // (`cautious`), and climb on as one does. A memory of 300 kbit/s, left by a bad patch of Wi-Fi, took 20 to 32 seconds to
+  // climb out of, on a link with nothing wrong, in 7 of 14 sessions that had one (host.log, December 2026).
+  noteProven(kbps, cautious) {
+    if (!this.ceilingHinted || this.lastDecrease || this.queueMs >= QUEUE_HINT_MS) return;
+    const to = Math.min(kbps * PROVEN_SHARE, cautious, this.preset.kbps);
+    if (to < this.target * 1.25) return;
+    this.why = `pictures got through at ${Math.round(kbps)}: better than last time`;
+    if (to >= Math.min(cautious, this.preset.kbps)) { this.ceiling = 0; this.ceilingHinted = false; }
+    else this.ceiling = Math.max(this.ceiling, to / 0.85);
+    this._set(to);
+    this.lastIncrease = this.now();
+    this.trying = true;
   }
 
   // Twice the frames a second are about to go out (30 to 60): more than this link has been seen to carry. Until it

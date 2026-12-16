@@ -42,6 +42,7 @@ const SOUND_LATE_MS = 1000;
 // brought 60 frames no sooner: the wait for four good readings (FpsGovernor) sets that (latency.bench.mjs
 // PERCH_BENCH_RELAY, December 2026).
 const RELAY_START_KBPS = 3000;
+const PROOF_BYTES = 4096;            // less than this says nothing about the link (_proven)
 const JUDGE_MS = 500;
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
 // How long one look at which relay is up is trusted, and how old it gets before the next look (keepPick, every half minute),
@@ -627,6 +628,7 @@ export class WsMediaSender {
     if (!i) return;
     if (this.acks && t - Math.max(this.ackAt, this.inflight[0][1]) >= STALL_MS) this.stallAt = t;
     this.ackAt = t;
+    if (sentAt !== null) this._proven(i, t - heldMs);
     this.inflight.splice(0, i);
     this.acks = true;
     this.acked.push([t, bytes]);
@@ -636,6 +638,18 @@ export class WsMediaSender {
       this.rtts.push([t, this.rtt]);
       while (this.rtts.length > 1 && t - this.rtts[0][0] > RTT_WINDOW_MS) this.rtts.shift();
     }
+  }
+
+  // The first `n` frames out have all arrived by `at` (and the ack has come back): the link carries at least that, from any
+  // of them on, in that time. Told to the bitrate controller while it goes by the viewer's memory of a poor link.
+  _proven(n, at) {
+    if (!this.bitrate.ceilingHinted) return;
+    let bytes = 0, best = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      bytes += this.inflight[i][2];
+      if (bytes >= PROOF_BYTES) best = Math.max(best, bytes * 8 / Math.max(1, at - this.inflight[i][1]));
+    }
+    if (best) this.bitrate.noteProven(best, RELAY_START_KBPS);
   }
 
   pushAudio({ ptsUs, data }) {

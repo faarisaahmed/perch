@@ -615,6 +615,46 @@ test('relay sender: a link that stands still is told from one that is slow, by i
   media.stop();
 });
 
+test('relay sender: a poor link remembered from last time is let go of as soon as pictures get through faster', () => {
+  let t = 10_000, pts = 0;
+  const peer = { av: true, bufferedAmount: 0, _send: () => {} };
+  const start = (kbps, hint = 300) => {
+    const media = new WsMediaSender({ peer, quality: 'balanced', now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+    media.enabled = true;
+    if (hint) media.bitrate.startFrom(hint);
+    pts = 0;
+    // One picture of `bytes`, over a link of `kbps` with a 35 ms round trip, acked 20 ms after it came.
+    media.show = bytes => {
+      pts += 33_000;
+      media.pushVideo({ keyframe: pts === 33_000, ptsUs: pts, data: Buffer.alloc(bytes) });
+      t += 35 + bytes * 8 / kbps + 20;
+      media.onAck(pts, 20);
+      return media.bitrate.target;
+    };
+    return media;
+  };
+  let m = start(50_000);
+  assert.equal(m.bitrate.target, 300, 'starts as it was');
+  assert.equal(m.show(1000), 300, 'a tiny picture says nothing');
+  const after = m.show(12_000); // 96 kbit in 37 ms
+  assert.ok(after > 1500 && after <= 3000, `a picture that came at once does: ${after}`);
+  m.show(30_000);
+  assert.equal(m.bitrate.target, 3000, 'no higher than a session without a memory starts');
+  assert.equal(m.bitrate.ceilingHinted, false);
+  assert.equal(m.show(60_000), 3000, 'and on from there as one');
+  m = start(300);
+  for (let i = 0; i < 5; i++) assert.equal(m.show(12_000), 300, 'the link is as poor as it was');
+  m = start(1000);
+  m.show(18_000);
+  assert.ok(m.bitrate.target > 450 && m.bitrate.target < 800, `part of the way on a link that is part better: ${m.bitrate.target}`);
+  m = start(50_000);
+  m.bitrate._cut(t, 300, 'packets queueing');
+  m.bitrate.lastDecrease = t;
+  const cut = m.bitrate.target;
+  m.show(12_000);
+  assert.equal(m.bitrate.target, cut, 'not after a cut in this session: that is no memory');
+});
+
 test('which relay is up is looked up ahead of time, so an offer does not wait for it', async () => {
   const BACKUP = 'https://perchrelay.shares.zrok.io';
   const s = await store();
