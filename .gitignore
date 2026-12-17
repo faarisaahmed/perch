@@ -10,3 +10,4 @@ mac/tests/e2e/out/
 .reference/
 .build-intel/
 .wrangler/
+*.orig
