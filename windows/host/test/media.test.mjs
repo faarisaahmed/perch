@@ -251,6 +251,43 @@ function afterTwoLosses({ clean = 0, early, with41, rtt }) {
   return top;
 }
 
+// One big picture queues for a moment, and the browser's estimate falls to 461 kbit/s and rises 3% a second from there.
+// `cap`: what the link carries from then on. The target at its lowest, and second by second.
+function afterBigPicture(cap) {
+  const clock = fakeClock();
+  let sent = 0, got = 0;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent, receivedKbps: () => got });
+  clock.tick(5000);
+  b.noteRtt(0.04);
+  const went = [];
+  let remb = 461, queue = 0;
+  for (let s = 0; s < 12; s++) {
+    sent = b.target * 0.9;
+    got = s ? Math.min(sent, cap) : sent; // (the reports tell of the second before)
+    queue = s === 0 ? 90 : Math.min(400, Math.max(0, (sent - cap) / cap * 1000));
+    for (let half = 0; half < 2; half++) { // (the reports and the estimate come about twice a second)
+      clock.tick(505);
+      b.onReport({ fractionLost: 0, rtt: 0.04 + queue / 1000 });
+      b.onRemb(Math.round(remb) * 1000);
+      remb *= 1.015;
+    }
+    went.push(b.target);
+  }
+  return went;
+}
+
+test('bitrate: after one big picture, an estimate far below what arrives doesn\'t take the target to the floor', () => {
+  // A 10 Mbit/s link, real Windows, December 2026: 5218 -> 2609 -> 1305 -> 653 -> 459 -> 217, 640x360, half a minute to come back.
+  const went = afterBigPicture(10000);
+  assert.ok(Math.min(...went) >= P.balanced.kbps * 0.45, `lowest ${Math.min(...went)}: ${went}`);
+  assert.ok(went.at(-1) >= P.balanced.kbps * 0.9, `back within 12 s: ${went}`);
+});
+
+test('bitrate: a link that really got that slow is still followed down', () => {
+  const went = afterBigPicture(500);
+  assert.ok(went.findIndex(k => k <= 600) >= 0 && went.findIndex(k => k <= 600) <= 5, `within 6 s: ${went}`);
+});
+
 test('bitrate: a link full from the first second keeps the ceiling found, though its round trips show no queue', () => {
   for (const when of [{ rtt: 0.27 }, { with41: 0.275, rtt: 0.275 }, { early: 0.27, with41: 0.275, rtt: 0.11 }]) {
     const top = afterTwoLosses(when);
@@ -1566,6 +1603,18 @@ test('picture size: pictures too heavy to move at all give way too, though they 
     const still = new ResolutionGovernor();
     for (let i = 0; i < 10; i++) assert.equal(still.update(3240, 1920, sample), undefined, JSON.stringify(sample));
   }
+});
+
+test('picture size: straight to a size that moves, and the ones too big for it are not tried again', () => {
+  // Real Windows, the whole screen moving on a 4 Mbit/s link: 1600, 1280, 960 and 640 took four seconds each.
+  const g = new ResolutionGovernor();
+  assert.equal(g.update(1306, 1600, { kbps: 1606, fps: 2 }), undefined, 'one reading says little');
+  assert.equal(g.update(1306, 1600, { kbps: 1606, fps: 3 }), 640);
+  for (let i = 0; i < 30; i++) assert.equal(g.update(1600, 1600, { kbps: 1500, fps: 20 }), undefined, 'and stays there');
+  // The better of the two readings counts, and one size down is enough for one that nearly moves.
+  const near = new ResolutionGovernor();
+  near.update(3240, 1920, { kbps: 3000, fps: 9 });
+  assert.equal(near.update(3240, 1920, { kbps: 3000, fps: 2 }), 1600);
 });
 
 test('picture size: a size that hardly moves on a full link gives way to the next one down, and comes back', () => {

@@ -780,6 +780,14 @@ export class BitrateController {
     // on the home network from 4.3 to 2.2 Mbit/s, and 3% a second took a minute and a half to get back (host.log,
     // December 2026). Where the link really is full, the climb soon meets loss or a queue, and that cut is remembered
     // as before.
+    // Nor is one far below what arrived in the last second, with nothing new since the last cut. After one big picture (a
+    // page that changes) Chrome's can fall to a tenth of what it is getting and rise 3% a second from there, too little for
+    // the line above: 461, 475, 489, 510 kbit/s took a 10 Mbit/s link's target 5218 -> 2609 -> 1305 -> 653 -> 459 in four
+    // seconds, the picture to 640x360, and half a minute to come back (windows/tests/e2e/real.bench.mjs; ten such slides
+    // in nine days of one Mac's host.log, December 2026). The first is still a cut to half. (A link that did get that slow
+    // lets no more than that arrive, and is followed down. Keeping every cut above 85% of what arrived as well was tried:
+    // no gain measured.)
+    if (this.evidenceAt <= this.lastDecrease && this.receivedKbps() > this.remb * 1.5) return;
     const before = this.target;
     this._cut(t, Math.max(this.remb * 0.9, this.target * 0.5), `browser estimates ${Math.round(this.remb)} kbit/s`, 0, true);
     if (this.target < before) this.rembCut = this.remb;
@@ -820,6 +828,7 @@ export class ResolutionGovernor {
     this.raised = false;       // stepped up this session (so a step down after it is the link dipping)
     this.choppy = null;        // {edge, kbps}: the size that moved too slowly, and what the link carried then
     this.calm = 0;             // readings in a row since then with little moving on screen
+    this.downFps = 0;          // the most pictures a second in the readings that say the size is too big
   }
 
   setFps(fps) { this.factor = fps > 30 ? 1.5 : 1; }
@@ -843,7 +852,17 @@ export class ResolutionGovernor {
     // it sends (Roost's, 1080p with all of it moving) leaves 15 to 40% unused at 3 a second.
     const heavy = !!sample && sample.kbps >= 0.5 * targetKbps && sample.kbps * CHOPPY_FPS >= sample.fps * targetKbps;
     const choppy = !!sample && (sample.kbps >= 0.85 * targetKbps || heavy) && sample.fps < CHOPPY_FPS && current > steps[0];
-    if (choppy) fit = Math.min(fit, steps[steps.indexOf(current) - 1]);
+    // Straight to a size that moves (what a picture weighs goes by its area), by the better of the two readings. One size
+    // at a time, a busy screen on a 4 Mbit/s link stood at 3 or 4 frames a second through 1600, 1280 and 960, four
+    // seconds each (windows/tests/e2e/real.bench.mjs, December 2026).
+    let tooBig = current;
+    if (choppy) {
+      const fps = Math.max(sample.fps, this.down ? this.downFps : 0);
+      this.downFps = fps;
+      let i = steps.indexOf(current) - 1;
+      while (i > 0 && fps * (current / steps[i]) ** 2 < CHOPPY_FPS * 0.8) tooBig = steps[i--];
+      fit = Math.min(fit, steps[i]);
+    } else this.downFps = Infinity;
     if (this.choppy) {
       this.calm = sample && sample.kbps < 0.5 * targetKbps ? this.calm + 1 : 0;
       if (this.calm >= CALM_READINGS || targetKbps >= this.choppy.kbps * 1.5) this.choppy = null;
@@ -854,7 +873,7 @@ export class ResolutionGovernor {
       if (++this.down < 2) return undefined;
       this.down = 0;
       if (this.raised) this.sinceDown = 0;
-      if (choppy) { this.choppy = { edge: current, kbps: targetKbps }; this.calm = 0; }
+      if (choppy) { this.choppy = { edge: tooBig, kbps: targetKbps }; this.calm = 0; }
       this.cap = fit;
       return this.cap;
     }
