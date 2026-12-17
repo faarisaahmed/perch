@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '8b7a56bb3bf3a832',
+    'version': '16456a23328590c0',
     'files': {
       'img/icon.svg': 'a71acb246046a0c0',
       'app.webmanifest': '7a84993c0c03bd14',
@@ -55,7 +55,7 @@ const PAGES = {
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
       'css/perch.css': '49922b95b60a6021',
-      'css/connect.css': '0b763d3deb272b70',
+      'css/connect.css': '2088202071ce4869',
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
       'js/viewer/viewer.js': 'a713732b2fe1056f',
