@@ -50,7 +50,7 @@ async function ready(page) {
 }
 
 test('desktop: the viewer shows the test picture, with the Dock at the top and the picture clear of it', async () => {
-  const page = await openPage(stack, demoUrl());
+  const page = await openPage(stack, demoUrl(), { ua: UA.macChrome });
   await ready(page);
   assert.equal(await hidden(page, 'app'), true, 'sign-in screens are gone');
   assert.equal(await page.eval(`getComputedStyle(document.getElementById('video')).objectFit`), 'contain');
@@ -266,7 +266,7 @@ test('clipboard: paste this device’s text on the PC, copy the PC’s text here
 });
 
 test('clipboard: Ctrl+V (⌘V on a Mac) pastes this device’s picture or text on the PC, and what’s copied there comes here', async () => {
-  const page = await openPage(stack, demoUrl());
+  const page = await openPage(stack, demoUrl(), { ua: UA.macChrome });
   await ready(page);
   await page.click(null, { x: 640, y: 400 });
   assert.equal(await hidden(page, 'clipSyncWrap'), false);
@@ -429,7 +429,7 @@ test('touchpad pinch: a pinch on the PC; a scroll with Ctrl held on the keyboard
 });
 
 test('desktop: keys go to the PC with the protocol\'s code, key and modifier bits; ⌘ is Ctrl on a Mac; focus loss releases them', async () => {
-  const page = await openPage(stack, demoUrl());
+  const page = await openPage(stack, demoUrl(), { ua: UA.macChrome });
   await ready(page);
   await page.click(null, { x: 640, y: 400 });
   let n = await count(page);

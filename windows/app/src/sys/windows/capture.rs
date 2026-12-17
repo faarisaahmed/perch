@@ -198,6 +198,8 @@ struct Duplication {
     w: usize,
     h: usize,
     have: bool,
+    /// Another part or size was asked for: what is on the screen is shown anew, moved or not.
+    anew: bool,
     pointer: Pointer,
     /// In use while the pointer is hidden on the PC's own screens.
     own: Option<OwnPointer>,
@@ -237,7 +239,7 @@ impl Duplication {
                     }.map_err(|e| format!("DuplicateOutput: {e}"))?;
                     let dd = dup.GetDesc();
                     return Ok(Self { device, ctx, dup, staging: None, dw: dd.ModeDesc.Width as usize, dh: dd.ModeDesc.Height as usize,
-                        rotation: dd.Rotation, display, region: None, w: 0, h: 0, have: false, pointer: Pointer::default(), own: None,
+                        rotation: dd.Rotation, display, region: None, w: 0, h: 0, have: false, anew: false, pointer: Pointer::default(), own: None,
                         crop: vec![], conv: Converter::default(), taken: None, took: Default::default() });
                 }
             }
@@ -313,6 +315,7 @@ impl VideoSource for Duplication {
         self.region = region;
         self.w = w;
         self.h = h;
+        self.anew = true;
     }
 
     fn next(&mut self, out: &mut I420, timeout: Duration) -> Result<bool, SourceError> {
@@ -322,7 +325,7 @@ impl VideoSource for Duplication {
         if super::ui::arrow_hidden() != self.own.is_some() { self.own = if self.own.is_none() { Some(OwnPointer::default()) } else { None }; }
         unsafe {
             // Nothing tells of a hidden pointer's moves, so look often.
-            let mut moved = false;
+            let mut moved = std::mem::take(&mut self.anew) && self.have;
             loop {
                 let left = until.saturating_duration_since(Instant::now());
                 if let Some(o) = &mut self.own { moved |= o.look(&mut self.pointer, &self.display); }
@@ -558,5 +561,15 @@ mod pointer_tests {
         assert!(hidden.1 > before.1 && after.1 > hidden.1, "it moves");
         assert!(hidden.2 > 20 && hidden.2.abs_diff(before.2) * 4 < before.2, "the same arrow: {} and {} pixels", before.2, hidden.2);
         assert!(hidden.3 >= 10, "its moves make pictures: {}", hidden.3);
+        // Another size is shown at once, without waiting for something on the screen to move (a blinking cursor is
+        // enough, so not waiting at all is the test). Here, as a program may read each display only once at a time.
+        let mut pic = I420::new(640, 360);
+        for (w, h) in [(320, 180), (640, 360), (480, 270)] {
+            let until = Instant::now() + Duration::from_secs(10);
+            while d.next(&mut pic, Duration::from_millis(100)).unwrap() { assert!(Instant::now() < until, "the screen never stood still"); }
+            d.configure(None, w, h);
+            pic = I420::new(w, h);
+            assert!(d.next(&mut pic, Duration::ZERO).unwrap(), "{w}x{h} at once");
+        }
     }
 }
