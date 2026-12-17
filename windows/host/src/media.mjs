@@ -966,6 +966,12 @@ export class FpsGovernor {
   // `need30`: kbit/s the picture being sent needs at 30 frames a second. Returns the new rate when it changed.
   // `clean`: the link has not run out in this session, so one reading with room will do. Four are for a link that comes
   // and goes: a session that started cautiously had its bitrate after 5 s and stood at 30 for 7 more (host.log, December 2026).
+  // On a clean link what a big picture needs is room enough, without the margin: the margin is there so that a link that
+  // ran out doesn't swing between 30 and 60, and a clean link's bitrate only ever goes up. (Not where the floor decides,
+  // as over the relay, where 60 frames a second wants the margin above its floor still.) With it, a Mac viewer's
+  // 2560-pixel picture needed 7.8 Mbit/s for 60 frames a second, Balanced starts at 6, and a screen that never sends
+  // 60% of its bitrate never climbs above it: a whole session at 30 frames a second on the home network, round trip 2 ms
+  // (host.log, December 2026).
   update(targetKbps, need30, clean = false) {
     if (this.max <= this.min) return undefined;
     const need = this.need60(need30);
@@ -980,7 +986,7 @@ export class FpsGovernor {
       this.down = 0;
       return undefined;
     }
-    if (targetKbps >= need * 1.3) {
+    if (targetKbps >= need * (clean && need > this.floor ? 1 : 1.3)) {
       if (++this.up < (clean ? 1 : 4)) return undefined;
       this.up = 0;
       this.fps = this.max;

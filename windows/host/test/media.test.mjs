@@ -1208,6 +1208,25 @@ test('frame rate: up to 60 only after a few readings with room to spare, back to
   assert.equal(g.fps, 60);
 });
 
+test('frame rate: a clean link goes to 60 with the bitrate a big picture needs, no margin; the relay\'s floor keeps its margin', async () => {
+  const { FpsGovernor } = await import('../src/media.mjs');
+  // A Mac viewer's 2560-pixel picture on Balanced (6 Mbit/s): 4000 kbit/s at 30, so 6000 at 60 (host.log, December 2026).
+  const g = new FpsGovernor({ min: 30, max: 60 });
+  g.set(30, 60);
+  assert.equal(g.update(6000, 4000), undefined, 'a link that ran out still wants the margin (7800)');
+  assert.equal(g.fps, 30);
+  assert.equal(g.update(6000, 4000, true), 60, 'a clean one: at once');
+  assert.equal(g.update(6000, 4000, true), undefined, 'and stays');
+  assert.equal(g.update(5900, 4000), undefined);
+  assert.equal(g.update(5900, 4000), 30, 'back to 30 once the link is short of it, as before');
+  // Over the relay the floor (3 Mbit/s) decides for a small picture: its margin stays, clean or not.
+  const r = new FpsGovernor({ min: 30, max: 60, floor: 3000 });
+  r.set(30, 60);
+  assert.equal(r.update(3000, 900, true), undefined);
+  assert.equal(r.update(3800, 900, true), undefined);
+  assert.equal(r.update(3900, 900, true), 60);
+});
+
 test('bitrate over the relay: a queue on a still screen is not the link running out, and is not remembered as it', () => {
   // A phone's session (host.log, December 2026): a still screen sending 30-300 kbit/s of a 4.3 Mbit/s target, the
   // relay's round trip 60 ms over its usual (the page acking late), and the target cut to the 300 kbit/s floor in two
