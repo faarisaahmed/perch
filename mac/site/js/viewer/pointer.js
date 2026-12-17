@@ -46,13 +46,17 @@ export class PointerInput {
   // comes in on the display beyond). Called with null when the pointer leaves the picture.
   // claimDown(e): true when a mouse button press is the viewer's own (it captures the mouse), so the Mac doesn't get
   // that click, nor its release.
+  // onGesture(a): a gesture that Settings > Controls can change (touch.js names it in a.g). false: let it do what it
+  // does; true: the viewer did something else instead; a list of actions: do those instead (a different click).
+  // onButton(e): a mouse's middle, back or forward button pressed; true when the viewer took it (Settings > Controls).
   constructor({ surface, video, session, view, size, enabled = () => true, onActivity = () => {}, touchpad = () => false,
     onSwipe = () => {}, swipesOn = () => false, layout = { get: () => FIT, pan: () => {} }, mouseSpeed = () => 1, onEdge = () => null,
-    claimDown = () => false, scrollSpeed = () => 1, ctrlHeld = () => false, pinches = () => false }) {
+    claimDown = () => false, scrollSpeed = () => 1, ctrlHeld = () => false, pinches = () => false, onGesture = () => false, onButton = () => false }) {
     // mouseSpeed(): how far a captured mouse moves the Mac's pointer, 1 = as far as on this screen.
     // scrollSpeed(): how far scrolling goes on the Mac, 1 = as far as it would on this screen.
     Object.assign(this, { surface, video, session, view, size, enabled, onActivity, touchpad, onSwipe, swipesOn, layout, mouseSpeed, onEdge,
-      claimDown, scrollSpeed, ctrlHeld, pinches });
+      claimDown, scrollSpeed, ctrlHeld, pinches, onGesture, onButton });
+    this.taken = new Set(); // mouse buttons the viewer took on their way down: their release is the viewer's too
     this.pinch = { sum: 0, last: -Infinity };
     this.swipe = new SwipeDetector();
     this.clicks = new ClickCounter();
@@ -168,7 +172,12 @@ export class PointerInput {
     if (!this.enabled()) return;
     this.onActivity(e);
     if (e.pointerType === 'touch') return this._touch('down', e);
-    if (e.button > 2) return; // back/forward buttons: nothing on the Mac to map them to
+    // The middle, back and forward buttons may do something else (Settings > Controls); back and forward have no
+    // button on the Mac to press, so they never go there as buttons.
+    if (e.button === 1 || e.button > 2) {
+      if (this.onButton(e)) { e.preventDefault(); this.taken.add(e.button); return; }
+      if (e.button > 2) return;
+    }
     e.preventDefault();
     this.surface.focus({ preventScroll: true });
     // (Its release finds no button held, so nothing goes to the Mac then either.)
@@ -209,6 +218,7 @@ export class PointerInput {
 
   _up(e) {
     if (e.pointerType === 'touch') return this._touch('up', e);
+    if (this.taken.delete(e.button)) { e.preventDefault(); return; }
     if (!this.buttons.has(e.button)) return;
     this.buttons.delete(e.button);
     const p = this.pos(e);
@@ -396,6 +406,12 @@ export class PointerInput {
 
   _run(actions) {
     for (const a of actions) {
+      if (a.g) {
+        const instead = this.onGesture(a);
+        if (instead === true) continue;
+        if (Array.isArray(instead)) { this._run(instead); continue; }
+      }
+      if (a.a === 'gesture') continue; // a two- or three-finger tap that does nothing of its own
       if (a.a === 'pan' && !isZoomed(this.view.get()) && this._fills()) {
         // Two fingers move a "fill" picture: the hidden part comes into view as the fingers drag it in.
         const box = this.surface.getBoundingClientRect();

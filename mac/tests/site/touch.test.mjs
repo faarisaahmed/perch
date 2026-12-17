@@ -48,7 +48,7 @@ test('long press → right click while the finger is still down; lifting it then
   assert.deepEqual(play(g, [['down', 1, 50, 60, 1000]]), []);
   assert.equal(g.nextTimer(), 1000 + TOUCH.LONG_PRESS_MS);
   assert.deepEqual(play(g, [['tick', 1000 + TOUCH.LONG_PRESS_MS - 1]]), [], 'not yet');
-  assert.deepEqual(play(g, [['tick', 1000 + TOUCH.LONG_PRESS_MS]]), [{ a: 'click', b: 2, n: 1, x: 50, y: 60 }]);
+  assert.deepEqual(play(g, [['tick', 1000 + TOUCH.LONG_PRESS_MS]]), [{ a: 'click', b: 2, n: 1, x: 50, y: 60, g: 'longPress' }]);
   assert.equal(g.nextTimer(), null);
   assert.deepEqual(play(g, [['move', 1, 200, 200, 1700], ['up', 1, 200, 200, 1800]]), []);
 });
@@ -117,13 +117,13 @@ test('when zoomed in, two fingers move around the picture instead of scrolling t
   assert.equal(out.reduce((s, a) => s + a.dx, 0), 30);
 });
 
-test('two-finger double tap → back to the whole screen', () => {
+test('two-finger tap, then double tap → back to the whole screen (each named, so Settings > Controls can change it)', () => {
   const g = new TouchGestures();
   const out = play(g, [
     ['down', 1, 100, 300, 0], ['down', 2, 200, 300, 5], ['up', 1, 100, 300, 90], ['up', 2, 200, 300, 95],
     ['down', 3, 100, 300, 200], ['down', 4, 200, 300, 205], ['up', 3, 100, 300, 280], ['up', 4, 200, 300, 285],
   ]);
-  assert.deepEqual(out, [{ a: 'reset' }]);
+  assert.deepEqual(out, [{ a: 'gesture', g: 'twoTap', x: 150, y: 300 }, { a: 'reset', g: 'twoDoubleTap', x: 150, y: 300 }]);
 });
 
 test('a second finger during a drag lets go of the button first', () => {
@@ -150,7 +150,7 @@ test('three fingers moved together are one swipe, then nothing until every finge
     ['move', 1, 100, 100, 60], ['move', 2, 200, 100, 61], ['move', 3, 300, 100, 62],
     ['up', 1, 0, 0, 100], ['up', 2, 0, 0, 110], ['up', 3, 0, 0, 120],
   ]);
-  assert.deepEqual(out, [{ a: 'swipe', dir: 'up' }]);
+  assert.deepEqual(out, [{ a: 'swipe', dir: 'up', g: 'swipeUp', x: 200, y: 300 }]);
   assert.deepEqual(play(g, [['down', 1, 10, 10, 1000], ['up', 1, 10, 10, 1050]]).length, 1);
 });
 
@@ -160,9 +160,17 @@ test('three fingers sideways: moving left is "next", like a Mac trackpad; right 
     ['move', 1, 300 + dx, 300, 40], ['move', 2, 300 + dx, 360, 41], ['move', 3, 300 + dx, 420, 42],
     ['up', 1, 0, 0, 100], ['up', 2, 0, 0, 110], ['up', 3, 0, 0, 120],
   ]);
-  assert.deepEqual(swipe(-120), [{ a: 'swipe', dir: 1 }]);
-  assert.deepEqual(swipe(120), [{ a: 'swipe', dir: -1 }]);
-  assert.deepEqual(swipe(-20), [], 'too short');
+  assert.deepEqual(swipe(-120), [{ a: 'swipe', dir: 1, g: 'swipeLeft', x: 300, y: 360 }]);
+  assert.deepEqual(swipe(120), [{ a: 'swipe', dir: -1, g: 'swipeRight', x: 300, y: 360 }]);
+  // Too short for a swipe, and quick: a three-finger tap.
+  assert.deepEqual(swipe(-20), [{ a: 'gesture', g: 'threeTap', x: 300, y: 360 }]);
+});
+
+test('three fingers held a while without moving are not a tap', () => {
+  const out = play(new TouchGestures(), [
+    ['down', 1, 300, 300, 0], ['down', 2, 300, 360, 5], ['down', 3, 300, 420, 10], ['up', 1, 0, 0, 900], ['up', 2, 0, 0, 910], ['up', 3, 0, 0, 920],
+  ]);
+  assert.deepEqual(out, []);
 });
 
 test('a fourth finger is ignored until every finger is lifted', () => {

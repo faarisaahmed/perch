@@ -12,7 +12,10 @@
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
 <meta name="perch-platform" content="mac">
 <link rel="manifest" href="app.webmanifest">
-<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="apple-touch-icon" href="img/touch-v2-180.png">
+<link rel="apple-touch-icon" sizes="167x167" href="img/touch-v2-167.png">
+<link rel="apple-touch-icon" sizes="152x152" href="img/touch-v2-152.png">
+<link rel="apple-touch-icon" sizes="120x120" href="img/touch-v2-120.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Perch">
@@ -60,18 +63,19 @@
 
   <h3>Free public message services, to find your Mac</h3>
   <p>Your Mac and your browser are usually on different networks, so before they can talk directly they swap a few
-    short "here's how to reach me" notes through free public message services (run by EMQX, HiveMQ and the Eclipse
-    Mosquitto project). They are used at the same time, so one being down doesn't matter.</p>
+    short "here's how to reach me" notes through free public message services (run by EMQX, HiveMQ, the Eclipse
+    Mosquitto project and shiftr.io). They are used at the same time, so one being down doesn't matter.</p>
   <ul class="list">
     <li><b>The notes are scrambled.</b> They are sealed with a key that only your Mac and your passkey (or your pairing
-      link) know. The services can't read them, and can't change them without it being noticed.</li>
+      link) know. They are designed so the services can't read them, and a note that was changed on the way is thrown away.</li>
     <li><b>What they can see:</b> your internet address and your Mac's, when the notes were sent, and a random-looking
       label that doesn't contain your Mac's name.</li>
     <li><b>Backup sign-in</b> (Mac name and password, if you turned it on): its notes are scrambled with the Mac's
       name only, which hides them from casual onlookers but not from someone who knows that name. That's fine: your
       password never travels at all (Perch uses a method called OPAQUE that proves you know it without sending it),
       and the Mac still asks for your authenticator code.</li>
-    <li>These services carry anyone's messages and check nothing. Perch's safety never depends on them.</li>
+    <li>These services carry anyone's messages and check nothing. Perch is designed so that its safety doesn't depend
+      on them.</li>
   </ul>
 
   <h3>Address helpers (STUN servers)</h3>
@@ -88,7 +92,12 @@
   <p>If you set up the relay in Perch's Setup (for school or office Wi-Fi that blocks direct connections), the
     connection can pass through Cloudflare, using an account that you created. It stays encrypted between your
     browser and your Mac the whole way, so Cloudflare carries it but can't see the picture, the sound or what you
-    type. Cloudflare does see both internet addresses and how much is sent.</p>
+    type. Cloudflare does see both internet addresses and how much is sent. The same goes if you add a Cloudflare
+    relay key in Setup instead.</p>
+
+  <h3>Checking for updates</h3>
+  <p>Now and then the Perch app on your Mac asks GitHub whether a newer version is out, and an update is downloaded
+    from GitHub. GitHub sees your Mac's internet address when that happens, and nothing about how you use Perch.</p>
   <h3>Your microphone</h3>
   <p>Perch never uses your microphone unless you choose "Talk through your Mac" during a session and allow it in
     your browser. While it is on, your voice goes straight to your Mac over the same encrypted connection and is
@@ -110,7 +119,8 @@
       used. Also a short list of recent sign-ins and failed attempts, so you can see if someone tried.</li>
     <li>In your login Keychain: Perch's secret keys and the secret behind your authenticator codes.</li>
     <li>If you turned on backup sign-in: a check value made from your password, not the password itself.</li>
-    <li>Nothing of this is ever sent anywhere. Uninstalling Perch deletes all of it.</li>
+    <li>Perch doesn't send any of this anywhere. Removing Perch with its uninstall command deletes all of it; moving
+      the app to the Trash leaves the settings folder and the Keychain entry behind.</li>
   </ul>
 
   <h3>In your browser</h3>
@@ -136,7 +146,9 @@
     <a href="https://github.com/Just-Rice/perch/issues">GitHub issues</a>. For a security problem, please follow the
     <a href="https://github.com/Just-Rice/perch/blob/main/SECURITY.md">security notes</a> instead of opening a public
     issue.</p>
-  <p class="fine">Last updated October 2026.</p>
+  <p>This page describes how Perch is designed to work. It is not a promise that it can never fail or be got round:
+    Perch comes with no warranty, as the <a href="terms.html">terms of use</a> explain.</p>
+  <p class="fine">Last updated December 2026.</p>
 </main>
 
 <footer class="site">
@@ -144,6 +156,7 @@
     <span>Perch is free and open source (Apache 2.0).</span>
     <a href="./">Home</a>
     <a href="connect.html">Connect</a>
+    <a href="terms.html">Terms</a>
     <a href="https://github.com/Just-Rice/perch">Source code</a>
     <a href="https://github.com/Just-Rice/perch/issues">Report a problem</a>
   </div>

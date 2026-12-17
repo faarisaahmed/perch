@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="b825bc400ab468a6">
+<meta name="perch-build" content="8b7a56bb3bf3a832">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -11,13 +11,16 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://broker.emqx.io:8084 wss://broker.hivemq.com:8884 wss://test.mosquitto.org:8081 wss://public.cloud.shiftr.io wss://*.workers.dev ws://127.0.0.1:* ws://localhost:*; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; style-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0d1015">
+<meta name="theme-color" content="#0a0f1c">
 <meta name="description" content="Connect to your Mac with Perch: sign in with your passkey and a 6-digit code.">
 <title>Perch: connect to your Mac</title>
 <link rel="icon" href="img/icon.svg" type="image/svg+xml">
 <meta name="perch-platform" content="mac">
 <link rel="manifest" href="app.webmanifest">
-<link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+<link rel="apple-touch-icon" href="img/touch-v2-180.png">
+<link rel="apple-touch-icon" sizes="167x167" href="img/touch-v2-167.png">
+<link rel="apple-touch-icon" sizes="152x152" href="img/touch-v2-152.png">
+<link rel="apple-touch-icon" sizes="120x120" href="img/touch-v2-120.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Perch">
@@ -214,6 +217,7 @@
       <span>Perch is free and open source.</span>
       <a href="https://github.com/Just-Rice/perch">Source code</a>
       <a href="privacy.html">Privacy</a>
+      <a href="terms.html">Terms</a>
       <a href="https://github.com/Just-Rice/perch/issues">Report a problem</a>
     </div>
   </footer>
@@ -231,7 +235,7 @@
   <div id="toolbar" class="toolbar" role="toolbar" aria-label="Perch controls">
     <button type="button" id="tbGrip" class="tb-btn tb-grip" title="Drag to move the bar to any edge" aria-label="Move the toolbar (arrow keys)"><span aria-hidden="true">⠿</span></button>
     <span class="tb-mac">
-      <span id="dot" class="dot good" role="img" aria-label="Good connection"></span>
+      <span id="dot" class="dot good" role="img" aria-label="Good connection" title="Good connection"><svg viewBox="10 22 88 50" aria-hidden="true"><path d="M34 50L12 40l8 20z"/><ellipse cx="56" cy="52" rx="24" ry="17"/><circle cx="74" cy="36" r="12"/><path class="beak" d="M85 34l11 4-11 4z"/><circle class="eye" cx="77" cy="33" r="2.5"/></svg></span>
       <span id="tbName" class="tb-name">your Mac</span>
     </span>
     <label class="tb-select">
@@ -260,7 +264,8 @@
     <button type="button" id="tbCapture" class="tb-btn" data-icon="pointer" title="Capture the mouse (Esc lets go)" aria-label="Capture the mouse" aria-pressed="false" hidden></button>
     <button type="button" id="tbStats" class="tb-btn" data-icon="stats" title="Connection details" aria-label="Connection details" aria-pressed="false"></button>
     <button type="button" id="tbHide" class="tb-btn" data-icon="hideBar" title="Hide this bar (it comes back at the edge, or with the small tab)" aria-label="Hide this bar"></button>
-    <button type="button" id="tbMore" class="tb-btn" data-icon="more" title="More" aria-label="More options" aria-expanded="false" aria-controls="moreMenu"></button>
+    <button type="button" id="tbSearch" class="tb-btn" data-icon="search" title="Search: what do you want to do? (Ctrl Alt Shift S)" aria-label="Search actions and settings" aria-expanded="false" aria-controls="moreMenu"></button>
+    <button type="button" id="tbMore" class="tb-btn" data-icon="settings" title="Settings" aria-label="Settings" aria-expanded="false" aria-controls="moreMenu"></button>
     <button type="button" id="tbBye" class="tb-btn tb-bye" data-icon="power" title="Disconnect" aria-label="Disconnect"></button>
   </div>
 
@@ -274,31 +279,22 @@
   <!-- The edge flip: which display is beyond the edge the pointer is waiting at -->
   <div id="edgeHint" class="edge-hint" aria-hidden="true" hidden><span id="edgeHintText"></span><i class="edge-fill"></i></div>
 
-  <div id="moreMenu" class="menu" role="group" aria-label="More options" hidden>
-    <p class="menu-head">This bar</p>
-    <label class="tb-select" id="edgeWrap">
-      <span>Bar</span>
-      <select id="optEdge" title="Which edge the toolbar sits on">
-        <option value="top">At the top</option>
-        <option value="bottom">At the bottom</option>
-        <option value="left">On the left</option>
-        <option value="right">On the right</option>
-      </select>
-    </label>
-    <label class="check"><input type="checkbox" id="optAutoHide"> Hide the bar when I'm not using it</label>
-    <label class="check" id="blackWrap" hidden><input type="checkbox" id="optBlack" aria-describedby="blackHelp"> <span><span id="blackText">Turn off the Mac's own screen and sound</span>
-      <span class="fine" id="blackHelp">You still see and hear it here. Esc three times at the Mac undoes it.</span></span></label>
-    <!-- Sound levels, set on the Mac (viewer.js): what is sent here, and the Mac's own speakers -->
-    <div class="levels" id="levelsWrap" role="group" aria-labelledby="soundHead" hidden>
-      <p class="menu-head" id="soundHead">Sound</p>
-      <label class="level" for="optStream"><span>Sent to this device</span>
-        <input type="range" id="optStream" min="0" max="150" step="5"><output id="optStreamOut" for="optStream"></output></label>
-      <label class="level" id="speakersWrap" for="optSpeakers"><span>On the Mac's speakers</span>
-        <input type="range" id="optSpeakers" min="0" max="100" step="5"><output id="optSpeakersOut" for="optSpeakers"></output></label>
-      <p class="fine" id="speakersHelp">Only while you're connected. Silent keeps the Mac quiet; you still hear it here.</p>
-      <p class="fine" id="speakersNote" hidden>Keeping the Mac's speakers quiet needs macOS 14.2 or later on the Mac.</p>
-    </div>
-    <p class="menu-head">Picture</p>
+  <!-- Settings, with a search at the top that finds actions as well (viewer.js, viewer/actions.js): a side panel on
+       a computer, a sheet from the bottom on a phone. -->
+  <div id="moreMenu" class="menu set-panel" role="dialog" aria-modal="false" aria-labelledby="panelTitle" hidden>
+    <div class="panel-head"><h2 id="panelTitle">Settings</h2>
+      <button type="button" id="panelHelp" class="tb-btn" data-icon="help" title="Gestures and shortcuts" aria-label="Gestures and shortcuts"></button>
+      <button type="button" id="panelClose" class="tb-btn" data-icon="close" aria-label="Close settings"></button></div>
+    <p id="panelConn" class="panel-conn good" hidden><span class="panel-conn-bird" aria-hidden="true"><svg viewBox="10 22 88 50" aria-hidden="true"><path d="M34 50L12 40l8 20z"/><ellipse cx="56" cy="52" rx="24" ry="17"/><circle cx="74" cy="36" r="12"/><path class="beak" d="M85 34l11 4-11 4z"/><circle class="eye" cx="77" cy="33" r="2.5"/></svg></span>
+      <span><b id="panelMac">your Mac</b><span id="panelConnWords">Good connection</span></span></p>
+    <label class="panel-search"><span class="panel-search-icon" data-icon="search" aria-hidden="true"></span>
+      <input type="search" id="panelSearch" placeholder="What do you want to do?" aria-label="Search actions and settings"
+        autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"></label>
+    <div id="panelResults" class="panel-results" role="group" aria-label="Actions" hidden></div>
+    <p id="panelNone" class="fine" role="status" hidden>Nothing called that. Try “keyboard”, “sound” or “display”.</p>
+    <div id="panelTiles" class="panel-tiles" role="group" aria-label="Quick actions" hidden></div>
+    <nav id="panelNav" class="panel-nav" aria-label="Settings sections"></nav>
+    <p class="menu-head" id="headPicture">Picture</p>
     <label class="tb-select" id="windowWrap" hidden>
       <span>Show</span>
       <select id="optWindow" title="Show the whole screen or one window"><option value="">The whole screen</option></select>
@@ -316,6 +312,20 @@
     <button type="button" id="optZoom" class="btn small" data-icon="zoom">Zoom back out</button>
     <button type="button" id="optKeyframe" class="btn small" data-icon="refresh">Refresh the picture</button>
 
+    <!-- Sound levels, set on the Mac (viewer.js): what is sent here, and the Mac's own speakers -->
+    <div class="levels" id="levelsWrap" role="group" aria-labelledby="soundHead" hidden>
+      <p class="menu-head" id="soundHead">Sound</p>
+      <label class="level" for="optStream"><span>Sent to this device</span>
+        <input type="range" id="optStream" min="0" max="150" step="5"><output id="optStreamOut" for="optStream"></output></label>
+      <label class="level" id="speakersWrap" for="optSpeakers"><span>On the Mac's speakers</span>
+        <input type="range" id="optSpeakers" min="0" max="100" step="5"><output id="optSpeakersOut" for="optSpeakers"></output></label>
+      <p class="fine" id="speakersHelp">Only while you're connected. Silent keeps the Mac quiet; you still hear it here.</p>
+      <p class="fine" id="speakersNote" hidden>Keeping the Mac's speakers quiet needs macOS 14.2 or later on the Mac.</p>
+    </div>
+    <p class="menu-head">Controls</p>
+    <button type="button" id="optControls" class="btn small" data-icon="settings">Change gestures, buttons, shortcuts and bars…</button>
+    <p class="fine" id="controlsHelp">Make taps, swipes, mouse buttons and keys do what you like, choose what the bars show, and copy your setup to another device.</p>
+    <button type="button" id="optHelp" class="btn small" data-icon="help">Gestures and shortcuts: what does what</button>
     <p class="menu-head">Mouse and touch</p>
     <label class="check" id="touchpadWrap" hidden><input type="checkbox" id="optTouchpad"> Touchpad mode</label>
     <p class="fine" id="touchpadHelp" hidden>Your finger moves the Mac's pointer like a laptop's touchpad; tap to click
@@ -348,12 +358,34 @@
     <button type="button" id="optEditKeys" class="btn small" data-icon="keyboard">Choose the keys bar's keys</button>
 
     <p class="menu-head">The Mac</p>
+    <label class="check" id="blackWrap" hidden><input type="checkbox" id="optBlack" aria-describedby="blackHelp"> <span><span id="blackText">Turn off the Mac's own screen and sound</span>
+      <span class="fine" id="blackHelp">You still see and hear it here. Esc three times at the Mac undoes it.</span></span></label>
     <button type="button" id="optForceQuit" class="btn small" data-icon="warn" hidden>Force Quit an app…</button>
     <label class="check" id="clipSyncWrap" hidden><input type="checkbox" id="optClipSync"> Share the clipboard with the Mac</label>
     <p class="fine" id="clipModeHelp" hidden></p>
     <button type="button" id="optPaste" class="btn small" data-icon="paste" hidden>Paste this device's clipboard on the Mac</button>
     <button type="button" id="optCopy" class="btn small" data-icon="copy" hidden>Copy the Mac's clipboard to this device</button>
     <button type="button" id="optMic" class="btn small" data-icon="mic" aria-pressed="false" hidden>Talk through your Mac</button>
+    <p class="menu-head">Toolbar</p>
+    <label class="tb-select" id="dockWrap" hidden>
+      <span>Controls</span>
+      <select id="optDock" title="On this phone: a bird button at the side of the screen, or the bar">
+        <option value="right">Bird button on the right</option>
+        <option value="left">Bird button on the left</option>
+        <option value="bar">The bar, as on a computer</option>
+      </select>
+    </label>
+    <label class="tb-select" id="edgeWrap">
+      <span>Bar</span>
+      <select id="optEdge" title="Which edge the toolbar sits on">
+        <option value="top">At the top</option>
+        <option value="bottom">At the bottom</option>
+        <option value="left">On the left</option>
+        <option value="right">On the right</option>
+      </select>
+    </label>
+    <label class="check" id="autoHideWrap"><input type="checkbox" id="optAutoHide"> Hide the bar when I'm not using it</label>
+    <p class="menu-head">Connection</p>
     <label class="check" id="autoReconnectWrap"><input type="checkbox" id="optAutoReconnect"> Reconnect by itself if the connection drops</label>
   </div>
 
@@ -370,6 +402,87 @@
     <button type="button" class="key mod" data-mod="1" aria-pressed="false" title="Shift">⇧</button>
     <span id="keysList" class="keys-list"></span>
     <button type="button" id="keysEdit" class="key edit" title="Choose keys" aria-label="Choose the keys on this bar">＋</button>
+  </div>
+
+  <!-- Settings > Controls: what gestures, mouse buttons and Perch's own shortcuts do, what the bars show, and a code
+       to copy the lot to another device (viewer/controls-editor.js, viewer/bindings.js). -->
+  <div id="controlsEditor" class="menu keys-editor controls-editor" role="dialog" aria-modal="false" aria-labelledby="controlsTitle" hidden>
+    <div class="ke-head">
+      <h2 id="controlsTitle">Controls</h2>
+      <button type="button" id="controlsDone" class="btn small primary">Done</button>
+    </div>
+    <div class="ce-tabs" role="tablist" aria-label="Kinds of controls">
+      <button type="button" role="tab" id="ceTabTouch" data-pane="cePaneTouch" aria-controls="cePaneTouch" aria-selected="true">Touch</button>
+      <button type="button" role="tab" id="ceTabKeys" data-pane="cePaneKeys" aria-controls="cePaneKeys" aria-selected="false" tabindex="-1">Keyboard</button>
+      <button type="button" role="tab" id="ceTabMouse" data-pane="cePaneMouse" aria-controls="cePaneMouse" aria-selected="false" tabindex="-1">Mouse</button>
+      <button type="button" role="tab" id="ceTabBars" data-pane="cePaneBars" aria-controls="cePaneBars" aria-selected="false" tabindex="-1">Bars</button>
+      <button type="button" role="tab" id="ceTabShare" data-pane="cePaneShare" aria-controls="cePaneShare" aria-selected="false" tabindex="-1">Share</button>
+    </div>
+    <section id="cePaneTouch" class="ce-pane" role="tabpanel" aria-labelledby="ceTabTouch">
+      <p class="fine">What each gesture does on the Mac's screen. Tapping, dragging, scrolling with two fingers and pinching to zoom stay as they are.</p>
+      <div id="ceGestures" class="ce-rows"></div>
+      <button type="button" id="ceResetTouch" class="btn small quiet">Back to the usual gestures</button>
+    </section>
+    <section id="cePaneKeys" class="ce-pane" role="tabpanel" aria-labelledby="ceTabKeys" hidden>
+      <p class="fine">Perch's own shortcuts, pressed on this keyboard. Every other key goes to the Mac. Esc twice always brings back a hidden pointer.</p>
+      <div id="ceHotkeys" class="ce-rows"></div>
+      <p id="ceHotkeyNote" class="fine ce-note" role="status" hidden></p>
+      <button type="button" id="ceAddHotkey" class="btn small" aria-pressed="false">Add a shortcut: press it</button>
+      <button type="button" id="ceRemap" class="btn small" data-icon="keyboard">Remap keys that go to the Mac…</button>
+      <button type="button" id="ceResetKeys" class="btn small quiet">Back to the usual shortcuts</button>
+    </section>
+    <section id="cePaneMouse" class="ce-pane" role="tabpanel" aria-labelledby="ceTabMouse" hidden>
+      <p class="fine">A mouse's extra buttons. Left and right click stay as they are; scrolling and speed are in Settings, under Mouse and touch.</p>
+      <div id="ceMouse" class="ce-rows"></div>
+      <button type="button" id="ceResetMouse" class="btn small quiet">Back to the usual buttons</button>
+    </section>
+    <section id="cePaneBars" class="ce-pane" role="tabpanel" aria-labelledby="ceTabBars" hidden>
+      <h3>Phone sheet</h3>
+      <p class="fine">The big buttons the bird opens on a phone, in this order. Disconnect is always last.</p>
+      <div id="ceTiles" class="ce-list"></div>
+      <h3>Toolbar</h3>
+      <p class="fine">The buttons on the bar. Settings and Disconnect always stay, and the search finds everything either way.</p>
+      <div id="ceBar" class="ce-list"></div>
+      <button type="button" id="ceKeysBar" class="btn small" data-icon="keyboard">Choose the keys bar's keys…</button>
+      <button type="button" id="ceResetBars" class="btn small quiet">Back to the usual bars</button>
+    </section>
+    <section id="cePaneShare" class="ce-pane" role="tabpanel" aria-labelledby="ceTabShare" hidden>
+      <p class="fine">To use the same gestures, buttons, shortcuts, bars and keys on another device, copy this code, then on that device open Controls, Share, and paste it.</p>
+      <textarea id="ceCode" class="clip-text ce-code" rows="3" readonly aria-label="Your setup, as a code to copy"></textarea>
+      <button type="button" id="ceCopy" class="btn small" data-icon="copy">Copy the code</button>
+      <label class="ce-label" for="ceImport">A code from another device</label>
+      <textarea id="ceImport" class="clip-text ce-code" rows="3" spellcheck="false" autocapitalize="off" placeholder="Paste it here"></textarea>
+      <button type="button" id="ceApply" class="btn small">Use this setup</button>
+      <p id="ceShareMsg" class="fine ce-note" role="status" hidden></p>
+      <button type="button" id="ceResetAll" class="btn small quiet">Put every control back as it was</button>
+    </section>
+  </div>
+
+  <!-- What every gesture, button and shortcut does now, from the controls as they are (viewer/help.js) -->
+  <div id="helpSheet" class="menu keys-editor help-sheet" role="dialog" aria-modal="false" aria-labelledby="helpTitle" hidden>
+    <div class="ke-head">
+      <h2 id="helpTitle">Gestures and shortcuts</h2>
+      <button type="button" id="helpDone" class="btn small primary">Done</button>
+    </div>
+    <div id="helpBody" class="help-body"></div>
+    <div class="help-foot">
+      <button type="button" id="helpChange" class="btn small" data-icon="settings">Change these…</button>
+      <button type="button" id="helpIntro" class="btn small quiet">Show the first tips again</button>
+    </div>
+  </div>
+
+  <!-- The first time on each kind of device: three cards on clicking, scrolling and where everything is (viewer/help.js) -->
+  <div id="intro" class="intro" role="dialog" aria-modal="true" aria-labelledby="introTitle" aria-describedby="introBody" hidden>
+    <div class="intro-card">
+      <div id="introArt" class="intro-art" aria-hidden="true"></div>
+      <h2 id="introTitle"></h2>
+      <p id="introBody"></p>
+      <div id="introDots" class="intro-dots" aria-hidden="true"></div>
+      <div class="intro-btns">
+        <button type="button" id="introSkip" class="btn small quiet">Skip</button>
+        <button type="button" id="introNext" class="btn primary">Next</button>
+      </div>
+    </div>
   </div>
 
   <div id="keysEditor" class="menu keys-editor" role="dialog" aria-modal="false" aria-labelledby="keysEditorTitle" hidden>
@@ -424,11 +537,18 @@
   <!-- Phones and tablets: a keyboard button that is always on screen. The invisible text box lies right on top of it,
        so a tap lands on a real text field, which is what iPhones need before they open their keyboard; tapping it
        again closes the keyboard. What's typed goes to the Mac (viewer/keyboard.js). -->
+  <!-- On a phone the bar gives way to this dock at the side of the screen: the bird (green, yellow or red for the
+       connection) opens the sheet with everything in it, and the keyboard button sits under it. Drag the bird to move
+       both, up or down either side. Elsewhere the dock takes no room of its own (display: contents). -->
+  <div id="dock" class="dock">
+  <button type="button" id="birdFab" class="bird-fab good" aria-label="Perch: good connection. Open the controls"
+    aria-expanded="false" aria-controls="moreMenu" hidden><svg viewBox="10 22 88 50" aria-hidden="true"><path d="M34 50L12 40l8 20z"/><ellipse cx="56" cy="52" rx="24" ry="17"/><circle cx="74" cy="36" r="12"/><path class="beak" d="M85 34l11 4-11 4z"/><circle class="eye" cx="77" cy="33" r="2.5"/></svg></button>
   <div id="kbdFab" class="kbd-fab" hidden>
     <span class="kbd-fab-icon" data-icon="keyboard" aria-hidden="true"></span>
     <span class="kbd-fab-label" id="kbdFabLabel" aria-live="polite"></span>
     <textarea id="softkbd" class="softkbd" aria-label="Type on your Mac" autocapitalize="off" autocomplete="off"
       autocorrect="off" spellcheck="false" enterkeyhint="enter" rows="1"></textarea>
+  </div>
   </div>
 
   <!-- Text to or from the Mac's clipboard, when the browser won't read or write this device's clipboard itself. -->

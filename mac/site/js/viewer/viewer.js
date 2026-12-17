@@ -6,6 +6,10 @@
 import { PointerInput } from './pointer.js';
 import { KeyboardInput } from './keyboard.js';
 import { Banners } from './banners.js';
+import { searchActions, matches, ACTIONS, tilesOf, BAR_BUTTONS, barHideOf } from './actions.js';
+import { GESTURES, MOUSE_BUTTONS, bindingOf, clicksFor, comboOf, hotkeysOf } from './bindings.js';
+import { ControlsEditor } from './controls-editor.js';
+import { HelpUi } from './help-ui.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
@@ -14,7 +18,7 @@ import { touchpadOn } from './touchpad.js';
 import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
 import { errorMessage } from '../ui/messages.js';
-import { fillIcons, setIcon } from '../ui/icons.js';
+import { fillIcons, setIcon, icon } from '../ui/icons.js';
 import { QUALITY } from '../shared/proto.js';
 
 import { pressMessages, keyMap, ownCode, SHIFT, META } from './keys.js';
@@ -32,6 +36,7 @@ const DOUBLE_ESC_MS = 600;   // Esc twice within this brings back a hidden point
 const ESC_SEEN_MS = 400;     // an Esc the page saw this recently already went to the Mac
 const AUTO_RECONNECT_S = 3;  // a dropped connection reconnects by itself after this many seconds (once online)
 const PING_MS = 2000;
+const INTRO_DELAY_MS = 900;  // the first-run cards come up this long after the viewer opens
 const SEEN_EVERY_MS = 20000;   // how often the viewer tells the Mac what it showed (_seen)
 const MAX_CLIP = 30000; // clipboard text, either way (the Mac has the same limit)
 const MAX_CLIP_IMAGE = 20 * 1024 * 1024; // clipboard pictures, either way (the Mac has the same limit)
@@ -108,6 +113,8 @@ export class Viewer {
       onEdge: (p, push, locked) => this._edge(p, push, locked),
       claimDown: e => this._captureByClick(e),
       scrollSpeed: () => this.prefs.get('scrollSpeed'),
+      onGesture: a => this._gesture(a),
+      onButton: e => this._mouseButton(e),
     });
     this.keys = new KeyboardInput({
       surface: this.surface, softkbd: this.$('softkbd'), keysBar: this.$('keysBar'), session,
@@ -135,6 +142,12 @@ export class Viewer {
     this.pointer.attach();
     this.keys.attach();
     this._wireKeyboardButton();
+    this._wireDock();
+    this.controls = new ControlsEditor(this);
+    this.controls.wire();
+    this.help = new HelpUi(this);
+    this.help.wire();
+    this._applyBar();
     this._wireKeysBar();
     this._wireRemap();
     this._wirePlacement();
@@ -185,6 +198,9 @@ export class Viewer {
     this._on(document, 'webkitfullscreenchange', () => this._fullscreenChanged());
     this.surface.focus({ preventScroll: true });
     this._showToolbar();
+    // The first time on this kind of device: three cards on clicking, scrolling and where everything is, once the
+    // picture has had a moment to come up.
+    this.introTimer = setTimeout(() => this.help?.maybeIntro(), INTRO_DELAY_MS);
   }
 
   // The session ended (the Mac said bye, the network went): freeze the picture and say what happened.
@@ -260,6 +276,8 @@ export class Viewer {
     clearTimeout(this.probeTimer);
     clearTimeout(this.hideNoteTimer);
     clearTimeout(this.inviteTimer);
+    clearTimeout(this.introTimer);
+    this.help?.destroy();
     this.pointer?.detach();
     this.keys?.detach();
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
@@ -272,7 +290,7 @@ export class Viewer {
     if (this.video) { this.video.pause(); this.video.srcObject = null; }
     this.setView(IDENTITY);
     this.banners?.clear();
-    for (const id of ['ended', 'moreMenu', 'keysBar', 'keysEditor', 'remapEditor', 'soundPrompt', 'clipSheet']) this.$(id).hidden = true;
+    for (const id of ['ended', 'moreMenu', 'keysBar', 'keysEditor', 'remapEditor', 'soundPrompt', 'clipSheet', 'controlsEditor', 'helpSheet', 'intro']) this.$(id).hidden = true;
     this._stopRemapListen();
     clearTimeout(this.clipNoteTimer);
     this.clipWaiter = null;
@@ -296,6 +314,8 @@ export class Viewer {
     if (this.pointer) this._reportView();
     this.root.classList.toggle('zoomed', zoomed);
     this.$('optZoom').disabled = !zoomed;
+    if (zoomed && !this.wasZoomed && this.touchFirst) this.help?.tip('zoom');
+    this.wasZoomed = zoomed;
   }
 
   // --- messages from the Mac ---
@@ -844,6 +864,7 @@ export class Viewer {
     dot.className = `dot ${q}`;
     dot.setAttribute('aria-label', QUALITY_WORDS[q]);
     dot.title = QUALITY_WORDS[q];
+    this._showLink(q);
     const panel = this.$('stats');
     if (panel.hidden) return;
     const route = this.session.via === 'relay' ? 'worker' : selectedRoute(report);
@@ -933,7 +954,7 @@ export class Viewer {
     on('tbQuality', 'change', e => this._setQuality(e.target.value));
 
     // A guest only watches: nothing here that would change the Mac or what it sends.
-    for (const id of ['tbKeys', 'tbMore']) $(id).hidden = this.guest;
+    for (const id of ['tbKeys', 'tbMore', 'tbSearch']) $(id).hidden = this.guest;
     $('tbQuality').closest('label').hidden = this.guest;
 
     // Which display: a button for each (shaped like it), a map of how they're arranged, and the edge flip.
@@ -950,9 +971,9 @@ export class Viewer {
     const narrow = window.matchMedia('(max-width: 640px)');
     this._placePickers = () => {
       const pickers = [$('tbQuality').closest('label'), $('tbDisplayWrap')];
-      const menu = (narrow.matches || this.root.classList.contains('tb-vertical')) && !this.guest;
-      // In the menu they go under "This bar"'s settings, before "Sound" and "The Mac".
-      if (menu && pickers[0].parentElement !== $('moreMenu')) $('levelsWrap').before(...pickers);
+      const menu = (narrow.matches || this.root.classList.contains('tb-vertical') || this.phone) && !this.guest;
+      // In Settings they go first, under Picture.
+      if (menu && pickers[0].parentElement !== $('moreMenu')) $('headPicture').after(...pickers);
       else if (!menu && pickers[0].parentElement !== $('toolbar')) $('tbKeyboard').before(...pickers);
     };
     this._placePickers();
@@ -1041,6 +1062,7 @@ export class Viewer {
     });
 
     on('tbMore', 'click', () => this._toggleMenu());
+    this._wirePanel();
     // "Ctrl acts as ⌘" (in Remap keys, with the rest of what this keyboard's keys are on the Mac).
     $('swapWrap').hidden = $('swapHelp').hidden = this.apple;
     $('optSwap').checked = !!this.prefs.get('swapCtrlCmd');
@@ -1402,27 +1424,336 @@ export class Viewer {
     if (this.status.link === 'slow') this._applyStatus({ link: 'slow' });
   }
 
-  _toggleMenu(open) {
+  // Settings (the panel): search: true puts the cursor in its search box, which a phone only does when asked (its
+  // keyboard would cover half the screen otherwise).
+  _toggleMenu(open, { search = false } = {}) {
     const menu = this.$('moreMenu');
     const show = open ?? menu.hidden;
     menu.hidden = !show;
     this.$('tbMore').setAttribute('aria-expanded', String(show));
+    this.$('tbSearch').setAttribute('aria-expanded', String(show));
+    this.$('birdFab').setAttribute('aria-expanded', String(show));
     if (show) {
+      this._panelTiles();
       this._sectionHeads(menu);
+      this._panelNav();
       this._toggleDisplayMap(false);
       this._showToolbar();
       if (!this.$('windowWrap').hidden) this.session.send({ t: 'windows' });
+      if (search || !this.touchFirst) this.$('panelSearch').focus({ preventScroll: true });
+    } else if (this.$('panelSearch').value) {
+      this.$('panelSearch').value = '';
+      this._panelSearch('');
     }
   }
 
-  // A heading in More whose settings are all hidden here (a guest, a phone, an older Mac) is hidden too.
+  // A heading in Settings whose settings are all hidden here (a guest, a phone, an older Mac), or don't match what's
+  // searched for, is hidden too.
   _sectionHeads(menu) {
     let head = null, any = false;
     const done = () => { if (head) head.hidden = !any; };
     for (const el of menu.children) {
-      if (el.classList.contains('menu-head')) { done(); head = el; any = false; } else if (!el.hidden && !el.classList.contains('fine')) any = true;
+      if (el.classList.contains('menu-head')) { done(); head = el; any = false; } else if (!el.hidden && !el.classList.contains('no-match') && !el.classList.contains('fine')) any = true;
     }
     done();
+  }
+
+  // --- the search at the top of Settings: actions (viewer/actions.js) and the settings themselves ---
+
+  _wirePanel() {
+    const $ = this.$, on = (id, type, fn) => this._on($(id), type, fn);
+    on('tbSearch', 'click', () => this._toggleMenu($('moreMenu').hidden || document.activeElement !== $('panelSearch') ? true : false, { search: true }));
+    on('panelClose', 'click', () => { this._toggleMenu(false); this.surface.focus({ preventScroll: true }); });
+    on('panelSearch', 'input', e => this._panelSearch(e.target.value));
+    on('panelSearch', 'keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        $('panelResults').querySelector('button')?.click();
+      } else if (e.key === 'ArrowDown') {
+        const first = $('panelResults').querySelector('button');
+        if (first) { e.preventDefault(); first.focus(); }
+      } else if (e.key === 'Escape' && e.target.value) {
+        // The first Esc empties the box; the next closes Settings.
+        e.preventDefault();
+        e.stopPropagation();
+        e.target.value = '';
+        this._panelSearch('');
+      }
+    });
+    this._on($('panelResults'), 'keydown', e => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const all = [...$('panelResults').querySelectorAll('button')], i = all.indexOf(document.activeElement);
+      (e.key === 'ArrowDown' ? all[i + 1] : all[i - 1] ?? $('panelSearch'))?.focus();
+    });
+  }
+
+  // The settings' rows: everything after the section buttons that isn't a heading.
+  _panelRows() {
+    const rows = [];
+    let after = false;
+    for (const el of this.$('moreMenu').children) {
+      if (el.id === 'panelNav') after = true;
+      else if (after && !el.classList.contains('menu-head')) rows.push(el);
+    }
+    return rows;
+  }
+
+  _panelSearch(q) {
+    const $ = this.$;
+    const typed = !!q.trim();
+    const found = searchActions(q, { available: a => this._actionAvailable(a) });
+    $('panelResults').replaceChildren(...found.map(a => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'panel-act';
+      b.textContent = a.label;
+      b.addEventListener('click', () => this._runAction(a));
+      return b;
+    }));
+    $('panelResults').hidden = !found.length;
+    // A setting's help line shows with its setting.
+    let shown = 0, lastHit = true;
+    for (const el of this._panelRows()) {
+      const hit = !typed || (el.classList.contains('fine') ? lastHit : matches(q, `${el.textContent} ${el.dataset.words ?? ''}`));
+      if (!el.classList.contains('fine')) lastHit = hit;
+      el.classList.toggle('no-match', !hit);
+      if (hit && !el.hidden && !el.classList.contains('fine')) shown++;
+    }
+    $('panelNav').hidden = typed;
+    $('panelTiles').hidden = typed || !this.phone || !$('panelTiles').childElementCount;
+    $('panelNone').hidden = !typed || found.length > 0 || shown > 0;
+    this._sectionHeads($('moreMenu'));
+  }
+
+  // The section buttons at the top of Settings: one for each heading shown here.
+  _panelNav() {
+    const heads = [...this.$('moreMenu').querySelectorAll('.menu-head')].filter(h => !h.hidden && !h.closest('[hidden]:not(#moreMenu)'));
+    this.$('panelNav').replaceChildren(...heads.map(h => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'panel-chip';
+      b.textContent = h.textContent;
+      b.addEventListener('click', () => h.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+      return b;
+    }));
+  }
+
+  // An action can be used when the control it presses is shown here (not for a guest, not on this device, …).
+  _actionAvailable(a) {
+    if (a.quality) return !this.guest;
+    // With the dock there's no bar to hide, and the keyboard opens with its own button (a real tap on a text field).
+    if (this.phone && (a.id === 'hideBar' || a.id === 'keyboard')) return false;
+    const el = this.$(a.target);
+    return !!el && !el.hidden && !el.disabled && !el.closest('[hidden]:not(#moreMenu)');
+  }
+
+  _runAction(a) {
+    this._toggleMenu(false);
+    this.surface.focus({ preventScroll: true });
+    if (a.quality) this._setQuality(a.quality);
+    else this.$(a.target).click();
+  }
+
+  // --- Settings > Controls: gestures, a mouse's extra buttons and Perch's own shortcuts do what was chosen ---
+
+  // A gesture touch.js named: false lets it do what it does (its default), true when something else was done
+  // instead, or the clicks to make instead.
+  _gesture(a) {
+    const g = GESTURES.find(x => x.id === a.g);
+    if (!g) return false;
+    if (g.id === 'swipeLeft' || g.id === 'swipeRight') this.help?.tip('swipe');
+    const to = bindingOf(GESTURES, this.prefs.get('gestures'), g.id);
+    if (to === g.def) return false;
+    if (to.startsWith('click:')) return this.inputAllowed ? clicksFor(to, a.x, a.y) : true;
+    this._runBinding(to);
+    return true;
+  }
+
+  // The middle, back or forward button: true when it does something other than press itself on the Mac.
+  _mouseButton(e) {
+    const btn = MOUSE_BUTTONS.find(x => x.button === e.button);
+    if (!btn) return false;
+    const to = bindingOf(MOUSE_BUTTONS, this.prefs.get('mouseButtons'), btn.id);
+    if (to === 'click:middle' && e.button === 1) return false;
+    if (to.startsWith('click:')) {
+      if (this.inputAllowed) this.pointer._run(clicksFor(to, e.clientX, e.clientY));
+      return true;
+    }
+    this._runBinding(to);
+    return true;
+  }
+
+  // Do what a binding names (viewer/bindings.js).
+  _runBinding(to) {
+    if (!to || to === 'none' || this.over) return;
+    const [kind, id] = to.split(':');
+    if (kind === 'view') this.setView(IDENTITY);
+    else if (kind === 'swipe') this._swipe(id === 'next' ? 1 : -1, 'touch');
+    else if (kind === 'mac') { if (this.inputAllowed) this._pressId(id); }
+    else if (kind === 'act' && id === 'toolbar') {
+      this._showToolbar();
+      (this.phone ? this.$('birdFab') : this.$('tbQuality')).focus();
+    } else if (kind === 'act' && id === 'search') {
+      this._toggleMenu(true, { search: true });
+    } else if (kind === 'act') {
+      const a = ACTIONS.find(x => x.id === id);
+      if (a && this._actionAvailable(a)) this._runAction(a);
+    }
+  }
+
+  // The toolbar without the buttons taken off it.
+  _applyBar() {
+    const hidden = barHideOf(this.prefs.get('barHide'));
+    for (const [id] of BAR_BUTTONS) this.$(id)?.classList.toggle('user-hidden', hidden.includes(id));
+    this.$('tbVolumeWrap').classList.toggle('user-hidden', hidden.includes('tbSound'));
+  }
+
+  // Something in Settings > Controls changed (k, or 'all' after a setup was pasted or everything put back).
+  _controlsChanged(k) {
+    if (k === 'barHide' || k === 'all') { this._applyBar(); this._placeToolbar(); }
+    if (k === 'all') {
+      this._renderKeys();
+      this._setRemap(this.prefs.get('keyRemap'));
+      this.$('optSwap').checked = !!this.prefs.get('swapCtrlCmd');
+      for (const [id, key] of [['optSwipe', 'swipe'], ['optPadSwipe', 'padSwipe']]) this.$(id).value = this.prefs.get(key);
+    }
+  }
+
+  // --- the phone's dock: the bird button (and the keyboard button under it) in place of the bar ---
+
+  // A phone, held either way, that has a person in control: the dock, unless they chose the bar in Settings.
+  _dockMode() {
+    const small = (this.phoneQuery ??= window.matchMedia('(max-width: 640px), (max-height: 500px)')).matches;
+    const side = this.prefs.get('dock');
+    const on = !!this.touchFirst && small && !this.guest && side !== 'bar';
+    const was = this.phone;
+    this.phone = on;
+    this.root.classList.toggle('phone', on);
+    this.root.classList.toggle('dock-left', on && side === 'left');
+    const $ = this.$;
+    $('birdFab').hidden = !on;
+    $('dockWrap').hidden = !(this.touchFirst && small && !this.guest);
+    $('edgeWrap').hidden = $('autoHideWrap').hidden = on;
+    if (on !== was && !$('moreMenu').hidden) { this._panelTiles(); this._sectionHeads($('moreMenu')); this._panelNav(); }
+  }
+
+  _wireDock() {
+    const $ = this.$, bird = $('birdFab'), dock = $('dock');
+    this._on(this.phoneQuery ??= window.matchMedia('(max-width: 640px), (max-height: 500px)'), 'change', () => this._placeToolbar());
+    $('optDock').value = this.prefs.get('dock');
+    this._on($('optDock'), 'change', e => { this.prefs.set('dock', e.target.value); this._placeToolbar(); this._showToolbar(); });
+    // Drag the bird up or down either side; let go and it settles on the nearer side. A tap opens the sheet.
+    let drag = null;
+    this._on(bird, 'pointerdown', e => {
+      if (e.button) return;
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, top: dock.offsetTop, moved: false };
+      try { bird.setPointerCapture(e.pointerId); } catch {}
+    });
+    this._on(bird, 'pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 10) return;
+      drag.moved = true;
+      this.root.classList.add('dock-dragging');
+      dock.style.setProperty('--dock-top', `${Math.round(drag.top + dy)}px`);
+      dock.style.left = `${Math.round(e.clientX - bird.offsetWidth / 2)}px`;
+    });
+    const end = e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const d = drag;
+      drag = null;
+      if (!d.moved) return;
+      this.dockDragged = true;
+      setTimeout(() => { this.dockDragged = false; }, 0);
+      this.root.classList.remove('dock-dragging');
+      dock.style.left = '';
+      const H = this.root.clientHeight;
+      const top = d.top + (e.clientY - d.y);
+      this.prefs.set('dock', e.clientX < this.root.clientWidth / 2 ? 'left' : 'right');
+      this.prefs.set('dockY', Math.min(1, Math.max(0, top / Math.max(1, H - dock.offsetHeight))));
+      $('optDock').value = this.prefs.get('dock');
+      this._placeToolbar();
+    };
+    this._on(bird, 'pointerup', end);
+    this._on(bird, 'pointercancel', end);
+    this._on(bird, 'click', () => {
+      if (this.dockDragged) return;
+      this._toggleMenu();
+    });
+  }
+
+  // Where the dock sits: its chosen height, kept clear of the phone's keyboard and the keys bar above it.
+  _placeDock() {
+    if (!this.phone) return;
+    const dock = this.$('dock'), bar = this.$('keysBar');
+    const H = this.root.clientHeight, h = dock.offsetHeight;
+    dock.style.setProperty('--dock-top', `${Math.round(this.prefs.get('dockY') * Math.max(0, H - h))}px`);
+    dock.style.setProperty('--dock-room', `${!bar.hidden ? bar.offsetHeight + 8 : 0}px`);
+    dock.style.setProperty('--dock-h', `${h}px`);
+  }
+
+  // The connection, on the bird: on the dock's button and at the top of the sheet.
+  _showLink(q) {
+    const bird = this.$('birdFab');
+    bird.classList.remove('good', 'fair', 'poor');
+    bird.classList.add(q);
+    bird.setAttribute('aria-label', `Perch: ${QUALITY_WORDS[q].toLowerCase()}. Open the controls`);
+    const conn = this.$('panelConn');
+    conn.classList.remove('good', 'fair', 'poor');
+    conn.classList.add(q);
+    this.$('panelConnWords').textContent = QUALITY_WORDS[q];
+  }
+
+  // The sheet's big buttons, on a phone: each presses the control it stands for, as the search's results do.
+  _panelTiles() {
+    const $ = this.$, wrap = $('panelTiles');
+    $('panelConn').hidden = !this.phone;
+    $('panelMac').textContent = $('tbName').textContent;
+    if (!this.phone) { wrap.hidden = true; wrap.replaceChildren(); return; }
+    const byId = Object.fromEntries(ACTIONS.map(a => [a.id, a]));
+    const tile = (a, cls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `panel-tile ${cls}`.trim();
+      b.dataset.action = a.id;
+      const target = a.target && $(a.target);
+      const pressed = target?.getAttribute('aria-pressed');
+      if (pressed) b.setAttribute('aria-pressed', pressed);
+      const mark = document.createElement('span');
+      mark.className = 'panel-tile-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      if (a.glyph) mark.textContent = a.glyph;
+      else mark.append(icon(target?.dataset.icon || 'info', { size: 24 }));
+      const name = document.createElement('span');
+      name.textContent = a.id === 'sound' && this.video.muted ? 'Sound off' : a.short ?? a.label;
+      b.append(mark, name);
+      b.addEventListener('click', () => this._runAction(a));
+      return b;
+    };
+    const tiles = tilesOf(this.prefs.get('tiles')).map(id => byId[id]).filter(a => a && this._actionAvailable(a)).map(a => tile(a));
+    // The picture's quality first, as three buttons side by side: changing it leaves the sheet open, to see the choice.
+    const quality = document.createElement('div');
+    quality.className = 'panel-quality';
+    quality.setAttribute('role', 'group');
+    quality.setAttribute('aria-label', 'Picture quality');
+    for (const id of ['smooth', 'balanced', 'sharp']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.quality = id;
+      b.textContent = byId[id].label.replace('Picture: ', '');
+      b.title = $('tbQuality').querySelector(`option[value="${id}"]`)?.title ?? '';
+      b.setAttribute('aria-pressed', String($('tbQuality').value === id));
+      b.addEventListener('click', () => {
+        this._setQuality(id);
+        for (const o of quality.children) o.setAttribute('aria-pressed', String(o === b));
+      });
+      quality.append(b);
+    }
+    if (!this.guest) tiles.unshift(quality);
+    tiles.push(tile({ ...byId.disconnect, short: 'Disconnect' }, 'bye'));
+    wrap.replaceChildren(...tiles);
+    wrap.hidden = !!$('panelSearch').value.trim();
   }
 
   async _keepAwake() {
@@ -1633,6 +1964,7 @@ export class Viewer {
 
   _placeToolbar() {
     if (!this.root || this.root.hidden) return;
+    this._dockMode();
     const root = this.root, tb = this.$('toolbar'), handle = this.$('handle');
     const edge = this.prefs.get('tbEdge'), pos = this.prefs.get('tbPos');
     const pinned = !this._autoHide();
@@ -1663,6 +1995,7 @@ export class Viewer {
     root.style.setProperty('--keys-h', `${!this.touchFirst && !bar.hidden ? bar.offsetHeight : 0}px`);
     // A bar at the bottom that comes and goes sits above the keys bar rather than over it.
     root.style.setProperty('--keys-up', `${!bar.hidden ? bar.offsetHeight : 0}px`);
+    this._placeDock();
     const box = this.surface.getBoundingClientRect();
     const key = `${Math.round(box.width)}x${Math.round(box.height)}`;
     if (key !== this.surfaceKey) {
@@ -2038,11 +2371,15 @@ export class Viewer {
       }
       this.lastEsc = e.timeStamp;
     }
-    if (!(e.ctrlKey && e.altKey && e.shiftKey && e.code === 'KeyT')) return;
+    // Perch's own shortcuts (Settings > Controls; Ctrl+Alt+Shift+T and +S until changed). Not while one is being
+    // recorded there.
+    if (this.hotkeyListen) return;
+    const combo = comboOf(e);
+    const h = combo && hotkeysOf(this.prefs.get('hotkeys')).find(x => x.combo === combo);
+    if (!h || (this.guest && h.to !== 'act:toolbar')) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    this._showToolbar();
-    this.$('tbQuality').focus();
+    if (!e.repeat) this._runBinding(h.to);
   }
 
   _activity(e) {

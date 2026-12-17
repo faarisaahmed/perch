@@ -4,7 +4,7 @@
 sound, the mouse and keyboard. Free and open source, with no account and no servers in between.
 
 **[just-rice.github.io/perch](https://just-rice.github.io/perch/)** · [Connect](https://just-rice.github.io/perch/connect.html) ·
-[Privacy](https://just-rice.github.io/perch/privacy.html) · [Security](SECURITY.md)
+[Privacy](https://just-rice.github.io/perch/privacy.html) · [Terms](https://just-rice.github.io/perch/terms.html) · [Security](SECURITY.md)
 
 - **Phones, tablets and computers:** touch, mouse, keyboard and sound, with a keyboard button for typing on a phone.
 - **Two-step sign-in checked by your Mac:** a passkey, then a 6-digit code. One tap after the first time.
@@ -107,3 +107,6 @@ A build of your own is signed ad hoc, so macOS asks for its two permissions agai
 ## Licence
 
 Apache 2.0 ([LICENSE](LICENSE)). Third-party code and credits: [THIRD_PARTY.md](THIRD_PARTY.md).
+Using Perch or Roost means agreeing to the [terms of use](https://just-rice.github.io/perch/terms.html): use them only
+on computers you're allowed to, they come with no warranty, and their creators aren't responsible for what happens
+through them.

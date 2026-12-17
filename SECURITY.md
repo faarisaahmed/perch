@@ -3,6 +3,9 @@
 Perch gives full control of a Mac to whoever signs in, so its security matters more than most projects'. This page
 says how it protects you, what it can't protect against, and how to report a problem.
 
+These protections lower the risk; they can't remove it. Perch and Roost come with no warranty, and their creators
+aren't responsible for what happens through them: see the [terms of use](https://just-rice.github.io/perch/terms.html).
+
 ## Reporting a problem
 
 Please report security problems **privately**: on GitHub open the repository's **Security** tab and choose

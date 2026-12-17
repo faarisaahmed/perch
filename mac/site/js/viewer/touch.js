@@ -8,6 +8,10 @@
 //   pinch                    → zoom this view in or out (nothing changes on the Mac)
 //   two-finger double tap    → back to the whole screen
 //   three fingers sideways   → swipe: next (fingers move left) or previous, like a Mac trackpad; up or down too
+//   two- or three-finger tap → nothing of its own ({a: 'gesture'}), unless Settings > Controls gives it something
+//
+// The gestures that can be changed (viewer/bindings.js GESTURES) carry their name as `g`: the viewer either lets
+// the action happen as it is or does what was chosen instead.
 //
 // Positions in and out are page (client) pixels; viewer/pointer.js maps them to the Mac's screen and sends them.
 // Time comes in as an argument (milliseconds) so tests can replay exact sequences. When nextTimer() returns a time,
@@ -57,7 +61,7 @@ export class TouchGestures {
     } else if (this.state === 'two') {
       this.two = null;
       this.state = 'three';
-      this.three = { c0: this._centroid(), fired: false };
+      this.three = { c0: this._centroid(), fired: false, st: t };
     } else if (this.state === 'three') {
       this.state = 'rest';
       this.three = null;
@@ -99,7 +103,9 @@ export class TouchGestures {
       const c = this._centroid(), dx = c.x - this.three.c0.x, dy = c.y - this.three.c0.y;
       if (Math.hypot(dx, dy) >= this.o.SWIPE_PX) {
         this.three.fired = true;
-        out.push({ a: 'swipe', dir: Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 1 : -1) : (dy < 0 ? 'up' : 'down') });
+        const sideways = Math.abs(dx) >= Math.abs(dy);
+        out.push({ a: 'swipe', dir: sideways ? (dx < 0 ? 1 : -1) : (dy < 0 ? 'up' : 'down'),
+          g: sideways ? (dx < 0 ? 'swipeLeft' : 'swipeRight') : (dy < 0 ? 'swipeUp' : 'swipeDown'), x: this.three.c0.x, y: this.three.c0.y });
       }
     }
     return out;
@@ -116,16 +122,20 @@ export class TouchGestures {
       this._reset();
     } else if (this.state === 'two') {
       if (this.two.mode === 'pending' && t - this.two.st <= this.o.TWO_TAP_MS) {
+        const { x: cx, y: cy } = this.two.c0;
         if (this.lastTwoTap !== null && this.two.st - this.lastTwoTap <= this.o.DOUBLE_MS) {
-          out.push({ a: 'reset' });
+          out.push({ a: 'reset', g: 'twoDoubleTap', x: cx, y: cy });
           this.lastTwoTap = null;
         } else {
+          out.push({ a: 'gesture', g: 'twoTap', x: cx, y: cy });
           this.lastTwoTap = t;
         }
       }
       this.two = null;
       this.state = this.touches.size ? 'rest' : 'idle';
     } else if (this.state === 'three') {
+      // Three fingers down and up again quickly, without swiping: a three-finger tap.
+      if (!this.three.fired && t - this.three.st <= this.o.TWO_TAP_MS * 1.5) out.push({ a: 'gesture', g: 'threeTap', x: this.three.c0.x, y: this.three.c0.y });
       this.three = null;
       this.state = this.touches.size ? 'rest' : 'idle';
     } else if (this.state === 'rest' && this.touches.size === 0) {
@@ -149,7 +159,7 @@ export class TouchGestures {
     if (this.state !== 'one' || this.one.mode !== 'pending') return [];
     this.one.mode = 'done'; // the finger is still down, but this touch has done its job
     this.lastTap = null;
-    return [{ a: 'click', b: 2, n: 1, x: this.one.sx, y: this.one.sy }];
+    return [{ a: 'click', b: 2, n: 1, x: this.one.sx, y: this.one.sy, g: 'longPress' }];
   }
 
   // --- internals ---

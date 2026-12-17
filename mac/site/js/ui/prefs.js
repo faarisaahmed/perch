@@ -31,7 +31,15 @@ export function defaultPrefs({ apple = false } = {}) {
     // The toolbar: which edge it sits on, where along that edge (0..1), and whether it hides itself when not in use
     // (otherwise it stays put and the Mac's picture makes room for it).
     tbEdge: 'top', tbPos: 0.5, tbAutoHide: null, // null: hide on touch screens only
+    // On a phone: the bird button's side ('right' or 'left', or 'bar' for the bar instead) and height (0 top, 1 bottom).
+    dock: 'right', dockY: 1,
+    // Settings > Controls (viewer/bindings.js): what gestures and a mouse's extra buttons do ({id: binding}, only
+    // those changed), Perch's own shortcuts ([{combo, to}], null: the usual ones), the phone sheet's buttons (null:
+    // the usual ones) and the toolbar buttons taken off the bar. Each is cleaned where it's used.
+    gestures: {}, mouseButtons: {}, hotkeys: null, tiles: null, barHide: [],
     keysBar: null, customKeys: [],
+    // The first-run cards seen, by kind of device ('phone', 'touch', 'computer'), and the one-time tips seen (viewer/help.js).
+    introSeen: [], tipsSeen: [],
     // Swiping sideways, as on a Mac: two fingers on a touchpad scroll; three on a touch screen switch desktops.
     padSwipe: 'off', swipe: 'spaces',
     clipSync: true, // what's copied on the Mac lands on this device's clipboard by itself
@@ -59,7 +67,16 @@ const CHECKS = {
   updateNoted: v => (typeof v === 'string' ? v.slice(0, 48) : undefined),
   tbEdge: v => (['top', 'bottom', 'left', 'right'].includes(v) ? v : undefined),
   tbPos: range(0, 1),
+  dock: v => (['right', 'left', 'bar'].includes(v) ? v : undefined),
+  dockY: range(0, 1),
+  gestures: v => (v && typeof v === 'object' && !Array.isArray(v) ? v : undefined),
+  mouseButtons: v => (v && typeof v === 'object' && !Array.isArray(v) ? v : undefined),
+  hotkeys: v => (Array.isArray(v) ? v.slice(0, 40) : undefined),
+  tiles: v => (Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 40) : undefined),
+  barHide: v => (Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 40) : undefined),
   keysBar: v => (Array.isArray(v) ? v.slice(0, 80) : undefined),
+  introSeen: v => (Array.isArray(v) ? v.filter(x => ['phone', 'touch', 'computer'].includes(x)) : undefined),
+  tipsSeen: v => (Array.isArray(v) ? v.filter(x => typeof x === 'string').slice(0, 20) : undefined),
   customKeys: v => (Array.isArray(v) ? v.slice(0, 40) : undefined),
   swipe: v => (typeof v === 'string' ? v : undefined),
   padSwipe: v => (typeof v === 'string' ? v : undefined),

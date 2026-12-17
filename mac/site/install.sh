@@ -78,6 +78,7 @@ if [ -n "$TAG" ] && [ -z "$ZIP_URL" ] && [ -n "$SUFFIX" ]; then
 fi
 [ -n "$TAG" ] && [ -n "$ZIP_URL" ] && [ -n "$SUM_URL" ] || fail "the latest release doesn't have the files this installer expects."
 say "Installing Perch ${TAG#v}…"
+say "By installing Perch you agree to its terms of use: https://just-rice.github.io/perch/terms.html"
 
 # 3. Download and check.
 WORK="$(mktemp -d -t perch-install)"
