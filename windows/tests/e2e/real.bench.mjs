@@ -2,7 +2,7 @@
 // screen with a moving page that carries the time it was drawn, roost.exe captures and encodes the screen, and a
 // second (headless) Chrome signs in, shows the picture and reads that time back off every frame. It measures, it
 // doesn't pass or fail. It takes over the screen, so build machines only (or ROOST_BENCH_REAL=1).
-//   (cd app && cargo build --release) && node tests/e2e/real.bench.mjs [seconds per screen] [busy scroll small]
+//   (cd app && cargo build --release) && node tests/e2e/real.bench.mjs [seconds per screen] [busy scroll wheel small]
 // Prints for each kind of screen: the pictures the page drew a second, those the viewer showed, the delay from drawing
 // to showing (median, 95th percentile), the longest gaps, and what roost.exe and its host took of one CPU core.
 import { spawn, execFileSync } from 'node:child_process';
@@ -37,9 +37,11 @@ for (let y = 0; y < H * 2; y += 20) { t.fillStyle = y % 100 ? '#222' : '#06c';
 const noise = document.createElement('canvas'); noise.width = W + 256; noise.height = H + 256; const n = noise.getContext('2d');
 for (let i = 0; i < 6000; i++) { n.fillStyle = 'hsl(' + (i * 137 % 360) + ' 70% ' + (20 + i % 60) + '%)'; n.fillRect(i * 7907 % noise.width, i * 6101 % noise.height, 8 + i % 60, 8 + i % 43); }
 window.kind = 'small'; window.drawn = 0; let f = 0;
+// (A turn of the wheel every 400 ms, 100 pixels in 150 ms: five down the page, five up again.)
+const wheel = t => { const n = Math.floor(t / 400), at = k => { k %= 10; return 100 * (k < 5 ? k : 10 - k); }; return Math.round(at(n) + (at(n + 1) - at(n)) * (1 - (1 - Math.min(1, t % 400 / 150)) ** 2)); };
 const draw = () => { f++; window.drawn++;
   if (kind === 'busy') x.drawImage(noise, -(f * 11 % 256), -(f * 7 % 256));
-  else { x.drawImage(text, 0, kind === 'scroll' ? -(f * 9 % H) : 0); if (kind === 'small') { x.fillStyle = 'hsl(' + f % 360 + ' 80% 50%)'; x.fillRect(200 + f * 5 % 300, 300, 120, 90); } }
+  else { x.drawImage(text, 0, kind === 'scroll' ? -(f * 9 % H) : kind === 'wheel' ? -wheel(performance.now()) : 0); if (kind === 'small') { x.fillStyle = 'hsl(' + f % 360 + ' 80% 50%)'; x.fillRect(200 + f * 5 % 300, 300, 120, 90); } }
   const now = Date.now() % 2 ** 32;
   for (let b = 0; b < 32; b++) { x.fillStyle = Math.floor(now / 2 ** b) % 2 ? '#fff' : '#000'; x.fillRect(b * B, 0, B, 40); }
   requestAnimationFrame(draw); };
