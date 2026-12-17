@@ -2,7 +2,6 @@
 // every tab and frame has a virtual passkey authenticator (tests/e2e/cdp.mjs), so nothing ever reaches the real
 // Touch ID or iCloud Keychain. Clicks, taps and keys are real input events (CDP Input.*), so the page sees exactly
 // what a person would produce. Screenshots go to tests/e2e/out/site/ (git-ignored).
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -38,14 +37,13 @@ export async function startStack({ broker = true, site } = {}) {
     extraArgs: ['--mute-audio', '--disable-features=WebRtcHideLocalIpsWithMdns'],
   });
   // Now and then (a busy machine) Chrome answers on its DevTools port before its socket accepts connections: try again.
-  // launchChrome leaves that Chrome running when it fails, so stop it (it is the only one using this profile) first.
   let chrome;
   try {
     chrome = await launch();
   } catch {
-    try { execFileSync('pkill', ['-f', `--user-data-dir=${profile}`]); } catch {}
     await sleep(1500);
-    chrome = await launch();
+    // (Left open, the servers keep a test file that couldn't start running for good, and its retry never comes.)
+    try { chrome = await launch(); } catch (e) { await server.close(); await brk?.close(); throw e; }
   }
   const targets = new Map(); // targetId -> {session, info}: every tab, popup and out-of-process frame
   const auth = await autoVirtualAuthenticator(chrome.cdp, {

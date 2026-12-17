@@ -68,12 +68,13 @@ export async function launchChrome({ port = randomPort(), userDataDir, extraArgs
   let stderr = '';
   proc.stderr.on('data', (d) => { stderr += d; if (stderr.length > 20000) stderr = stderr.slice(-10000); });
   let version;
-  for (let i = 0; i < 100; i++) {
+  // (Half a minute: on GitHub's fresh Windows machines ten seconds were too few, twice in a row, December 2026.)
+  for (const until = Date.now() + 30000; Date.now() < until && proc.exitCode === null;) {
     try { version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); break; } catch { await sleep(100); }
   }
   if (!version) { proc.kill('SIGKILL'); throw new Error('Chrome did not start: ' + stderr.slice(-2000)); }
   const cdp = new CDP(version.webSocketDebuggerUrl);
-  await cdp.open();
+  try { await cdp.open(); } catch (e) { proc.kill('SIGKILL'); throw e; }
   const close = async () => {
     try { await cdp.send('Browser.close'); } catch {}
     await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(3000)]);
