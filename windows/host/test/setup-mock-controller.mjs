@@ -32,7 +32,7 @@ export async function createMockController({ version = '0.1.0', test = true, mac
     displays: [{ id: 1, name: 'Built-in Display', width: 3024, height: 1964, main: true }],
     settings: { loginItem: true, keepAwake: true, backupOn: false, idleMinutes: 60, paused: false, quality: DEFAULT_QUALITY, micOutput: '',
       codeWithPasskey: true, codeWithBackup: true, codeWithPairing: true, autoUpdate: false, macSpeakers: 1, streamVolume: 1,
-      lockOnDisconnect: false, curtain: false },
+      lockOnDisconnect: false, curtain: false, hideStay: false },
     soundTap: true,
     // What roost.exe said in its HELLO, and "Control admin apps" (docs/WINDOWS-APP.md).
     app: { os: 'windows', osVersion: '10.0.22631', arch: 'x64', elevated: false, elevatedTask: false,

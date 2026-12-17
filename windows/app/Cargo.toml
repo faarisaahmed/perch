@@ -1,6 +1,6 @@
 [package]
 name = "roost"
-version = "0.2.54"
+version = "0.2.56"
 edition = "2021"
 description = "Roost for Windows: tray app, screen and sound capture, encoding and input for the Roost host"
 license = "Apache-2.0"
@@ -64,6 +64,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Input_Pointer",
+  "Win32_UI_Magnification",
   "Win32_UI_Shell",
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",

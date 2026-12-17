@@ -2,7 +2,6 @@
 use crate::app::AppMsg;
 use crate::jsonv::Obj;
 use crate::planner::Planned;
-use crate::sizing::AudioLevels;
 use crate::system::{AudioCapture, AudioSink, DisplayInfo, VideoSource, WindowInfo};
 use serde_json::{json, Value};
 use std::sync::mpsc::Sender;
@@ -18,7 +17,10 @@ pub fn find_window(_id: u32) -> Option<WindowInfo> { None }
 pub fn raise_window(_id: u32) -> bool { false }
 pub fn fit_window(_id: u32, _aspect: f64) -> Result<(), String> { Err("not on this system".into()) }
 pub fn video_source(_d: &DisplayInfo) -> Result<Box<dyn VideoSource>, String> { Err("Only --synthetic works on this system.".into()) }
-pub fn audio_capture(_s: AudioSink, _l: AudioLevels) -> Result<Box<dyn AudioCapture>, String> { Err("no sound capture on this system".into()) }
+pub fn audio_capture(_s: AudioSink) -> Result<Box<dyn AudioCapture>, String> { Err("no sound capture on this system".into()) }
+pub fn speakers(_level: f64) {}
+pub fn speakers_recover() {}
+pub fn speakers_again() {}
 pub fn audio_outputs() -> Vec<(String, String, bool)> { vec![] }
 pub fn audio_outputs_changed() -> bool { false }
 pub fn post_input(_plan: &[Planned]) {}
@@ -54,6 +56,7 @@ impl Pc {
     pub fn keep_awake(&self, _on: bool) {}
     pub fn session_active(&self, _on: bool) {}
     pub fn curtain(&self, _on: bool) -> bool { false }
+    pub fn seal(&self, _on: bool) {}
     pub fn remove_tray(&self) {}
 }
 

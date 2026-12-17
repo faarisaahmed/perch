@@ -71,6 +71,8 @@ pub struct App {
     pc: sys::Pc,
     session: Option<String>,
     locked: bool,
+    /// The hidden PC stays hidden when its session ends.
+    stay: bool,
     shutting_down: bool,
     clip_seq: u32,
     clip_watch: bool,
@@ -91,8 +93,8 @@ impl App {
         let sources: crate::capture::SourceFactory = Arc::new(move |d, fps| {
             if synthetic { Ok(Box::new(system::SyntheticVideo::new(fps)) as Box<dyn VideoSource>) } else { sys::video_source(d) }
         });
-        let audio: crate::capture::AudioFactory = Arc::new(move |feed, levels| {
-            if synthetic { Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>) } else { sys::audio_capture(feed, levels) }
+        let audio: crate::capture::AudioFactory = Arc::new(move |feed| {
+            if synthetic { Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>) } else { sys::audio_capture(feed) }
         });
         let displays: crate::capture::Displays = Arc::new(move || if synthetic { vec![system::synthetic_display()] } else { sys::displays() });
         let find: crate::capture::FindWindow = Arc::new(move |id| {
@@ -107,7 +109,7 @@ impl App {
             for frame in mic_rx { if let Some(p) = m.lock().unwrap().as_mut() { p.push(&frame); } }
         }).expect("mic thread");
         Self { o, tx, rx, out, host: None, generation: 0, restarts: 0, restart_at: None, last_host_status: None, capture,
-            input_tx, mic_tx, mic, pc, session: None, locked: false, shutting_down: false, clip_seq: 0, clip_watch: false,
+            input_tx, mic_tx, mic, pc, session: None, locked: false, stay: false, shutting_down: false, clip_seq: 0, clip_watch: false,
             test_clipboard: (String::new(), None), last_status: Obj::new() }
     }
 
@@ -248,6 +250,8 @@ impl App {
             "permissions": {"screen": true, "accessibility": true, "elevated": sys::is_elevated()},
             "displays": displays,
             "loginItem": sys::login_item_state(),
+            // Still black and silent from before this host started.
+            "hidden": self.stay,
             "features": {"curtain": sys::curtain_supported(), "encoder": crate::media::h264::NAME, "elevatedTask": sys::elevated_task_exists()},
         });
         if let Some(h) = &self.host { h.link.send(kind::HELLO, &ipc::json(&hello)); }
@@ -292,6 +296,7 @@ impl App {
         info!("Roost {VERSION} starting (pid {}{}{}{})", std::process::id(), if self.o.synthetic { ", synthetic" } else { "" },
             if self.o.echo_input { ", echo input" } else { "" }, if self.o.no_ui { ", no UI" } else { "" });
         if !self.o.ignored.is_empty() { info!("ignoring arguments: {}", self.o.ignored.join(" ")); }
+        if !self.o.synthetic { sys::speakers_recover(); }
         self.start_host();
         let mut last_tick = Instant::now();
         let mut last_outputs = Instant::now();
@@ -306,6 +311,7 @@ impl App {
                 last_tick = Instant::now();
                 self.capture.tick();
                 self.watch_clipboard();
+                sys::speakers_again();
             }
             if last_outputs.elapsed() >= Duration::from_secs(5) && !self.o.synthetic {
                 last_outputs = Instant::now();
@@ -342,7 +348,12 @@ impl App {
                 let d: Vec<Value> = if self.o.synthetic { vec![system::synthetic_display().json()] } else { sys::displays().iter().map(|d| d.json()).collect() };
                 self.out.event(json!({"e": "displays", "displays": d}));
             }
-            AppMsg::CurtainLifted => self.out.event(json!({"e": "curtain", "up": false, "lifted": true})),
+            AppMsg::CurtainLifted => {
+                self.stay = false;
+                // In a session the host says how loud; after one nobody does.
+                if self.session.is_none() { sys::speakers(1.0); }
+                self.out.event(json!({"e": "curtain", "up": false, "lifted": true}));
+            }
             AppMsg::Elevation(mut e) => { e["e"] = json!("elevation"); self.out.event(e); }
         }
         true
@@ -357,7 +368,7 @@ impl App {
                 // Only an explicit `on: true` starts showing the screen; a malformed command never switches it on.
                 Some(true) => {
                     if cmd.contains_key("speakers") || cmd.contains_key("stream") {
-                        self.capture.set_levels(AudioLevels::from_command(&cmd, self.capture.levels()));
+                        self.set_levels(&cmd, allowed);
                     }
                     let request = CaptureRequest::from_command(&cmd);
                     // A window just chosen comes to the front, so what the viewer sees is what their clicks reach.
@@ -370,8 +381,7 @@ impl App {
                 None => self.warn_host("capture without on"),
             },
             "audio-levels" => {
-                let l = AudioLevels::from_command(&cmd, self.capture.levels());
-                self.capture.set_levels(l);
+                let l = self.set_levels(&cmd, allowed);
                 info!("sound levels: PC speakers {}%, sent {}%", (l.speakers * 100.0) as i32, (l.stream * 100.0) as i32);
             }
             "clipboard-get" => {
@@ -422,8 +432,13 @@ impl App {
             }
             "session" => {
                 if jsonv::b(&cmd, "active") == Some(true) {
-                    self.start_session(jsonv::s(&cmd, "viewer").map(str::to_owned), jsonv::s(&cmd, "route").map(str::to_owned));
-                    self.set_curtain(jsonv::b(&cmd, "curtain") == Some(true), allowed);
+                    // Black and silent first; only then what shows or sounds (a notification, the tray).
+                    let hidden = jsonv::b(&cmd, "curtain") == Some(true);
+                    if cmd.contains_key("speakers") { self.set_levels(&cmd, allowed); }
+                    // (Only a screen that is black can stay so: Esc three times works through the curtain.)
+                    self.stay = self.set_curtain(hidden, allowed) && jsonv::b(&cmd, "stay") == Some(true);
+                    self.pc.seal(false);
+                    self.start_session(jsonv::s(&cmd, "viewer").map(str::to_owned), jsonv::s(&cmd, "route").map(str::to_owned), hidden);
                 } else {
                     self.end_session();
                 }
@@ -571,7 +586,14 @@ impl App {
         self.out.event(json!({"e": "audio-outputs", "list": list}));
     }
 
-    fn start_session(&mut self, viewer: Option<String>, route: Option<String>) {
+    fn set_levels(&mut self, cmd: &jsonv::Obj, allowed: bool) -> AudioLevels {
+        let l = AudioLevels::from_command(cmd, self.capture.levels());
+        self.capture.set_levels(l);
+        if allowed && !self.o.synthetic { sys::speakers(l.speakers); }
+        l
+    }
+
+    fn start_session(&mut self, viewer: Option<String>, route: Option<String>, hidden: bool) {
         let is_new = self.session.as_ref() != Some(&viewer.clone().unwrap_or_default()) ;
         let name = viewer.clone().unwrap_or_else(|| "Viewer".into());
         self.session = Some(name.clone());
@@ -580,23 +602,32 @@ impl App {
         self.pc.tray_session(Some(name.clone()));
         if is_new {
             info!("session started: {} via {}", name, route.as_deref().unwrap_or("unknown route"));
-            self.pc.notify(&format!("{} is viewing this PC", viewer.as_deref().unwrap_or("Someone")), "You can disconnect them from Roost in the system tray.");
+            // (Not over a screen its owner wants black.)
+            if !hidden { self.pc.notify(&format!("{} is viewing this PC", viewer.as_deref().unwrap_or("Someone")), "You can disconnect them from Roost in the system tray."); }
         }
     }
 
     /// The privacy curtain only ever shows from a real Roost (never in test runs: a test must not black out the
     /// screen of the PC it runs on).
-    fn set_curtain(&mut self, on: bool, allowed: bool) {
+    /// Whether it is up.
+    fn set_curtain(&mut self, on: bool, allowed: bool) -> bool {
         if !allowed || self.o.no_ui {
             if on { info!("privacy curtain requested (not shown in a test run)"); }
-            return self.out.event(json!({"e": "curtain", "up": false, "requested": on, "test": true}));
+            self.out.event(json!({"e": "curtain", "up": false, "requested": on, "test": true}));
+            return false;
         }
         let up = self.pc.curtain(on);
         self.out.event(json!({"e": "curtain", "up": up, "requested": on}));
+        up
     }
 
+    /// However it ended (the host tells, or stopped): shown again, unless the owner wants a hidden PC to stay hidden.
     fn end_session(&mut self) {
-        self.pc.curtain(false);
+        if !self.stay { self.show_again(); } else if self.session.is_some() {
+            info!("the PC stays black and silent: Esc three times shows it");
+            sys::speakers(0.0);
+            self.pc.seal(true);
+        }
         let _ = self.input_tx.send(InputMsg::ReleaseAll(None));
         if self.mic.lock().unwrap().take().is_some() { info!("microphone off (session ended)"); }
         if self.session.take().is_none() { return; }
@@ -608,6 +639,12 @@ impl App {
 
     /// Stops everything and exits: release input and power, stop capture, close the host's stdin, wait up to 2 s
     /// for it to exit, then stop it. Quit in the tray, the `quit` command, signing out and Ctrl+C all end here.
+    fn show_again(&mut self) {
+        self.stay = false;
+        self.pc.curtain(false);
+        sys::speakers(1.0);
+    }
+
     fn shut_down(&mut self) {
         if self.shutting_down { return; }
         self.shutting_down = true;
@@ -615,10 +652,10 @@ impl App {
         let (done_tx, done_rx) = mpsc::channel();
         let _ = self.input_tx.send(InputMsg::ReleaseAll(Some(done_tx)));
         let _ = done_rx.recv_timeout(Duration::from_secs(1));
-        self.pc.curtain(false);
         self.pc.keep_awake(false);
         self.pc.session_active(false);
         self.capture.stop("quit", false);
+        self.show_again();
         *self.out.0.lock().unwrap() = None;
         if let Some(h) = self.host.take() {
             if let Some(code) = h.shutdown(Duration::from_secs(2)) { self.last_host_status = Some(code); }

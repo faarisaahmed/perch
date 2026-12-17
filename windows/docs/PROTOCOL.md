@@ -329,6 +329,8 @@ viewer → PC (owner only): `{t:"hide", on}` — the PC's own screens black (the
 back, for this session only: the settings stay as they are. `ready` and `status` carry `hide: {on, sound, failed?}`
 (`sound`: the speakers can be turned off there; `failed`: the screens could not be). Kept if the owner is back within
 five minutes, as after a dropped connection; Esc three times at the PC ends it. Offered as `hide` in `caps`.
+With the `hideStay` setting a hidden PC stays black and silent after the session, however it ended, until Esc three times
+there or until the owner is back and shows it; nothing changes for the viewer, whose next session says `hide.on`.
 
 viewer → Mac: `{t:"quality", preset}` (`smooth | balanced | sharp`; `fast`, the old name of `smooth`, is still accepted), `{t:"display", id}`, `{t:"keyframe"}`, `{t:"view", edge}` (the longest edge
 of the picture on the viewer's screen in device pixels, for Macs with `view` in `caps`: the Mac never sends a bigger

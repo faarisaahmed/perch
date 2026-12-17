@@ -70,7 +70,61 @@ pub struct H264 {
     pub fps: u32,
     pub kbps: u32,
     pub max_qp: Option<u8>,
+    slices: u32,
     force_next: bool,
+    content: Content,
+}
+
+/// OpenH264 has a mode for screens and one for cameras, and neither does for everything. For screens it knows text
+/// that scrolls (at 3 Mbit/s a turn of the wheel stays readable, which the other smears), but a game or anything else
+/// where the whole picture moves it takes for a new scene each time, and sends every picture whole: 2.7 pictures a
+/// second at 1080p, where the mode for cameras gives 28. So it starts as a screen, whole pictures nobody asked for say
+/// that it isn't one, and pictures that cost little say that it is one again.
+#[derive(Default)]
+struct Content {
+    moving: bool,
+    /// When whole pictures nobody asked for went out lately (the pictures' own clock, ms).
+    whole: Vec<u64>,
+    /// The bytes sent since `since`, to tell when things are calm.
+    bytes: usize,
+    since: u64,
+    /// When it last went back to being a screen, and how long things had to be calm for it.
+    back_at: Option<u64>,
+    calm_ms: u64,
+    /// Tests only: never change over.
+    #[cfg(test)]
+    held: bool,
+}
+
+const WHOLE_WITHIN_MS: u64 = 4_000;
+const CALM_MS: u64 = 3_000;
+const CALM_MOST_MS: u64 = 60_000;
+/// Back within this long of calling it a screen: that was a mistake, so wait twice as long next time.
+const MISTAKE_MS: u64 = 30_000;
+
+impl Content {
+    /// After a picture: Some(moving) when the encoder should change over.
+    fn after(&mut self, at: u64, whole_unasked: bool, bytes: usize, kbps: u32) -> Option<bool> {
+        #[cfg(test)]
+        if self.held { return None; }
+        if !self.moving {
+            if !whole_unasked { return None; }
+            self.whole.retain(|t| at.saturating_sub(*t) < WHOLE_WITHIN_MS);
+            self.whole.push(at);
+            if self.whole.len() < 2 { return None; }
+            let mistake = self.back_at.is_some_and(|b| at.saturating_sub(b) < MISTAKE_MS);
+            self.calm_ms = if mistake { (self.calm_ms * 2).min(CALM_MOST_MS) } else { CALM_MS };
+            self.whole.clear();
+            (self.moving, self.bytes, self.since) = (true, 0, at);
+            return Some(true);
+        }
+        self.bytes += bytes;
+        // More than a quarter of the bitrate: not calm, so start counting again.
+        if self.bytes as u64 * 8 > kbps as u64 * self.calm_ms / 4 { (self.bytes, self.since) = (0, at); }
+        if at.saturating_sub(self.since) < self.calm_ms { return None; }
+        (self.moving, self.back_at) = (false, Some(at));
+        Some(false)
+    }
 }
 
 pub const NAME: &str = "OpenH264";
@@ -94,22 +148,60 @@ impl H264 {
     /// four: 6.0 ms but 1.7 dB worse, so two.
     pub fn with_slices(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, slices: u32)
         -> Result<Self, String> {
+        let enc = Self::make(width, height, fps, kbps, max_qp, slices, false)?;
+        Ok(Self { enc, out: Default::default(), width, height, fps, kbps, max_qp, slices, force_next: true, content: Default::default() })
+    }
+
+    fn make(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, slices: u32, moving: bool) -> Result<Raw, String> {
         // Bigger pictures get the faster search, so 4K at 30 frames a second stays real time on ordinary CPUs.
         let complexity = if width * height > 2_100_000 { Complexity::Low } else { Complexity::Medium };
+        let mut p = params(width, height, fps, kbps, max_qp, complexity, slices);
+        if moving {
+            p.iUsageType = openh264_sys2::CAMERA_VIDEO_REAL_TIME;
+            p.bEnableSceneChangeDetect = false;
+        }
         let mut enc = Raw::new()?;
-        enc.init(&params(width, height, fps, kbps, max_qp, complexity, slices))?;
-        Ok(Self { enc, out: Default::default(), width, height, fps, kbps, max_qp, force_next: true })
+        enc.init(&p)?;
+        Ok(enc)
     }
+
+    /// The same encoder made anew with what `self` says now; its next picture is whole. The old one stays if that fails.
+    fn remake(&mut self) -> Result<(), String> {
+        self.enc = Self::make(self.width, self.height, self.fps, self.kbps, self.max_qp, self.slices, self.content.moving)?;
+        self.out = Default::default();
+        self.force_next = true;
+        Ok(())
+    }
+
+    /// A new detail cap. OpenH264 takes one only through a fresh encoder.
+    pub fn set_max_qp(&mut self, max_qp: Option<u8>) -> Result<(), String> { self.max_qp = max_qp; self.remake() }
+
+    /// For another size, frame rate, bitrate and cap, still knowing what kind of screen it is.
+    pub fn resized(&mut self, width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>) -> Result<(), String> {
+        let enc = Self::make(width, height, fps, kbps, max_qp, self.slices, self.content.moving)?;
+        (self.enc, self.out, self.force_next) = (enc, Default::default(), true);
+        (self.width, self.height, self.fps, self.kbps, self.max_qp) = (width, height, fps, kbps, max_qp);
+        Ok(())
+    }
+
+    /// Whether it is set for a moving picture now rather than for a screen.
+    pub fn moving(&self) -> bool { self.content.moving }
 
     #[allow(non_upper_case_globals)]
     /// Encodes one picture. None means rate control skipped it (the link is full): the caller tries again soon.
     pub fn encode(&mut self, pic: &I420, force_keyframe: bool, pts_ms: u64) -> Result<Option<Encoded>, String> {
-        if force_keyframe || self.force_next {
+        let asked = force_keyframe || self.force_next;
+        if asked {
             call!(self.enc, ForceIntraFrame, true);
             self.force_next = false;
         }
         use openh264_sys2::{videoFrameTypeI, videoFrameTypeIDR, videoFrameTypeInvalid, videoFrameTypeSkip};
         let (ft, data) = self.encode_raw(pic, pts_ms)?;
+        let whole = matches!(ft, videoFrameTypeIDR | videoFrameTypeI) && !data.is_empty();
+        if let Some(moving) = self.content.after(pts_ms, whole && !asked, data.len(), self.kbps) {
+            info!("the picture is {}", if moving { "moving all over: encoding it as a film" } else { "calm: encoding it as a screen again" });
+            let _ = self.remake(); // (a failure leaves the encoder as it was)
+        }
         match ft {
             videoFrameTypeSkip | videoFrameTypeInvalid => {
                 // A forced keyframe that rate control threw away must be asked for again.
@@ -335,5 +427,173 @@ mod tests {
             if let Some(f) = e.encode(&pic, i == 0, 400 + i * 33).unwrap() { key = Some(f); break; }
         }
         assert!(key.expect("the keyframe comes, even if rate control skips one").keyframe);
+    }
+
+    /// A page of text-like marks (dark 1 to 2 pixel strokes on white), `rows` pixels tall.
+    fn text_page(w: usize, rows: usize, seed: usize) -> Vec<u8> {
+        let mut y = vec![235u8; w * rows];
+        let mut r = seed as u32 * 2654435761 + 12345;
+        let mut rnd = || { r ^= r << 13; r ^= r >> 17; r ^= r << 5; r as usize };
+        for line in (6..rows - 16).step_by(20) {
+            let mut x = 12;
+            let end = w / 3 + rnd() % (w / 2);
+            while x < end {
+                if rnd() % 6 == 0 { x += 8; continue; }
+                for _ in 0..3 {
+                    let (vertical, a, b) = (rnd() % 2 == 0, rnd() % 7, rnd() % 11);
+                    for k in 0..if vertical { 11 - b } else { 7 - a } {
+                        let (cx, cy) = if vertical { (x + a, line + b + k) } else { (x + a + k, line + b) };
+                        y[cy * w + cx] = 40;
+                    }
+                }
+                x += 9;
+            }
+        }
+        y
+    }
+
+    /// A detailed picture that slides and jumps, as a game's does.
+    fn game(w: usize, h: usize, i: usize, p: &mut I420) {
+        let at = |x: usize, y: usize| ((x / 13).wrapping_mul(7919) ^ (y / 11).wrapping_mul(6101)).wrapping_mul(2654435761) >> 11;
+        let (ox, oy) = (i * 22 % 512, i * 14 % 512);
+        for r in 0..h { for c in 0..w { p.y[r * w + c] = 40 + (at(c + ox, r + oy) % 180) as u8; } }
+    }
+
+    #[test]
+    fn a_moving_picture_flows_and_a_calm_one_is_a_screen_again() {
+        let (w, h, fps) = (640, 360, 30);
+        let run = |held: bool| {
+            let mut e = H264::with_slices(w, h, fps, 1000, None, 2).unwrap();
+            e.content.held = held;
+            let mut pic = I420::new(w, h);
+            let (mut sent, mut i) = (0, 0);
+            while i < 240 { game(w, h, i, &mut pic); sent += e.encode(&pic, false, i as u64 * 33).unwrap().is_some() as u32; i += 1; }
+            let moving = e.moving();
+            while i < 480 { e.encode(&pic, false, i as u64 * 33).unwrap(); i += 1; }
+            (sent, moving, e.moving())
+        };
+        let (screen, ..) = run(true);
+        let (sent, moving, after) = run(false);
+        println!("pictures out of 240: {screen} as a screen, {sent} as it decides");
+        assert!(moving && !after, "noticed: {moving}; still so once calm: {after}");
+        assert!(sent > screen * 2, "{sent} pictures against {screen}");
+    }
+
+    #[test]
+    fn typing_scrolling_and_asking_for_whole_pictures_stay_a_screen() {
+        let (w, h) = (640, 360);
+        let long = text_page(w, h * 3, 1);
+        let mut e = H264::with_slices(w, h, 30, 1500, None, 2).unwrap();
+        let mut pic = I420::new(w, h);
+        for i in 0..300usize {
+            let o = i / 20 * 120 % (h * 2);
+            pic.y.copy_from_slice(&long[o * w..][..w * h]);
+            e.encode(&pic, i % 50 == 0, i as u64 * 33).unwrap();
+            assert!(!e.moving(), "picture {i}");
+        }
+    }
+
+    #[test]
+    fn going_back_too_soon_makes_the_next_wait_longer() {
+        let mut c = Content::default();
+        assert_eq!(c.after(0, true, 1000, 1000), None);
+        assert_eq!(c.after(5_000, true, 1000, 1000), None, "too long ago to count");
+        assert_eq!(c.after(6_000, true, 1000, 1000), Some(true));
+        assert_eq!(c.after(8_000, false, 1000, 1000), None);
+        assert_eq!(c.after(9_000, false, 1000, 1000), Some(false));
+        assert_eq!(c.after(9_500, true, 1000, 1000), None);
+        assert_eq!(c.after(10_000, true, 1000, 1000), Some(true));
+        assert_eq!(c.after(13_500, false, 1000, 1000), None, "twice as long now");
+        assert_eq!(c.after(16_000, false, 1000, 1000), Some(false));
+        // A busy picture keeps it as it is.
+        let mut c = Content { moving: true, calm_ms: CALM_MS, ..Default::default() };
+        for i in 0..1000 { assert_eq!(c.after(i * 33, false, 3000, 1000), None); }
+    }
+
+    /// Measures, doesn't judge: what kinds of 1080p screen cost with variants of the parameters: pictures out, what
+    /// they weigh, and how near the viewer's last picture is to the screen at each moment (skipped ones count too).
+    /// `cargo test --release screens_compared -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn screens_compared() {
+        use openh264::formats::YUVSource;
+        use openh264_sys2::CAMERA_VIDEO_REAL_TIME;
+        let (w, h) = (1920usize, 1080usize);
+        let (nw, nh) = (w + 256, h + 256);
+        let mut noise = I420::new(nw, nh);
+        for i in 0..6000usize {
+            let (x0, y0, rw, rh) = (i * 7907 % nw, i * 6101 % nh, 8 + i % 60, 8 + i % 43);
+            let (y, u, v) = ((40 + i * 37 % 180) as u8, (60 + i * 53 % 136) as u8, (60 + i * 71 % 136) as u8);
+            for r in y0..(y0 + rh).min(nh) { for c in x0..(x0 + rw).min(nw) {
+                noise.y[r * nw + c] = y; noise.u[r / 2 * (nw / 2) + c / 2] = u; noise.v[r / 2 * (nw / 2) + c / 2] = v; } }
+        }
+        let long = text_page(w, h * 3, 1);
+        let pages: Vec<Vec<u8>> = (2..6).map(|s| text_page(w, h, s)).collect();
+        let kinds = ["typing", "small", "scroll", "wheel", "switch", "video", "game"];
+        let draw = |kind: &str, f: usize, p: &mut I420| {
+            p.u.fill(128); p.v.fill(128);
+            let from = |p: &mut I420, o: usize| p.y.copy_from_slice(&long[o * w..][..w * h]);
+            match kind {
+                "typing" => { from(p, 0); for k in 0..f / 6 { for r in 0..11 { p.y[(900 + r) * w + 1000 + k * 9 + r % 6] = 40; } } }
+                "small" => { from(p, 0); let x = 200 + f * 5 % 600; for r in 300..390 { p.y[r * w + x..r * w + x + 120].fill(120); } }
+                "scroll" => from(p, f * 9 % (h * 2)),
+                "wheel" => from(p, (f / 20 * 120 + [0, 20, 45, 70, 90, 105, 115, 120][(f % 20).min(7)]) % (h * 2)),
+                "switch" => p.y.copy_from_slice(&pages[f / 45 % 4]),
+                // A film: soft shapes sliding slowly, with grain. A game: a whole detailed scene sliding.
+                "video" => for r in 0..h { for c in 0..w {
+                    let a = ((c + f * 3) as f32 * 0.006).sin() + ((r * 2 + f * 2) as f32 * 0.004).cos() + ((c + r + f * 5) as f32 * 0.02).sin() * 0.4;
+                    let g = (c.wrapping_mul(7919) ^ r.wrapping_mul(6101) ^ f.wrapping_mul(104729)).wrapping_mul(2654435761) >> 13 & 7;
+                    p.y[r * w + c] = (120.0 + a * 35.0) as u8 + g as u8; } },
+                _ => {
+                    let t = f as f32 / 60.0;
+                    let (ox, oy) = ((128.0 + 120.0 * (t * 2.1).sin()) as usize, (128.0 + 100.0 * (t * 1.3).cos()) as usize & !1);
+                    let ox = ox & !1;
+                    for r in 0..h { p.y[r * w..(r + 1) * w].copy_from_slice(&noise.y[(r + oy) * nw + ox..][..w]); }
+                    for r in 0..h / 2 { let s = (r + oy / 2) * (nw / 2) + ox / 2;
+                        p.u[r * w / 2..(r + 1) * w / 2].copy_from_slice(&noise.u[s..][..w / 2]);
+                        p.v[r * w / 2..(r + 1) * w / 2].copy_from_slice(&noise.v[s..][..w / 2]); }
+                }
+            }
+        };
+        type Tweak = fn(&mut SEncParamExt);
+        let variants: [(&str, Tweak); 4] = [
+            ("roost", |_| {}),
+            ("screen", |_| {}),
+            ("camera", |p| { p.iUsageType = CAMERA_VIDEO_REAL_TIME; p.bEnableSceneChangeDetect = false; }),
+            ("camera+aq", |p| { p.iUsageType = CAMERA_VIDEO_REAL_TIME; p.bEnableSceneChangeDetect = false; p.bEnableAdaptiveQuant = true; }),
+        ];
+        for (fps, kbps) in [(30u32, 3000u32), (60, 6000)] { for kind in kinds { for (name, tweak) in variants {
+            let mut p = params(w, h, fps, kbps, None, Complexity::Medium, 2);
+            tweak(&mut p);
+            let mut enc = Raw::new().unwrap();
+            enc.init(&p).unwrap();
+            let mut e = H264 { enc, out: Default::default(), width: w, height: h, fps, kbps, max_qp: None, slices: 2, force_next: true, content: Default::default() };
+            let mut d = openh264::decoder::Decoder::new().unwrap();
+            let (mut out, mut keys, mut bytes, mut most, mut took) = (0, 0, 0usize, 0usize, 0.0);
+            let (mut seen, mut psnr) = (vec![0u8; w * h], vec![]);
+            let mut pic = I420::new(w, h);
+            let n = fps as usize * 6;
+            e.content.held = name != "roost";
+            for i in 0..n {
+                draw(kind, i * 60 / fps as usize, &mut pic);
+                let t = std::time::Instant::now();
+                let r = e.encode(&pic, false, (i * 1000 / fps as usize) as u64).unwrap();
+                took += t.elapsed().as_secs_f64() * 1000.0;
+                if let Some(f) = r {
+                    out += 1; keys += f.keyframe as usize; bytes += f.annex_b.len(); if i > 0 { most = most.max(f.annex_b.len()); }
+                    if let Some(y) = d.decode(&f.annex_b).unwrap() {
+                        let st = y.strides().0;
+                        for r in 0..h { seen[r * w..(r + 1) * w].copy_from_slice(&y.y()[r * st..][..w]); }
+                    }
+                }
+                if i % 3 == 0 {
+                    let m = (0..h).step_by(4).map(|r| (0..w).map(|c| { let x = seen[r * w + c] as f64 - pic.y[r * w + c] as f64; x * x }).sum::<f64>()).sum::<f64>() / (w * h / 4) as f64;
+                    psnr.push((10.0 * (65025.0 / m.max(0.01)).log10() * 10.0) as i64);
+                }
+            }
+            psnr.sort();
+            println!("{fps} fps {kbps} kbit/s {kind:<7}{name:<10} {:5.1} fps out, {keys:3} keyframes, {:6.0} kbit/s, biggest {:4} KB, {:4.1} ms, as seen: median {:.1} dB, worst tenth {:.1}",
+                out as f64 / 6.0, bytes as f64 / 750.0, most / 1000, took / n as f64, psnr[psnr.len() / 2] as f64 / 10.0, psnr[psnr.len() / 10] as f64 / 10.0);
+        } } }
     }
 }

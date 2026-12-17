@@ -4,10 +4,9 @@
 //! own process: so the viewer's microphone, which Roost plays here, never comes back to them as an echo. On older
 //! Windows it falls back to ordinary loopback of the default output. While someone is connected the PC's own
 //! speakers can be turned down ("PC speakers" level): process loopback takes the sound before the output's volume,
-//! so the viewer still hears it at full level. The volume is put back when capture stops.
+//! so the viewer still hears it at full level. The volume is put back when the session ends.
 //!
 //! The viewer's microphone is played on a chosen output (AudioOut), by device id, or the default one.
-use crate::sizing::AudioLevels;
 use crate::system::{AudioCapture, AudioSink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -37,46 +36,89 @@ fn float_stereo_48k() -> WAVEFORMATEX {
 /// Process loopback is in Windows 10 version 2004 (build 19041) and later.
 pub fn process_loopback_available() -> bool { super::build_number() >= 19041 }
 
-// ---- the default output's volume (for "PC speakers") -----------------------------------------------------------
+// ---- the outputs' volume (for "PC speakers") -----------------------------------------------------------
 
-fn endpoint_volume() -> Option<IAudioEndpointVolume> {
+/// The outputs turned down now, and what each was at before. Every one of them when silent, not only the one in use:
+/// headphones pulled out would otherwise let the sound out of the speakers.
+static DOWN: Mutex<(f64, Vec<(String, Volume, f32)>)> = Mutex::new((1.0, Vec::new()));
+
+/// The PC's own speakers, 0 (silent) to 1 (as they were). Only with process loopback, where the viewer's copy is taken
+/// before the volume.
+pub fn speakers(level: f64) {
+    if !process_loopback_available() { return; }
     com();
+    let mut down = DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let level = level.clamp(0.0, 1.0);
+    let set = |v: &IAudioEndpointVolume, to: f32| unsafe { v.SetMasterVolumeLevelScalar(to, std::ptr::null()).is_ok() };
+    if level >= 0.999 {
+        // (One unplugged meanwhile stays in the note, for the next start.)
+        let left: Vec<_> = down.1.drain(..).filter(|(_, v, was)| !set(&v.0, *was)).collect();
+        if down.0 < 0.999 { note_down(&left); }
+        down.0 = 1.0;
+        return;
+    }
+    down.0 = level;
+    let wanted = endpoints(level > 0.0);
+    // Back to how they were: those no longer meant (from silent to only quieter).
+    down.1.retain(|(id, v, was)| { let keep = wanted.iter().any(|w| w.0 == *id); if !keep && level > 0.0 { set(&v.0, *was); } keep || level <= 0.0 });
+    let mut new = false;
+    for (id, v) in wanted {
+        // One seen before may have been unplugged and back: the new control is the one that works.
+        if let Some(d) = down.1.iter_mut().find(|d| d.0 == id) { d.1 = Volume(v); continue; }
+        let was = unsafe { v.GetMasterVolumeLevelScalar() }.unwrap_or(1.0);
+        down.1.push((id, Volume(v), was));
+        new = true;
+    }
+    // Written down before it's done: Windows keeps the volume, so a PC switched off now would stay silent for good.
+    if new { note_down(&down.1); }
+    for (_, v, was) in &down.1 { set(&v.0, (*was as f64 * level) as f32); }
+}
+
+fn note() -> std::path::PathBuf { crate::options::paths::home().join("speakers.json") }
+
+fn note_down(down: &[(String, Volume, f32)]) {
+    if down.is_empty() { let _ = std::fs::remove_file(note()); return; }
+    let m: serde_json::Map<String, serde_json::Value> = down.iter().map(|(id, _, was)| (id.clone(), serde_json::json!(was))).collect();
+    let _ = std::fs::create_dir_all(crate::options::paths::home());
+    if let Err(e) = std::fs::write(note(), serde_json::Value::Object(m).to_string()) { warn!("the PC's volume could not be noted: {e}"); }
+}
+
+/// At the start: outputs left turned down by a Roost that had no time to put them back (the PC was switched off).
+pub fn speakers_recover() {
+    let Some(serde_json::Value::Object(mut m)) = std::fs::read(note()).ok().and_then(|b| serde_json::from_slice(&b).ok()) else { return };
+    com();
+    for (id, v) in endpoints(false) {
+        let Some(was) = m.get(&id).and_then(|w| w.as_f64()) else { continue };
+        if unsafe { v.SetMasterVolumeLevelScalar(was.clamp(0.0, 1.0) as f32, std::ptr::null()) }.is_ok() { m.remove(&id); }
+    }
+    if m.is_empty() { let _ = std::fs::remove_file(note()); } else { let _ = std::fs::write(note(), serde_json::Value::Object(m).to_string()); }
+}
+
+/// Outputs plugged in or chosen since then are turned down too. Called often, so it does nothing while nothing is down.
+pub fn speakers_again() {
+    let level = DOWN.lock().unwrap_or_else(|e| e.into_inner()).0;
+    if level < 0.999 { speakers(level); }
+}
+
+// SAFETY: the endpoint volume interface is free-threaded (MTA), and only used from the controller's thread.
+struct Volume(IAudioEndpointVolume);
+unsafe impl Send for Volume {}
+
+/// The volume controls of the outputs in use: the default one, or all of them.
+fn endpoints(only_default: bool) -> Vec<(String, IAudioEndpointVolume)> {
+    let mut out = vec![];
     unsafe {
-        let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let d = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-        d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+        let Ok(e) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+        let mut add = |d: IMMDevice| {
+            let (Ok(id), Ok(v)) = (d.GetId(), d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)) else { return };
+            out.push((pwstr(id), v));
+        };
+        if only_default { if let Ok(d) = e.GetDefaultAudioEndpoint(eRender, eConsole) { add(d); } return out; }
+        let Ok(list) = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return out };
+        for i in 0..list.GetCount().unwrap_or(0) { if let Ok(d) = list.Item(i) { add(d); } }
     }
+    out
 }
-
-/// Holds the output's volume at `saved × level` while capture runs; puts it back when dropped.
-struct SpeakerLevel { vol: Option<IAudioEndpointVolume>, saved: f32, applied: bool }
-
-impl SpeakerLevel {
-    fn new() -> Self {
-        let vol = endpoint_volume();
-        let saved = vol.as_ref().and_then(|v| unsafe { v.GetMasterVolumeLevelScalar().ok() }).unwrap_or(1.0);
-        Self { vol, saved, applied: false }
-    }
-
-    fn set(&mut self, level: f64) {
-        let Some(v) = &self.vol else { return };
-        if level >= 0.999 && !self.applied { return; }
-        // Someone at the PC may have changed the volume since: take that as the new "usual".
-        if !self.applied { self.saved = unsafe { v.GetMasterVolumeLevelScalar() }.unwrap_or(self.saved); }
-        let target = (self.saved as f64 * level.clamp(0.0, 1.0)) as f32;
-        unsafe { let _ = v.SetMasterVolumeLevelScalar(target, std::ptr::null()); }
-        self.applied = level < 0.999;
-    }
-}
-
-impl Drop for SpeakerLevel {
-    fn drop(&mut self) {
-        if let (true, Some(v)) = (self.applied, &self.vol) { unsafe { let _ = v.SetMasterVolumeLevelScalar(self.saved, std::ptr::null()); } }
-    }
-}
-
-// SAFETY: the endpoint volume interface is free-threaded (MTA).
-unsafe impl Send for SpeakerLevel {}
 
 // ---- capture -------------------------------------------------------------------------------------------------------
 
@@ -182,13 +224,11 @@ impl Resampler {
 pub struct Loopback {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
-    speakers: Arc<Mutex<Option<SpeakerLevel>>>,
-    process_mode: bool,
 }
 
-pub fn capture(mut sink: AudioSink, levels: AudioLevels) -> Result<Box<dyn AudioCapture>, String> {
+pub fn capture(mut sink: AudioSink) -> Result<Box<dyn AudioCapture>, String> {
     let stop = Arc::new(AtomicBool::new(false));
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<bool, String>>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
     let s = stop.clone();
     let thread = std::thread::Builder::new().name("roost-sound".into()).spawn(move || {
         com();
@@ -204,10 +244,8 @@ pub fn capture(mut sink: AudioSink, levels: AudioLevels) -> Result<Box<dyn Audio
             Err(e) => { let _ = ready_tx.send(Err(e.clone())); warn!("sound capture stopped: {e}"); }
         }
     }).map_err(|e| e.to_string())?;
-    let process_mode = ready_rx.recv_timeout(Duration::from_secs(6)).map_err(|_| "sound capture didn't start".to_string())??;
-    let mut l = Loopback { stop, thread: Some(thread), speakers: Arc::new(Mutex::new(None)), process_mode };
-    l.set_speakers(levels.speakers);
-    Ok(Box::new(l))
+    ready_rx.recv_timeout(Duration::from_secs(6)).map_err(|_| "sound capture didn't start".to_string())??;
+    Ok(Box::new(Loopback { stop, thread: Some(thread) }))
 }
 
 fn default_loopback_client() -> Result<IAudioClient, String> {
@@ -219,7 +257,7 @@ fn default_loopback_client() -> Result<IAudioClient, String> {
 }
 
 fn run_capture(client: IAudioClient, process_mode: bool, stop: &AtomicBool, sink: &mut AudioSink,
-               ready: &mpsc::Sender<Result<bool, String>>) -> Result<(), String> {
+               ready: &mpsc::Sender<Result<(), String>>) -> Result<(), String> {
     unsafe {
         let event = CreateEventW(None, false, false, None).map_err(|e| e.to_string())?;
         let _guard = scopeguard(event);
@@ -239,7 +277,7 @@ fn run_capture(client: IAudioClient, process_mode: bool, stop: &AtomicBool, sink
         };
         let cap: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
         client.Start().map_err(|e| e.to_string())?;
-        let _ = ready.send(Ok(process_mode));
+        let _ = ready.send(Ok(()));
         let mut stereo = Vec::new();
         let mut resampled = Vec::new();
         let mut rs = Resampler { ratio: format.rate as f64 / RATE as f64, pos: 0.0, last: (0.0, 0.0) };
@@ -276,19 +314,9 @@ impl Drop for EventGuard { fn drop(&mut self) { unsafe { let _ = CloseHandle(sel
 fn scopeguard(h: HANDLE) -> EventGuard { EventGuard(h) }
 
 impl AudioCapture for Loopback {
-    fn set_speakers(&mut self, level: f64) {
-        // Only with process loopback is the viewer's copy independent of the PC's volume.
-        if !self.process_mode { return; }
-        let mut s = self.speakers.lock().unwrap();
-        if level >= 0.999 && s.is_none() { return; }
-        s.get_or_insert_with(SpeakerLevel::new).set(level);
-    }
-
     fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() { let _ = t.join(); }
-        // The PC's speakers play as before.
-        self.speakers.lock().unwrap().take();
     }
 }
 
@@ -425,12 +453,33 @@ mod tests {
 
     /// The PC's own sound, started and stopped twice as two sessions do. A PC without sound may refuse: that is an
     /// error, not the end of Roost (and of this test run), which freeing Windows' parameter block twice was.
+    /// On a PC with outputs: all silent, and all as before afterwards. (Build machines have none.)
+    #[test]
+    fn the_speakers_go_silent_and_come_back() {
+        if std::env::var_os("CI").is_none() { return; }
+        com();
+        let look = || endpoints(false).iter().map(|(_, v)| unsafe { v.GetMasterVolumeLevelScalar() }.unwrap_or(-1.0)).collect::<Vec<f32>>();
+        let before = look();
+        println!("outputs: {before:?}");
+        speakers(0.0);
+        speakers_again();
+        assert!(look().iter().all(|v| *v == 0.0), "{:?}", look());
+        // Switched off here: the next start puts them back.
+        assert_eq!(note().exists(), !before.is_empty());
+        speakers_recover();
+        assert!(look().iter().zip(&before).all(|(a, b)| (a - b).abs() < 0.01), "recovered: {before:?} then {:?}", look());
+        speakers(0.5);
+        speakers(1.0);
+        assert!(!note().exists());
+        assert!(look().iter().zip(&before).all(|(a, b)| (a - b).abs() < 0.01), "{before:?} then {:?}", look());
+    }
+
     #[test]
     fn sound_capture_starts_and_stops() {
         com();
         for _ in 0..2 {
             match process_loopback_client() { Ok(_) => println!("process loopback: started"), Err(e) => println!("process loopback: {e}") }
-            match capture(Box::new(|_: &[f32], _: u64| {}), AudioLevels::NORMAL) {
+            match capture(Box::new(|_: &[f32], _: u64| {})) {
                 Ok(mut c) => { std::thread::sleep(Duration::from_millis(300)); c.stop(); println!("sound capture: ran"); }
                 Err(e) => println!("sound capture: {e}"),
             }

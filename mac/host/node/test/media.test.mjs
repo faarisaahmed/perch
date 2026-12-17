@@ -1535,6 +1535,19 @@ test('a first reading of a poor link is climbed past again; one of a better link
   assert.ok(after(3000, 2000) <= 2000, 'a 2 Mbit/s link is not overrun');
 });
 
+test('picture size: pictures too heavy to move at all give way too, though they leave the link part empty', () => {
+  // Roost on Windows, 1080p with all of it moving, 3240 kbit/s: what it really sent.
+  const g = new ResolutionGovernor();
+  assert.equal(g.update(3240, 1920, { kbps: 1922, fps: 3.3 }), undefined, 'one reading says little');
+  const cap = g.update(3240, 1920, { kbps: 2226, fps: 1.9 });
+  assert.ok(cap < 1920, `${cap}`);
+  // Reading, a page turned now and then, or a small thing moving: the size stays.
+  for (const sample of [{ kbps: 900, fps: 1.5 }, { kbps: 300, fps: 8 }, { kbps: 1700, fps: 11 }, { kbps: 2600, fps: 25 }]) {
+    const still = new ResolutionGovernor();
+    for (let i = 0; i < 10; i++) assert.equal(still.update(3240, 1920, sample), undefined, JSON.stringify(sample));
+  }
+});
+
 test('picture size: a size that hardly moves on a full link gives way to the next one down, and comes back', () => {
   const g = new ResolutionGovernor();
   const full = fps => ({ kbps: 860, fps });

@@ -96,7 +96,7 @@ test.after(async () => {
 });
 
 test('a real session: the PC\'s own screen and sound, with the curtain; Roost is still there after it', { skip: !REAL }, async (t) => {
-  await api('updateSettings', { patch: { curtain: true } });
+  await api('updateSettings', { patch: { curtain: true, hideStay: true } });
   const { result } = await api('totpStart', {});
   secret = fromBase32(result.secret);
   await api('totpConfirm', { code: await freshCode() });
@@ -120,6 +120,7 @@ test('a real session: the PC\'s own screen and sound, with the curtain; Roost is
   await stack.closePages();
   await sleep(3000);
   alive('after the session');
+  assert.match(roost.log, /the PC stays black and silent/);
   t.diagnostic(roost.log.split('\n').filter(l => /capture|curtain|sound|loopback|session/i.test(l)).slice(-25).join('\n'));
 });
 

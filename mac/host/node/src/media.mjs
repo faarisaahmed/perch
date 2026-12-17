@@ -839,7 +839,10 @@ export class ResolutionGovernor {
     const top = steps.at(-1);
     const current = Math.min(this.cap ?? top, top);
     let fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
-    const choppy = !!sample && sample.kbps >= 0.85 * targetKbps && sample.fps < CHOPPY_FPS && current > steps[0];
+    // Full, or half full of pictures too heavy for it: an encoder that holds most pictures back for the few heavy ones
+    // it sends (Roost's, 1080p with all of it moving) leaves 15 to 40% unused at 3 a second.
+    const heavy = !!sample && sample.kbps >= 0.5 * targetKbps && sample.kbps * CHOPPY_FPS >= sample.fps * targetKbps;
+    const choppy = !!sample && (sample.kbps >= 0.85 * targetKbps || heavy) && sample.fps < CHOPPY_FPS && current > steps[0];
     if (choppy) fit = Math.min(fit, steps[steps.indexOf(current) - 1]);
     if (this.choppy) {
       this.calm = sample && sample.kbps < 0.5 * targetKbps ? this.calm + 1 : 0;

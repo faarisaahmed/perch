@@ -26,7 +26,7 @@ pub trait Sink: Send + Sync {
 /// Makes the picture source for a display: the real screen or the test pattern.
 pub type SourceFactory = Arc<dyn Fn(&DisplayInfo, u32) -> Result<Box<dyn VideoSource>, String> + Send + Sync>;
 /// Starts the sound: the PC's own, or the test tone.
-pub type AudioFactory = Arc<dyn Fn(system::AudioSink, AudioLevels) -> Result<Box<dyn AudioCapture>, String> + Send + Sync>;
+pub type AudioFactory = Arc<dyn Fn(system::AudioSink) -> Result<Box<dyn AudioCapture>, String> + Send + Sync>;
 /// The displays and windows right now.
 pub type Displays = Arc<dyn Fn() -> Vec<DisplayInfo> + Send + Sync>;
 pub type FindWindow = Arc<dyn Fn(u32) -> Option<system::WindowInfo> + Send + Sync>;
@@ -44,6 +44,34 @@ const SHARPEN_EVERY: Duration = Duration::from_millis(120);
 /// With a detail cap, rate control can throw away the keyframe a viewer waits for again and again on a slow link;
 /// after this many in a row the cap is lifted until one gets through.
 const KEYFRAME_DROPS_BEFORE_RELAX: u32 = 2;
+
+/// When the next picture may be taken, for at most `fps` a second on average. The time counts from when a picture came
+/// off the screen, not from when it had been converted: that work came on top of the interval, and a real screen asked
+/// for 60 gave 30. It is ready a little early, so on a 60 Hz screen each picture is taken the moment it is shown.
+struct Pacer { due: Instant }
+
+impl Pacer {
+    const EARLY: Duration = Duration::from_millis(4);
+
+    /// How long to wait, at `now`, before asking the screen for a picture.
+    fn wait(&self, now: Instant) -> Duration { self.due.saturating_duration_since(now + Self::EARLY) }
+
+    /// A picture came off the screen at `at`.
+    fn taken(&mut self, at: Instant, interval: Duration) { self.due = self.due.max(at) + interval; }
+}
+
+/// What a session's pictures cost, for the log.
+#[derive(Default)]
+struct Tally { taken: u32, sent: u32, held: u32, read: Duration, parts: [Duration; 3], encode: Duration }
+
+impl Tally {
+    fn log(&self, since: Instant) {
+        if self.taken == 0 { return; }
+        let each = |d: Duration, n: u32| d.as_secs_f64() * 1000.0 / n.max(1) as f64;
+        info!("pictures: {} taken in {:.0} s, {} encoded, {} held back by the bitrate; read and converted in {:.1} ms (the graphics chip {:.1}, reading {:.1}, converting {:.1}), encoded in {:.1} ms each",
+            self.taken, since.elapsed().as_secs_f64(), self.sent, self.held, each(self.read, self.taken), each(self.parts[0], self.taken), each(self.parts[1], self.taken), each(self.parts[2], self.taken), each(self.encode, self.sent + self.held));
+    }
+}
 
 enum Msg {
     Keyframe,
@@ -116,7 +144,6 @@ impl CaptureController {
     pub fn set_levels(&mut self, levels: AudioLevels) {
         self.levels = levels;
         if let Some(p) = self.pipeline.lock().unwrap().as_mut() { p.gain.target = levels.stream as f32; }
-        if let Some(a) = self.audio.as_mut() { a.set_speakers(levels.speakers); }
     }
 
     pub fn keyframe(&self) {
@@ -208,8 +235,8 @@ impl CaptureController {
             }
         }
         self.teardown();
-        // The encoder is made on its own thread while the screen capture and the sound start: it takes 20 to 30 ms
-        // at 1080p (two slices, media/h264.rs) and needs neither.
+        // The encoder is made on its own thread while the screen capture starts: it takes 20 to 30 ms at 1080p (two
+        // slices, media/h264.rs) and doesn't need it.
         let started = std::time::Instant::now();
         let (fps, kbps, max_qp) = (request.fps, request.kbps, request.max_qp);
         let making = std::thread::Builder::new().name("roost-encoder".into())
@@ -225,7 +252,6 @@ impl CaptureController {
         };
         source.configure(region, w, h);
         let source_took = started.elapsed();
-        if request.audio { self.start_audio(); self.fit_sound(request.kbps); }
         let (encoder, encoder_took) = match making.join().unwrap_or_else(|_| Err("the encoder thread stopped".into())) {
             Ok(e) => e,
             Err(e) => {
@@ -247,8 +273,17 @@ impl CaptureController {
         info!("capture started: {source_name} at {w}x{h}, {} fps, {} kbit/s{}, audio {} (in {} ms: screen {}, encoder {} alongside)",
             request.fps, request.kbps, request.max_qp.map(|q| format!(", detail cap QP {q}")).unwrap_or_default(), request.audio,
             started.elapsed().as_millis(), source_took.as_millis(), encoder_took.as_millis());
+        let (audio, kbps) = (request.audio, request.kbps);
         self.session = Some(Session { tx, thread: Some(thread), request });
         self.emit_started();
+        // The sound last, so the picture never waits for it: it mostly starts in 1 to 3 ms, but the first time took 20
+        // to 140, and where it can't start Windows may take 6 s to say so.
+        if audio && self.audio.is_none() {
+            let t = Instant::now();
+            self.start_audio();
+            self.fit_sound(kbps);
+            info!("sound {} in {} ms, the picture already on its way", if self.audio.is_some() { "started" } else { "not started" }, t.elapsed().as_millis());
+        }
     }
 
     fn start_audio(&mut self) {
@@ -262,7 +297,7 @@ impl CaptureController {
         let feed: system::AudioSink = Box::new(move |pcm: &[f32], pts: u64| {
             if let Some(p) = pipeline.lock().unwrap().as_mut() { p.feed(pcm, pts, |t, pk| sink.audio(t, &pk)); }
         });
-        match (self.audio_factory)(feed, self.levels) {
+        match (self.audio_factory)(feed) {
             Ok(a) => self.audio = Some(a),
             Err(e) => warn!("no sound from this PC: {e}"),
         }
@@ -351,6 +386,8 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
     let mut max_qp = request.max_qp;
     let mut region: Option<Rect> = None;
     let mut last_encode = Instant::now() - Duration::from_secs(10);
+    let mut pacer = Pacer { due: Instant::now() };
+    let (mut tally, began) = (Tally::default(), Instant::now());
     let mut last_new = Instant::now() - Duration::from_secs(10);
     let mut dropped = false;
     let mut keyframe_drops = 0u32;
@@ -363,15 +400,14 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
         // Commands first.
         loop {
             match rx.try_recv() {
-                Ok(Msg::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+                Ok(Msg::Stop) | Err(mpsc::TryRecvError::Disconnected) => return tally.log(began),
                 Ok(Msg::Keyframe) => gate.awaiting = true,
                 Ok(Msg::Bitrate(k)) => enc.set_bitrate(k),
                 Ok(Msg::MaxQp(q)) => if q != max_qp { max_qp = q; relaxed = false; rebuild_cap(&mut enc, q); },
                 Ok(Msg::Move(r)) => { region = Some(r); source.configure(region, enc.width, enc.height); }
                 Ok(Msg::Reconfigure { w, h, fps: f, kbps, max_qp: q, region: r }) => {
-                    match H264::new(w, h, f, kbps, q) {
-                        Ok(e) => {
-                            enc = e;
+                    match enc.resized(w, h, f, kbps, q) {
+                        Ok(()) => {
                             fps = f;
                             max_qp = q;
                             relaxed = false;
@@ -390,8 +426,8 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
 
         // At most `fps` pictures a second.
         let interval = Duration::from_micros(1_000_000 / fps.max(1) as u64);
-        let since = last_encode.elapsed();
-        if since < interval { std::thread::sleep(interval - since); }
+        let wait = pacer.wait(Instant::now());
+        if !wait.is_zero() { std::thread::sleep(wait); }
 
         let got = match source.next(&mut pic, Duration::from_millis(40)) {
             Ok(g) => { lost_since = None; g }
@@ -421,12 +457,19 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
             || (now - last_new < SHARPEN_FOR && idle >= SHARPEN_EVERY));
         if got { have = true; last_new = now; }
         if !(got || repeat) { continue; }
+        let at = if got { source.taken().unwrap_or(now) } else { now };
+        pacer.taken(at, interval);
+        if got { tally.taken += 1; tally.read += now - at; for (sum, d) in tally.parts.iter_mut().zip(source.took()) { *sum += d; } }
 
         last_encode = now;
         let force = gate.awaiting;
         let pts = clock.next(clock::now_us());
-        match enc.encode(&pic, force, pts / 1000) {
+        let t = Instant::now();
+        let encoded = enc.encode(&pic, force, pts / 1000);
+        tally.encode += t.elapsed();
+        match encoded {
             Ok(Some(f)) => {
+                tally.sent += 1;
                 dropped = false;
                 if f.keyframe {
                     keyframe_drops = 0;
@@ -436,6 +479,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                 if gate.admit(f.keyframe, sink.can_send_video()) { sink.video(f.keyframe, pts, &f.annex_b); }
             }
             Ok(None) => {
+                tally.held += 1;
                 dropped = true;
                 if force {
                     keyframe_drops += 1;
@@ -457,7 +501,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
 
 /// OpenH264 takes a new QP range only through a fresh encoder; the next frame is then a keyframe.
 fn rebuild_cap(enc: &mut H264, qp: Option<u8>) {
-    if let Ok(e) = H264::new(enc.width, enc.height, enc.fps, enc.kbps, qp) { *enc = e; }
+    if let Err(e) = enc.set_max_qp(qp) { warn!("the detail cap can't change: {e}"); }
 }
 
 #[cfg(test)]
@@ -477,9 +521,63 @@ mod tests {
         let s: Arc<dyn Sink> = sink;
         CaptureController::new(s,
             Arc::new(|_, fps| Ok(Box::new(system::SyntheticVideo::new(fps)) as Box<dyn VideoSource>)),
-            Arc::new(|feed, _| Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>)),
+            Arc::new(|feed| Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>)),
             Arc::new(|| vec![system::synthetic_display()]),
             Arc::new(|id| (id == system::SYNTHETIC_WINDOW).then(system::synthetic_window)))
+    }
+
+    /// Pictures a second from a screen that shows one every `every` ms, when reading and converting one takes 7 ms.
+    fn paced(every: f64, fps: u32) -> (f64, f64) {
+        let t0 = Instant::now();
+        let at = |ms: f64| t0 + Duration::from_secs_f64(ms / 1000.0);
+        let (mut now, mut p, mut n, mut late) = (0.0f64, Pacer { due: t0 }, 0, 0.0f64);
+        let mut last = -1.0;
+        while now < 10_000.0 {
+            now += p.wait(at(now)).as_secs_f64() * 1000.0;
+            // The newest picture the screen has shown, if it is new to us; else the next one, when it comes.
+            let shown = (now / every).floor();
+            let k = if shown > last { shown } else { last + 1.0 };
+            now = now.max(k * every);
+            last = k;
+            p.taken(at(now), Duration::from_micros(1_000_000 / fps as u64));
+            n += 1;
+            if now > 1000.0 { late = late.max(now - k * every); }
+            now += 7.0 + 5.0; // converted, encoded
+        }
+        (n as f64 / 10.0, late)
+    }
+
+    #[test]
+    fn the_work_on_a_picture_does_not_slow_the_next_one() {
+        let (fps, late) = paced(1000.0 / 60.0, 60);
+        assert!(fps > 59.0 && fps < 61.0, "60 Hz screen: {fps}");
+        assert!(late < 1.0, "each is taken as it is shown: {late} ms late");
+        for hz in [59.94, 64.0, 75.0, 120.0, 144.0, 240.0] {
+            let (fps, _) = paced(1000.0 / hz, 60);
+            assert!(fps > 57.0 && fps < 61.0, "{hz} Hz screen: {fps}");
+        }
+        let (fps, _) = paced(1000.0 / 60.0, 30);
+        assert!(fps > 29.0 && fps < 31.0, "30 asked for: {fps}");
+    }
+
+    /// Sound that is slow to start (up to 6 s where it can't) doesn't hold the picture up.
+    #[test]
+    fn the_picture_does_not_wait_for_the_sound() {
+        let sink = Arc::new(Collect::default());
+        let (s, seen, waiting): (Arc<dyn Sink>, _, _) = (sink.clone(), Arc::new(Mutex::new(false)), sink.clone());
+        let there = seen.clone();
+        let mut c = CaptureController::new(s,
+            Arc::new(|_, fps| Ok(Box::new(system::SyntheticVideo::new(fps)) as Box<dyn VideoSource>)),
+            Arc::new(move |feed| {
+                let until = Instant::now() + Duration::from_secs(5);
+                while waiting.frames.lock().unwrap().is_empty() && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+                *there.lock().unwrap() = !waiting.frames.lock().unwrap().is_empty();
+                Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>)
+            }),
+            Arc::new(|| vec![system::synthetic_display()]), Arc::new(|_| None));
+        c.capture(CaptureRequest { max_edge: 640, fps: 30, kbps: 1500, ..Default::default() });
+        assert!(*seen.lock().unwrap(), "a picture went out while the sound was still starting");
+        c.stop("requested", true);
     }
 
     /// Measures, doesn't judge: how long `capture` takes to start at 1080p when the screen capture itself takes
@@ -492,7 +590,7 @@ mod tests {
             let s: Arc<dyn Sink> = sink.clone();
             let mut c = CaptureController::new(s,
                 Arc::new(|_, fps| { std::thread::sleep(Duration::from_millis(60)); Ok(Box::new(system::SyntheticVideo::new(fps)) as Box<dyn VideoSource>) }),
-                Arc::new(|feed, _| Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>)),
+                Arc::new(|feed| Ok(Box::new(system::SyntheticAudio::start(feed)) as Box<dyn AudioCapture>)),
                 Arc::new(|| vec![system::synthetic_display()]),
                 Arc::new(|_| None));
             let t = std::time::Instant::now();

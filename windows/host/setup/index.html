@@ -887,15 +887,23 @@ npx wrangler deploy --name roost-relay</pre></li>
           <label class="setting" for="setCurtain">
             <span class="setting-icon" aria-hidden="true"><svg class="i"><use href="#i-eyeoff"/></svg></span>
             <span class="setting-text"><b>Hide your PC's screen while someone is connected</b>
-              <span class="muted">Its own display goes black so nobody nearby can watch. Pressing Esc three times at the PC
-                shows it again.</span>
+              <span class="muted">Its own display goes completely black, with nothing on it, so nobody nearby can watch.
+                Pressing Esc three times at the PC shows it again.</span>
               <span class="why" id="curtainHint" hidden>Needs Windows 10 version 2004 or later.</span></span>
             <input type="checkbox" role="switch" id="setCurtain" data-setting="curtain">
+          </label>
+          <label class="setting" for="setHideStay">
+            <span class="setting-icon" aria-hidden="true"><svg class="i"><use href="#i-eyeoff"/></svg></span>
+            <span class="setting-text"><b>Stay black and silent after you disconnect</b>
+              <span class="muted">If the PC was hidden when the session ended, or the connection dropped, its screen stays black
+                and its speakers off. Press Esc three times at the PC to bring both back.</span></span>
+            <input type="checkbox" role="switch" id="setHideStay" data-setting="hideStay">
           </label>
           <label class="setting" for="setLock">
             <span class="setting-icon" aria-hidden="true"><svg class="i"><use href="#i-lock"/></svg></span>
             <span class="setting-text"><b>Lock your PC when a session ends</b>
-              <span class="muted">When you disconnect, Windows goes to its lock screen, so nobody can use what you left open.</span></span>
+              <span class="muted">When you disconnect, Windows goes to its lock screen, so nobody can use what you left open. You then
+                have to unlock it at the PC: Roost can't type on Windows' own PIN screen.</span></span>
             <input type="checkbox" role="switch" id="setLock" data-setting="lockOnDisconnect">
           </label>
           <div class="setting">

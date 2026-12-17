@@ -130,6 +130,10 @@ test('a PC that can’t keep the curtain out of the picture refuses it, and neve
   await r.c.updateSettings({ curtain: false }); // turning it off is always fine
 
   // Chosen earlier, on an app that could: the curtain stays down here.
+  r.c.handleHello({ ...WINDOWS_HELLO, hidden: true });
+  assert.equal(r.c.staysHidden, true, 'a new host knows the PC is still hidden');
+  r.c.handleHello({ ...WINDOWS_HELLO, features: { ...WINDOWS_HELLO.features, curtain: false } });
+  assert.equal(r.c.staysHidden, false);
   r.store.updateSettings({ curtain: true });
   r.c.sessionSignedIn(r.viewer);
   assert.equal(r.sent('session').at(-1).curtain, false);

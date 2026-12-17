@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   paused: false,
   lockOnDisconnect: false,   // lock the PC when a viewer's session ends
   curtain: false,            // black out the PC's own screen while a viewer is connected
+  hideStay: false,           // hidden when a session ends (or drops): stay black and silent until Esc three times at the PC
   micOutput: '',             // where a viewer's microphone is played: '' = the PC's current output, or a device UID
   quality: DEFAULT_QUALITY,
   // The 6-digit authenticator code, asked for after each of these (the owner can switch any of them off in Setup).

@@ -91,6 +91,7 @@ export class Controller {
     this.sessions = new Set();
     this.active = null;
     this.guests = new Set();   // signed-in guests (view only), besides the one active viewer
+    this.staysHidden = false;  // black and silent after its session ended (the hideStay setting)
     this.hideNow = null;       // the viewer's own choice to hide the PC (black screen, no sound): true, false, or null for
                                // the settings as they are (setHidden)
     this.hideFailed = false;   // the app could not black out the screen
@@ -286,6 +287,8 @@ export class Controller {
       `${a.synthetic ? ' (synthetic)' : ''}`);
     // The owner chose the curtain on a PC that can't keep it out of the picture (or a newer app can't any more).
     if (this.store.settings.curtain && !this.curtainAvailable) this.log.warn('the privacy curtain is on but this PC can\'t hide it from the picture; it stays down');
+    // Black and silent since a session of the host before this one.
+    this.staysHidden = h.hidden === true;
     // The app starts with everything off; apply what the user chose.
     this.app.command('keep-awake', { on: !!this.store.settings.keepAwake });
     this.app.command('login-item', { on: !!this.store.settings.loginItem });
@@ -377,7 +380,8 @@ export class Controller {
       case 'curtain': {
         // Esc three times at the PC: whoever is there has its screen and sound back, and the viewer knows.
         if (ev.lifted === true) {
-          this.hideNow = false;
+          this.hideNow = this.active ? false : null; // (with nobody connected, the setting decides next time)
+          this.staysHidden = false;
           this._applyHide();
           this.log.info('hidden: shown again from the PC itself');
           break;
@@ -593,14 +597,17 @@ export class Controller {
     const old = this.active;
     this.active = session;
     // Hidden before a dropped connection or a reload: still hidden when the viewer is straight back, as they believe it is.
-    if (!old && this.now() - this.hideLeftAt > HIDE_KEPT_MS) this.hideNow = null;
+    // (Still hidden at the PC, however long ago that was: hidden on.)
+    if (!old && this.staysHidden) this.hideNow = true;
+    else if (!old && this.now() - this.hideLeftAt > HIDE_KEPT_MS) this.hideNow = null;
+    this.staysHidden = false;
     this.hideFailed = false;
     if (old && old !== session) old.end('signed-in-elsewhere');
     const quality = Object.hasOwn(QUALITY, this.store.settings.quality) ? this.store.settings.quality : DEFAULT_QUALITY;
     const display = this._display(old?.display);
     session.quality = quality;
     session.display = display.id;
-    this.app.command('session', { active: true, viewer: session.label, route: session.route, curtain: this._curtain() });
+    this._sessionCommand(session);
     this._firstCapture(session);
     this._changed();
     return {
@@ -732,7 +739,11 @@ export class Controller {
       this._changed();
       return;
     }
-    if (this.active === session) this.hideLeftAt = this.now();
+    if (this.active === session) {
+      this.hideLeftAt = this.now();
+      this.staysHidden = this._curtain() && !this.hideFailed && this.store.settings.hideStay;
+      if (this.staysHidden) this.log.info('hidden: the PC stays black and silent (Esc three times there shows it)');
+    }
     if (this.active === session && this.guests.size > 0) {
       // The owner's viewer left but guests are still watching: keep the picture going for them, showing exactly
       // what the owner was showing (the same display, and only the one window if one was chosen), never more.
@@ -741,7 +752,8 @@ export class Controller {
         g.display = session.display;
         g.window = session.window ?? null;
       }
-      this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: false });
+      this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: this.staysHidden, stay: this.staysHidden,
+        ...(this.appInfo?.soundTap ? { speakers: this._speakers() } : {}) });
       this._sendCapture(this.leader);
       if (wasReady && reason !== 'signed-in-elsewhere') {
         this.store.activity('session', `${session.label} disconnected (${BYE_TEXT[reason] ?? reason})`);
@@ -944,12 +956,19 @@ export class Controller {
   _applyHide() {
     const a = this.active;
     if (!a) return;
-    this.app.command('session', { active: true, viewer: a.label, route: a.route, curtain: this._curtain() });
+    this._sessionCommand(a);
     if (this.captureOn) this.app.command('audio-levels', { speakers: this._speakers(), stream: this.store.settings.streamVolume });
     a.sendStatus({ hide: this.hidden() });
   }
 
-  _speakers() { return this.active && this.hideNow === true ? 0 : this.store.settings.macSpeakers; }
+  // Black and silent before anything else happens, and (hideStay) left so however the session ends: the app is told now,
+  // because a dropped connection, or this host stopping, gives no time to tell it then.
+  _sessionCommand(session) {
+    this.app.command('session', { active: true, viewer: session.label, route: session.route, curtain: this._curtain(),
+      stay: this._curtain() && this.store.settings.hideStay, ...(this.appInfo?.soundTap ? { speakers: this._speakers() } : {}) });
+  }
+
+  _speakers() { return this.staysHidden || (this.active && this.hideNow === true) ? 0 : this.store.settings.macSpeakers; }
 
   // The owner's viewer moved a sound slider: saved as the levels for next time too (Setup shows the same two).
   async setLevels(session, { speakers, stream }) {
@@ -1092,7 +1111,7 @@ export class Controller {
           if (typeof v !== 'boolean') throw new Error(`${k} must be true or false.`);
           if (v && !s.config.totp.set) throw new Error('Set up the authenticator app first (step 2), then switch this on.');
           break;
-        case 'loginItem': case 'keepAwake': case 'backupOn': case 'paused': case 'lockOnDisconnect': case 'curtain':
+        case 'loginItem': case 'keepAwake': case 'backupOn': case 'paused': case 'lockOnDisconnect': case 'curtain': case 'hideStay':
         case 'autoUpdate':
           if (typeof v !== 'boolean') throw new Error(`${k} must be true or false.`);
           if (k === 'curtain' && v && !this.curtainAvailable) {
@@ -1146,6 +1165,7 @@ export class Controller {
     }
     // The curtain can go up or down in the middle of a session.
     if ('curtain' in patch && this.active) { this.hideNow = null; this._applyHide(); }
+    else if ('hideStay' in patch && this.active) this._applyHide();
     if ('loginItem' in patch) this.app.command('login-item', { on: after.loginItem });
     // Sound levels: straight to the app during a session, and to the owner's viewer so its sliders agree.
     if (('macSpeakers' in patch && after.macSpeakers !== before.macSpeakers) ||
@@ -1313,6 +1333,7 @@ export class Controller {
     }
     await this.refreshInstalled();
     if (this._busy() || this.now() - this.lastBusyAt < IDLE_BEFORE_AUTO_MS) return null;
+    if (this.staysHidden) return null; // a restart would show the screen
     if (this.installed) return this._autoRestart();
     if (this.update && this.store.settings.autoUpdate) return this._autoUpdate(this.update.version);
     return null;

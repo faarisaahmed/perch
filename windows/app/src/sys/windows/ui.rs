@@ -37,8 +37,10 @@ const WM_CURTAIN: u32 = WM_APP + 6;
 const WM_REMOVE_TRAY: u32 = WM_APP + 7;
 const WM_SHOW_PANEL: u32 = WM_APP + 8;
 const WM_QUIT_APP: u32 = WM_APP + 9;
+const WM_CURTAIN_LIFT: u32 = WM_APP + 10;
 const WM_OPEN_SETUP: u32 = WM_APP + 11;
 const WM_KEEP_PANEL: u32 = WM_APP + 12;
+const WM_SEAL: u32 = WM_APP + 13;
 const TRAY_ID: u32 = 1;
 /// NIN_SELECT | NINF_KEY: the tray icon chosen with the keyboard.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
@@ -78,6 +80,8 @@ impl Pc {
     pub fn keep_awake(&self, on: bool) { with(|s| s.keep_awake = on); send_msg(WM_POWER, 0); }
     pub fn session_active(&self, on: bool) { with(|s| s.session = on); send_msg(WM_POWER, 0); }
     pub fn curtain(&self, on: bool) -> bool { send_msg(WM_CURTAIN, on as usize) != 0 }
+    /// Nobody is watching the hidden PC: see `seal`.
+    pub fn seal(&self, on: bool) { send_msg(WM_SEAL, on as usize); }
     pub fn remove_tray(&self) { send_msg(WM_REMOVE_TRAY, 0); }
 }
 
@@ -193,6 +197,7 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         WM_CURTAIN => LRESULT(curtain(wp.0 != 0) as isize),
+        WM_SEAL => { seal(wp.0 != 0); LRESULT(0) }
         WM_REMOVE_TRAY => {
             hide_panel();
             let nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: TRAY_ID, ..Default::default() };
@@ -863,13 +868,16 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 thread_local! {
     static CURTAINS: RefCell<Vec<HWND>> = const { RefCell::new(vec![]) };
     static HOOK: RefCell<Option<HHOOK>> = const { RefCell::new(None) };
+    static SEALED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Windows' magnifier is started (its functions work on this thread only).
+    static MAGNIFIER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ESCAPES: RefCell<Vec<std::time::Instant>> = const { RefCell::new(vec![]) };
 }
 
 /// Black windows over every display, left out of the picture (WDA_EXCLUDEFROMCAPTURE) so the viewer sees the real
-/// screen through them, and click-through so the viewer's clicks reach the apps underneath. Three presses of Esc
+/// screen through them, with nothing on them, and click-through so the viewer's clicks reach the apps underneath. Three presses of Esc
 /// on the PC's own keyboard lift it. Returns whether it is up.
-fn curtain(on: bool) -> bool {
+pub(super) fn curtain(on: bool) -> bool {
     if !on {
         // (Taken out first: these calls can run our own window procedures, and the curtain again, before they return.)
         let windows = CURTAINS.with(|c| std::mem::take(&mut *c.borrow_mut()));
@@ -877,21 +885,38 @@ fn curtain(on: bool) -> bool {
         let hook = HOOK.with(|k| k.borrow_mut().take());
         if let Some(k) = hook { unsafe { let _ = UnhookWindowsHookEx(k); } }
         unsafe { let _ = KillTimer(Some(hwnd()), 77); }
+        seal(false);
+        arrow(true);
         return false;
     }
     if !super::curtain_supported() { return false; }
     if CURTAINS.with(|c| !c.borrow().is_empty()) { return true; }
+    curtain_windows();
+    let up = CURTAINS.with(|c| !c.borrow().is_empty());
+    if up {
+        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), Some(instance()), 0) };
+        HOOK.with(|k| *k.borrow_mut() = hook.ok());
+        unsafe { let _ = SetTimer(Some(hwnd()), 77, 200, Some(curtain_timer)); }
+        arrow(false);
+        info!("privacy curtain up");
+    }
+    up
+}
+
+/// A black window over each display; then those that were there before go, so the screen never shows in between.
+fn curtain_windows() {
     unsafe {
         let wc = WNDCLASSW { lpfnWndProc: Some(curtain_proc), hInstance: instance(), lpszClassName: w!("RoostCurtain"),
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
         RegisterClassW(&wc);
     }
+    let mut made = vec![];
     for d in super::displays() {
-        let made = unsafe {
+        let new = unsafe {
             CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, w!("RoostCurtain"), w!("Roost"),
                 WS_POPUP, d.rect.x as i32, d.rect.y as i32, d.rect.w as i32, d.rect.h as i32, None, None, Some(instance()), None)
         };
-        let Ok(h) = made else { continue };
+        let Ok(h) = new else { continue };
         unsafe {
             let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
             if SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE).is_err() {
@@ -901,21 +926,58 @@ fn curtain(on: bool) -> bool {
             }
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         }
-        CURTAINS.with(|c| c.borrow_mut().push(h));
+        made.push(h);
     }
-    let up = CURTAINS.with(|c| !c.borrow().is_empty());
-    if up {
-        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), Some(instance()), 0) };
-        HOOK.with(|k| *k.borrow_mut() = hook.ok());
-        unsafe { let _ = SetTimer(Some(hwnd()), 77, 1000, Some(curtain_timer)); }
-        info!("privacy curtain up");
+    if made.is_empty() { return; } // (no display just now: keep what there is)
+    let before = CURTAINS.with(|c| std::mem::replace(&mut *c.borrow_mut(), made));
+    for h in before { unsafe { let _ = DestroyWindow(h); } }
+}
+
+/// With nobody watching, Windows itself turns every colour of the screen black: the pointer, notifications and
+/// whatever else can come over the curtain's windows with it. (The viewer's picture would be black too, so never in a
+/// session.) It ends by itself if Roost does.
+fn seal(on: bool) {
+    use windows::Win32::UI::Magnification::{MagSetFullscreenColorEffect, MAGCOLOREFFECT};
+    if on == SEALED.with(|s| s.replace(on)) { return; }
+    unsafe {
+        let mut e = MAGCOLOREFFECT::default();
+        e.transform = [0.0; 25];
+        (e.transform[18], e.transform[24]) = (1.0, 1.0);
+        if !on { (e.transform[0], e.transform[6], e.transform[12]) = (1.0, 1.0, 1.0); }
+        if !(magnifier() && MagSetFullscreenColorEffect(&e).as_bool()) && on { warn!("the pointer and notifications may still show on the hidden screen"); }
     }
-    up
+}
+
+fn magnifier() -> bool {
+    if !MAGNIFIER.with(|m| m.get()) { MAGNIFIER.with(|m| m.set(unsafe { windows::Win32::UI::Magnification::MagInitialize() }.as_bool())); }
+    MAGNIFIER.with(|m| m.get())
+}
+
+static ARROW_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pointer isn't drawn on the PC's screens now. It is still there, for clicks and for `GetCursorInfo`: the viewer's
+/// picture has it from there.
+pub fn arrow_hidden() -> bool { ARROW_HIDDEN.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// The pointer shows above the curtain, so while that is up Windows draws none.
+fn arrow(show: bool) {
+    use windows::Win32::UI::Magnification::{MagShowSystemCursor, MagUninitialize};
+    if show != arrow_hidden() { return; }
+    unsafe {
+        if show {
+            let _ = MagShowSystemCursor(true);
+            let _ = MagUninitialize();
+            MAGNIFIER.with(|m| m.set(false));
+            ARROW_HIDDEN.store(false, std::sync::atomic::Ordering::Relaxed);
+        } else if magnifier() && MagShowSystemCursor(false).as_bool() {
+            ARROW_HIDDEN.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else { warn!("the pointer still shows on the hidden screen"); }
+    }
 }
 
 fn curtain_refit() {
     let up = CURTAINS.with(|c| !c.borrow().is_empty());
-    if up { curtain(false); curtain(true); }
+    if up { curtain_windows(); }
 }
 
 unsafe extern "system" fn curtain_timer(_: HWND, _: u32, _: usize, _: u32) {
@@ -947,7 +1009,6 @@ unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LR
     unsafe { CallNextHookEx(None, code, wp, lp) }
 }
 
-const WM_CURTAIN_LIFT: u32 = WM_APP + 10;
 
 unsafe extern "system" fn curtain_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -958,26 +1019,6 @@ unsafe extern "system" fn curtain_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let mut rc = RECT::default();
                 let _ = GetClientRect(h, &mut rc);
                 FillRect(dc, &rc, HBRUSH(GetStockObject(BLACK_BRUSH).0));
-                SetBkMode(dc, TRANSPARENT);
-                let dpi = GetDpiForWindow(h) as i32;
-                let big = CreateFontW(-(28 * dpi / 96), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                    CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-                let small = CreateFontW(-(15 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                    CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-                let mid = (rc.top + rc.bottom) / 2;
-                let old = SelectObject(dc, big.into());
-                SetTextColor(dc, COLORREF(0x003D7AFF)); // ember, as 0x00BBGGRR
-                let mut r1 = RECT { left: rc.left, top: mid - 40 * dpi / 96, right: rc.right, bottom: mid };
-                let mut t1 = wide("Roost is in use");
-                DrawTextW(dc, &mut t1, &mut r1, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-                SelectObject(dc, small.into());
-                SetTextColor(dc, COLORREF(0x00B4B9BE));
-                let mut r2 = RECT { left: rc.left, top: mid + 4 * dpi / 96, right: rc.right, bottom: mid + 36 * dpi / 96 };
-                let mut t2 = wide("This PC is being used from another device. Press Esc three times to show the screen here.");
-                DrawTextW(dc, &mut t2, &mut r2, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-                SelectObject(dc, old);
-                let _ = DeleteObject(big.into());
-                let _ = DeleteObject(small.into());
                 let _ = EndPaint(h, &ps);
             }
             LRESULT(0)
@@ -1041,7 +1082,9 @@ mod tests {
             curtain_refit();
             unsafe { curtain_timer(HWND::default(), 0, 0, 0); }
             pump();
+            if up { seal(true); pump(); seal(false); seal(true); assert!(CURTAINS.with(|c| !c.borrow().is_empty())); }
             assert!(!curtain(false));
+            assert!(!SEALED.with(|s| s.get()));
             pump();
         }
     }

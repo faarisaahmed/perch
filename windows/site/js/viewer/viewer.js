@@ -397,7 +397,7 @@ export class Viewer {
     if ('locked' in st) {
       if (st.locked) {
         this.banners.show('locked', { kind: 'info', icon: 'lock', title: 'Your PC is locked.',
-          body: "You can type its PIN or password here; if that doesn't work, unlock it at the PC." });
+          body: "Windows usually lets only someone at the PC type its PIN. Unlock it there and you'll see it here again." });
         if (this.touchFirst && this.inputAllowed !== false && document.activeElement !== this.$('softkbd')) {
           this._inviteKeyboard('Tap to type the password', { stay: true });
         }

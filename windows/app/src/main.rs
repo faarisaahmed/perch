@@ -3,6 +3,8 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 // Some helpers exist for tests and the other platform only.
 #![allow(dead_code)]
+// Two window messages with one number: the second would never be handled.
+#![deny(unreachable_patterns)]
 
 #[macro_use]
 mod log;

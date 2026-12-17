@@ -67,6 +67,10 @@ pub trait VideoSource: Send {
     fn configure(&mut self, region: Option<Rect>, w: usize, h: usize);
     /// Waits up to `timeout` for a new picture. Ok(true): `out` holds it; Ok(false): nothing new on screen.
     fn next(&mut self, out: &mut I420, timeout: Duration) -> Result<bool, SourceError>;
+    /// When the last picture came off the screen, before it was read out and converted, where the source knows.
+    fn taken(&self) -> Option<Instant> { None }
+    /// What the last picture took: waiting for the graphics chip's copy, reading it out, converting it.
+    fn took(&self) -> [Duration; 3] { Default::default() }
     fn name(&self) -> String;
 }
 
@@ -74,8 +78,6 @@ pub trait VideoSource: Send {
 pub type AudioSink = Box<dyn FnMut(&[f32], u64) + Send>;
 
 pub trait AudioCapture: Send {
-    /// The PC's own speakers while capturing (0..1), where the source can do that.
-    fn set_speakers(&mut self, _level: f64) {}
     fn stop(&mut self);
 }
 

@@ -55,6 +55,8 @@ With `ROOST_SECRETS=file` (tests, and any platform without roost.exe) the host u
 - `soundTap`: the PC's own speakers can be turned down while a viewer listens (true on Windows 10 2004+).
 - `features.curtain`: the black-out curtain can be left out of the picture (`WDA_EXCLUDEFROMCAPTURE`, Windows 10
   2004+). Without it the privacy curtain is refused.
+- `hidden`: the PC is still black and silent from a session before this host started (the `hideStay` setting).
+- `session` also carries `stay` (leave the curtain up and the speakers off when the session ends) and `speakers`.
 
 ## Displays and coordinates
 
