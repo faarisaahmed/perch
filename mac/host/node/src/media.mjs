@@ -63,6 +63,12 @@ export const STEADY_LOSS = 0.08;
 export const STEADY_LOSS_MS = 3000;
 // How long the bitrate where the link last ran out is remembered (see BitrateController).
 export const CEILING_MEMORY_MS = 120000;
+// Over the relay, a ceiling found on little evidence (a queue under WEAK_QUEUE_MS with all that was sent arriving: as often the
+// link's unevenness) is tried again after this long, then twice as long each time up to the above. Remembered for the two
+// minutes at once, it left sessions with no limit on the link at 4 to 5 Mbit/s where others, alike, reached 12
+// (tests/e2e/latency.bench.mjs, PERCH_BENCH_RELAY=0,25,40, December 2026).
+const WEAK_CEILING_MS = 10000;
+const WEAK_QUEUE_MS = 100;
 const PROVEN_SHARE = 0.7; // see noteProven
 const MEASURED_SHARE = 0.8; // see noteMeasured
 const ROOM_SHARE = 0.75, ROOM_STEP = 1.5; // see noteRoom
@@ -256,10 +262,12 @@ export class BitrateController {
     this.rembAt = 0;
     this.rembRising = false;
     this.rembFellAt = -Infinity;
+    this.ceilingFor = CEILING_MEMORY_MS; // how long this ceiling is remembered,
+    this.weakFor = WEAK_CEILING_MS;      // and the next one found on little evidence
     this._trackLink(t);
   }
 
-  _knowsCeiling(t) { return this.ceiling > 0 && t - this.ceilingAt < CEILING_MEMORY_MS; }
+  _knowsCeiling(t) { return this.ceiling > 0 && t - this.ceilingAt < this.ceilingFor; }
 
   // What this link carried when it last ran out, as the viewer remembers it from its last session (its first 'view'
   // says): start a little below that, as after running out, and go above it only gently. Starting at the preset's
@@ -279,6 +287,7 @@ export class BitrateController {
     this.startHint = kbps * 0.85;
     this.ceiling = kbps;
     this.ceilingAt = t;
+    this.ceilingFor = CEILING_MEMORY_MS;
     this.ceilingHinted = true;
     if (this.startHint >= this.target) return;
     this.why = 'the link as it was last time';
@@ -312,6 +321,7 @@ export class BitrateController {
     this.why = `the first pictures got through at ${Math.round(kbps)}`;
     this.ceiling = kbps;
     this.ceilingAt = this.hintAt = this.lastDecrease = t;
+    this.ceilingFor = CEILING_MEMORY_MS;
     this.ceilingHinted = this.ceilingWifi = false;
     // (Down here, as after a cut, climbed past again: 291 read off a 600 kbit/s link held the picture at 233 and 7 frames a
     // second for the whole session.)
@@ -351,13 +361,14 @@ export class BitrateController {
     if (!this.guessing) return false;
     const t = this.now();
     if (kbps < this.ceiling * SURE_OVER) {
-      if (this.unsure) { this.ceiling = Math.max(this.ceiling, kbps); this.ceilingAt = t; }
+      if (this.unsure) { this.ceiling = Math.max(this.ceiling, kbps); this.ceilingAt = t; this.ceilingFor = CEILING_MEMORY_MS; }
       return false;
     }
     const most = Math.min(cautious, this.preset.kbps), to = Math.min(kbps * PROVEN_SHARE, most);
     this.why = `a picture got through at ${kbps < 20000 ? Math.round(kbps) : 'over 20000'}: not the slow link it looked like`;
     if (to >= most) { this.ceiling = 0; this.ceilingGuessed = false; } else this.ceiling = kbps;
     this.ceilingAt = this.lastIncrease = t;
+    this.ceilingFor = CEILING_MEMORY_MS;
     this.trying = true;
     if (to > this.target) this._set(to);
     return true;
@@ -424,6 +435,9 @@ export class BitrateController {
       : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
     this.ceilingHinted = false;
+    const weak = this.ceilingMeasured && !wifi && !lost && got !== null && sent !== null && got >= sent * GOT_ALL && this.queueMs < WEAK_QUEUE_MS;
+    this.ceilingFor = weak ? this.weakFor : CEILING_MEMORY_MS;
+    if (weak) this.weakFor = Math.min(CEILING_MEMORY_MS, this.weakFor * 2);
     // The browser's estimate cutting again where the link last ran out in this session is no blip: it is the link.
     // Climbing past it at 15% a second as a guess (see onRemb) put 1.2 Mbit/s more than an 8 Mbit/s link carries into
     // its buffer each step, and the estimate cut it at the same place every four seconds: a busy picture's delay at

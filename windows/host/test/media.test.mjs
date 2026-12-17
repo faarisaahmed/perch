@@ -1715,3 +1715,28 @@ test('bitrate: a picture tried on a still screen settles a guess at where the li
   assert.equal(b.unsure, false);
   assert.equal(b.noteTried(20000, 3000), false, 'nothing left to settle');
 });
+
+test('over the relay: a limit found on little evidence is tried again soon, then ever less often; a sure one is remembered for two minutes', () => {
+  const run = ({ rtt, got }) => {
+    const clock = fakeClock();
+    let out = 6000;
+    const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => out, deliveredKbps: () => out * got });
+    b.target = 6000;
+    const until = [];
+    for (let k = 0; k < 6; k++) {
+      for (let i = 0; i < 4; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt: 0.05 }); }
+      b.target = 6000;
+      out = 6000;
+      for (let i = 0; i < 3; i++) { clock.tick(500); b.onReport({ fractionLost: 0, rtt }); }
+      assert.ok(b.target < 6000, 'cut');
+      const t = clock.now();
+      while (b._knowsCeiling(clock.now())) clock.tick(500);
+      until.push(Math.round((clock.now() - t) / 1000));
+    }
+    return until;
+  };
+  const weak = run({ rtt: 0.12, got: 1 }); // 70 ms late, and all of it arriving
+  assert.ok(weak[0] <= 10 && weak[1] > weak[0] * 1.5 && weak[2] > weak[1] * 1.5, `${weak}`);
+  assert.ok(weak.at(-1) >= 115 && weak.at(-1) <= 120, `no longer than any other: ${weak}`);
+  for (const sure of [{ rtt: 0.12, got: 0.6 }, { rtt: 0.25, got: 1 }]) assert.ok(run(sure).every(s => s >= 115), `${JSON.stringify(sure)}: ${run(sure)}`);
+});
