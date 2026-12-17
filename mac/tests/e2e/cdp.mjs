@@ -119,10 +119,12 @@ export class CDP {
       send: (m, p) => cdp.send(m, p, sessionId),
       on: (fn) => cdp.on((m) => { if (m.sessionId === sessionId) fn(m); }),
       async eval(expression, { awaitPromise = true, userGesture = false, timeoutMs = 60000 } = {}) {
+        // (The timer is cleared: left running, it kept every test file that used a page alive for a minute after its end.)
+        let timer;
         const r = await Promise.race([
           cdp.send('Runtime.evaluate', { expression, awaitPromise, returnByValue: true, userGesture }, sessionId),
-          sleep(timeoutMs).then(() => { throw new Error('eval timeout: ' + expression.slice(0, 80)); }),
-        ]);
+          new Promise((_, no) => { timer = setTimeout(() => no(new Error('eval timeout: ' + expression.slice(0, 80))), timeoutMs); }),
+        ]).finally(() => clearTimeout(timer));
         if (r.exceptionDetails) {
           const d = r.exceptionDetails;
           throw new Error('page exception: ' + (d.exception?.description || d.exception?.value || d.text));

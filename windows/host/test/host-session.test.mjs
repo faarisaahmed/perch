@@ -1431,6 +1431,21 @@ test('what the viewer showed goes in the log as one line, at most every 10 s, an
   ]);
 });
 
+test('the line about what the viewer showed says how many frames were sent in the same stretch', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const lines = [];
+  const s = { now: () => 0, log: { info: m => lines.push(m) }, media: { totals: { videoFrames: 100 } } };
+  const seen = (t, frames, fps) => { s.now = () => t; s.media.totals.videoFrames = frames; Session.prototype._seen.call(s, { t: 'seen', s: 20, fps, kbps: 900 }); };
+  seen(0, 100, 30);      // nothing to compare with yet
+  seen(20000, 1300, 41); // 1200 in 20 s
+  seen(45000, 1800, 20); // 500 in 25 s
+  assert.deepEqual(lines, [
+    'viewer showed (20 s): 30 fps, 900 kbit/s',
+    'viewer showed (20 s): 41 fps, 900 kbit/s, 60.0 sent a second',
+    'viewer showed (20 s): 20 fps, 900 kbit/s, 20.0 sent a second',
+  ]);
+});
+
 test('pauses in the screen itself are told apart from freezes', async () => {
   const { Session } = await import('../src/session.mjs');
   const { ScreenPauses } = await import('../src/media.mjs');

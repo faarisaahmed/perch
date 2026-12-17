@@ -608,6 +608,10 @@ export class Session {
     const w = n(msg.w, 1e5), h = n(msg.h, 1e5), loss = n(msg.loss, 100), fz = n(msg.fz, 1e5), fzMs = n(msg.fzMs, 1e7);
     const jb = n(msg.jb, 1e5), dec = n(msg.dec, 1e5), ping = n(msg.ping, 1e5), secs = n(msg.s, 3600);
     const parts = [`${fps} fps${w && h ? ` at ${w}x${h}` : ''}, ${kbps} kbit/s`];
+    // How many left here in the same stretch: fewer shown than sent is the link or the viewer, few sent is this side.
+    const sent = this.media?.totals?.videoFrames, was = this.sentAtSeen;
+    if (sent !== undefined) this.sentAtSeen = { t, sent };
+    if (was && t > was.t && sent >= was.sent) parts.push(`${((sent - was.sent) * 1000 / (t - was.t)).toFixed(1)} sent a second`);
     if (loss !== null) parts.push(`loss ${loss}%`);
     if (fz !== null) parts.push(`${fz} freeze${fz === 1 ? '' : 's'}${fz && fzMs !== null ? ` (${(fzMs / 1000).toFixed(1)} s)` : ''}`);
     const still = this.pauses?.take();

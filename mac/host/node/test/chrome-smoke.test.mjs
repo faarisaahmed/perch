@@ -94,7 +94,7 @@ test('headless Chrome pairs with the host and decodes its video and sound, and o
   const ready = await until(s => s.step === 'ready', 'signing in');
   assert.equal(ready.paired.name, ready.ready.name);
 
-  const playing = await until(s => s.presented >= 30 && s.stats?.video?.keyFramesDecoded >= 1 && s.stats?.audio?.packetsReceived >= 50,
+  const playing = await until(s => s.presented >= 30 && s.stats?.video?.framesDecoded >= 30 && s.stats.video.keyFramesDecoded >= 1 && s.stats?.audio?.packetsReceived >= 50,
     'video frames decoded and shown, and audio');
   assert.deepEqual(playing.lastFrame, { width: 640, height: 360 });
   assert.deepEqual([playing.stats.video.frameWidth, playing.stats.video.frameHeight], [640, 360]);

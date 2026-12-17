@@ -130,6 +130,8 @@ final class CaptureSession: @unchecked Sendable {
     private var newestWasDropped = false
     /// Forced keyframes rate control has thrown away in a row (dropLock).
     private var keyframeDrops = 0
+    /// New pictures, and those rate control threw away, since `countedFrom` (dropLock): see noteCounts.
+    private var newPictures = 0, thrownAway = 0, countedFrom: UInt64 = 0
     /// The detail cap is lifted for now, so a keyframe can get through (video queue).
     private var qpRelaxed = false
     /// With a detail cap (request.maxQP) rate control can throw away the keyframe a viewer is waiting for, again and
@@ -203,6 +205,7 @@ final class CaptureSession: @unchecked Sendable {
             guard let self else { return }
             let relax = self.dropLock.withLock { () -> Bool in
                 self.newestWasDropped = true
+                self.thrownAway += 1
                 guard wasForcedKeyframe else { return false }
                 self.keyframeDrops += 1
                 return self.keyframeDrops >= Self.keyframeDropsBeforeRelax
@@ -339,7 +342,21 @@ final class CaptureSession: @unchecked Sendable {
         guard CVPixelBufferGetWidth(pb) == width, CVPixelBufferGetHeight(pb) == height else { return }
         lastPixelBuffer = pb
         lastNewPicture = hostMicros()
+        noteCounts(lastNewPicture)
         encode(pb, pts: pts)
+    }
+
+    /// Video queue: every 20 s of a moving screen, one line when rate control threw away more than one picture in
+    /// twenty. Without it host.log couldn't tell a screen that changed 20 times a second from one sent at 20.
+    private func noteCounts(_ now: UInt64) {
+        let line = dropLock.withLock { () -> String? in
+            defer { newPictures += 1 }
+            guard now &- countedFrom >= 20_000_000 else { return nil }
+            defer { newPictures = 0; thrownAway = 0; countedFrom = now }
+            guard countedFrom > 0, newPictures >= 100, thrownAway * 20 > newPictures else { return nil }
+            return "the encoder threw away \(thrownAway) pictures while the screen gave \(newPictures) (\((now &- countedFrom) / 1_000_000) s)"
+        }
+        if let line { log(line) }
     }
 
     private func encode(_ pb: CVPixelBuffer, pts: UInt64) {
