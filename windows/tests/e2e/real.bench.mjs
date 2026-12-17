@@ -104,7 +104,7 @@ try {
     console.log(`BENCH ${kind.padEnd(6)} ${b.size} · drawn ${((d1 - d0) / secs).toFixed(1)} fps · arrived ${((s1[0] - s0[0]) / secs).toFixed(1)}, decoded ${((s1[1] - s0[1]) / secs).toFixed(1)}, shown ${(b.t.length / secs).toFixed(1)} fps · ${((s1[3] - s0[3]) / 125 / secs).toFixed(0)} kbit/s · delay ${q(ok, .5)?.toFixed(0)} ms, p95 ${q(ok, .95)?.toFixed(0)} (${ok.length} of ${b.d.length} read) · gaps p95 ${q(gaps, .95)?.toFixed(0)} ms, worst ${Math.max(...gaps).toFixed(0)} · roost.exe ${((c1[0] - c0[0]) / took).toFixed(0)}% of a core, host ${((c1[1] - c0[1]) / took).toFixed(0)}%`);
   }
   await page.close(); await sleep(1500); // Roost says what the session's pictures cost
-  console.log(log.split('\n').filter(l => /capture (started|changed)|GDI|sound started|pictures:|detail cap|bitrate/.test(l)).map(l => l.slice(14)).join('\n'));
+  console.log(log.split('\n').filter(l => /capture (started|changed)|GDI|sound started|pictures:|detail cap|bitrate|picture at most|as a film|a screen again/.test(l)).map(l => l.slice(14)).join('\n'));
 } catch (e) { console.log(`${e.stack}\n${log.slice(-3000)}`); process.exitCode = 1; } finally {
   roost?.kill(); await stack.close(); await desk.close();
   await sleep(1000); try { rmSync(home, { recursive: true, force: true, maxRetries: 5 }); } catch {}

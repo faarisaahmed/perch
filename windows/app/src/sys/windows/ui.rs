@@ -1075,6 +1075,7 @@ mod tests {
     fn the_curtain_goes_up_and_down() {
         // It covers the screen: only on a build machine, never on the PC of someone running the tests.
         if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
         for _ in 0..2 {
             let up = curtain(true);
             println!("curtain up: {up}");

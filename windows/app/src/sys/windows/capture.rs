@@ -482,6 +482,13 @@ mod pointer_tests {
         unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32); }
     }
 
+    /// The pointer to the middle of the screen. At an edge it can't move on, and Windows then says nothing of it: these
+    /// tests, one after the other, pushed it there and took that for a hidden pointer.
+    fn to_the_middle(r: Rect) {
+        let (x, y) = r.mid();
+        unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x as i32, y as i32).unwrap(); }
+    }
+
     /// Where the pointer is in the pictures, and how many of its pixels cover what is under it.
     fn moved(d: &mut Duplication) -> (bool, i32, usize, usize) {
         let mut pic = I420::new(640, 360);
@@ -496,8 +503,8 @@ mod pointer_tests {
     /// What Windows itself says of the pointer on the screen.
     fn windows_draws_it(d: &Duplication) -> bool {
         let mut drawn = false;
-        for _ in 0..10 {
-            nudge(5);
+        for i in 0..10 {
+            nudge(if i % 2 == 0 { 5 } else { -5 });
             let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
             if unsafe { d.dup.AcquireNextFrame(50, &mut info, &mut res) }.is_ok() {
                 drawn |= info.LastMouseUpdateTime != 0 && info.PointerPosition.Visible.as_bool();
@@ -519,9 +526,11 @@ mod pointer_tests {
     #[test]
     fn the_pointer_is_back_when_roost_is_killed() {
         if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
         let main = super::super::displays().into_iter().find(|d| d.main).unwrap();
         let (dev, rect) = screens::device_name(main.id).unwrap();
         let d = match Duplication::new(&dev, rect) { Ok(d) => d, Err(e) => return println!("no duplication here: {e}") };
+        to_the_middle(main.rect);
         assert!(windows_draws_it(&d));
         let mut other = std::process::Command::new(std::env::current_exe().unwrap()).args(["hide_until_killed", "--ignored"]).spawn().unwrap();
         std::thread::sleep(Duration::from_secs(2));
@@ -539,10 +548,12 @@ mod pointer_tests {
     #[test]
     fn the_viewer_still_sees_the_hidden_pointer() {
         if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
         let main = super::super::displays().into_iter().find(|d| d.main).unwrap();
         let (dev, rect) = screens::device_name(main.id).unwrap();
         let mut d = match Duplication::new(&dev, rect) { Ok(d) => d, Err(e) => return println!("no duplication here: {e}") };
         d.configure(None, 640, 360);
+        to_the_middle(main.rect);
         let before = moved(&mut d);
         println!("pointer before: {before:?}");
         assert!(super::super::ui::curtain(true));
@@ -559,7 +570,9 @@ mod pointer_tests {
         assert!(!drawn, "Windows still draws it");
         assert!(before.0 && hidden.0 && after.0);
         assert!(hidden.1 > before.1 && after.1 > hidden.1, "it moves");
-        assert!(hidden.2 > 20 && hidden.2.abs_diff(before.2) * 4 < before.2, "the same arrow: {} and {} pixels", before.2, hidden.2);
+        // (What is under it can change its shape meanwhile, so as it was before or after.)
+        let same = |shown: usize| hidden.2.abs_diff(shown) * 4 < shown;
+        assert!(hidden.2 > 20 && (same(before.2) || same(after.2)), "the same arrow: {}, {} and {} pixels", before.2, hidden.2, after.2);
         assert!(hidden.3 >= 10, "its moves make pictures: {}", hidden.3);
         // Another size is shown at once, without waiting for something on the screen to move (a blinking cursor is
         // enough, so not waiting at all is the test). Here, as a program may read each display only once at a time.

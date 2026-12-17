@@ -74,6 +74,13 @@ pub fn sound_tap_available() -> bool { audio::process_loopback_available() }
 /// WDA_EXCLUDEFROMCAPTURE is in Windows 10 version 2004 and later.
 pub fn curtain_supported() -> bool { build_number() >= 19041 }
 
+/// Tests that black out the real screen or watch its pointer take turns: one hides what another looks for.
+#[cfg(test)]
+fn the_screen() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn is_elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
