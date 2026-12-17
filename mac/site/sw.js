@@ -14,14 +14,14 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '16456a23328590c0',
+    'version': '53ce0217947ff298',
     'files': {
-      'img/icon.svg': 'a71acb246046a0c0',
-      'app.webmanifest': '7a84993c0c03bd14',
-      'img/touch-v2-180.png': '26e7c6f7cae5b155',
-      'img/touch-v2-167.png': 'd36ad419fca42898',
-      'img/touch-v2-152.png': '59e9217cfa9a9c48',
-      'img/touch-v2-120.png': 'eb4091137bcf657e',
+      'img/icon.svg': '6344c7f107cf2a56',
+      'app.webmanifest': '197909eca5849d35',
+      'img/touch-v3-180.png': '826aff360560e615',
+      'img/touch-v3-167.png': '37c3cf8eec5fc7a5',
+      'img/touch-v3-152.png': 'af48d0987b5b9617',
+      'img/touch-v3-120.png': '64ca3fb563349452',
       'js/connect.js': 'b53b04c02fef0253',
       'js/ui/app.js': 'bff5fa683a5e58f4',
       'js/ui/env.js': '6c2f10188ff7ec04',
@@ -55,7 +55,7 @@ const PAGES = {
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
       'css/perch.css': '49922b95b60a6021',
-      'css/connect.css': '2088202071ce4869',
+      'css/connect.css': '1604567b93a39334',
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
       'js/viewer/viewer.js': 'a713732b2fe1056f',
