@@ -150,6 +150,8 @@ const NOISE_REST_MS = 15000;
 const HOLD_NOTE_MS = 10000; // a busy picture held below the preset's bitrate this long is noted in host.log
 // An estimate at least this share of what is going out may just be the browser's own back-off echoing our rate.
 const REMB_ECHO = 0.75;
+// An estimate that fell within this long is news about the link, though it has begun to rise again.
+const REMB_FELL_MS = 3000;
 
 const randomU32 = () => Math.floor(Math.random() * U32);
 const randomU16 = () => Math.floor(Math.random() * 65536);
@@ -249,6 +251,8 @@ export class BitrateController {
     this.loss = 0;          // smoothed fraction lost (0..1)
     this.remb = 0;          // kbps, 0 = none yet
     this.rembAt = 0;
+    this.rembRising = false;
+    this.rembFellAt = -Infinity;
     this._trackLink(t);
   }
 
@@ -742,8 +746,11 @@ export class BitrateController {
   // REMB: the browser's estimate of how much it can receive, in bits per second.
   onRemb(bps) {
     const t = this.now();
+    const last = this.remb;
     this.remb = bps / 1000;
     this.rembAt = t;
+    if (last && this.remb < last * 0.97) { this.rembFellAt = t; this.rembRising = false; }
+    else if (last && this.remb > last) this.rembRising = true;
     // Ignore the first two seconds: the browser's estimate starts low and ramps up as data arrives.
     if (t - this.startedAt < 2000) return;
     if (this.remb >= this.target * 0.9) return;
@@ -755,6 +762,13 @@ export class BitrateController {
     // Nothing else says the link is full (no queue building, hardly any loss): the estimate fell on jitter. Not
     // followed. If the link really is full, the round trip grows or packets go missing within a second or two.
     if (!this._hinted(t)) return;
+    // An estimate on its way up is Chrome catching up with us, not a full link: that brings it down. On a calm screen it
+    // sinks to about what little arrives, and once the screen moves it goes up 5% a step with two to four times as much
+    // arriving: 2845, 2990, 3145 ... with 5 to 9 Mbit/s getting through. With one slow round trip for a hint, it halved the
+    // bitrate of 50 of 117 sessions on a PC with no limit at all, just as all of the screen began to move, and 30 of 51
+    // such showed under 12 frames a second against 1 of 147 without (windows/tests/e2e/real.bench.mjs, December 2026).
+    // (On a link it finds full, Chrome says 85% of what arrives, so no more than 1.18 times its estimate does.)
+    if (this.rembRising && t - this.rembFellAt > REMB_FELL_MS && this.receivedKbps() > this.remb * 1.2) return;
     // Busy and the browser says it's getting too much: follow it down, but by at most half, once a second.
     if (t - this.lastDecrease < 1000) return;
     // After a cut, Chrome's estimate is 85% of what it now receives for as long as its detector still sees the

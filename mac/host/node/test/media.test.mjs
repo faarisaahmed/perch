@@ -288,6 +288,24 @@ test('bitrate: a link that really got that slow is still followed down', () => {
   assert.ok(went.findIndex(k => k <= 600) >= 0 && went.findIndex(k => k <= 600) <= 5, `within 6 s: ${went}`);
 });
 
+test('bitrate: an estimate still rising to meet a screen that began to move is no reason to cut; one that falls is', () => {
+  // Traced on real Windows with no limit on the link: calm, then all of the screen moving, one slow round trip.
+  const clock = fakeClock();
+  let sent = 2500;
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => sent, receivedKbps: () => sent });
+  let remb = 2300;
+  const step = rtt => { clock.tick(650); b.onReport({ fractionLost: 0, rtt }); b.onRemb(remb * 1000); };
+  for (let i = 0; i < 10; i++) { step(0.005); remb *= 1.02; }
+  const before = b.target;
+  sent = 7000;
+  for (const rtt of [0.005, 0.062, 0.041, 0.037, 0.045, 0.02, 0.005]) { step(rtt); remb *= 1.05; }
+  assert.ok(remb < before * 0.9, `still far below: ${remb}`);
+  assert.ok(b.target >= before, `not cut: ${before} to ${b.target}`);
+  remb = 2500; // now it falls: the link
+  step(0.05); step(0.06);
+  assert.ok(b.target < before * 0.8, `cut: ${b.target}`);
+});
+
 test('bitrate: a link full from the first second keeps the ceiling found, though its round trips show no queue', () => {
   for (const when of [{ rtt: 0.27 }, { with41: 0.275, rtt: 0.275 }, { early: 0.27, with41: 0.275, rtt: 0.11 }]) {
     const top = afterTwoLosses(when);
