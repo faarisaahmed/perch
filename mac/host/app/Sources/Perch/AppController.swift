@@ -100,7 +100,10 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         input.onTextFocus = { [weak self] e in self?.sendEvent(e) }
 
         watch.onPermissions = { [weak self] p in self?.sendEvent(["e": "permissions", "screen": p.screen, "accessibility": p.accessibility]) }
-        watch.onLock = { [weak self] locked in self?.sendEvent(["e": "lock", "locked": locked]) }
+        watch.onLock = { [weak self] locked in
+            self?.input.lockChanged(locked)
+            self?.sendEvent(["e": "lock", "locked": locked])
+        }
         watch.onDisplays = { [weak self] d in self?.sendEvent(["e": "displays", "displays": d.map(\.json)]) }
         watch.start()
         if !options.synthetic {

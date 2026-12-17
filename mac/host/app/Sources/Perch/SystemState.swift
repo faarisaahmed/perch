@@ -93,7 +93,8 @@ enum LockState {
     }
 }
 
-/// Polls permissions (every 3 s) and the lock screen (every 2 s), and listens for display changes. Each change
+/// Polls permissions (every 3 s), listens for the screen being locked or unlocked (and looks every 2 s, should that
+/// ever not come), and listens for display changes. Each change
 /// becomes an event for the host. Main thread.
 final class SystemWatch {
     var onPermissions: ((Permissions) -> Void)?
@@ -103,6 +104,7 @@ final class SystemWatch {
     private let synthetic: Bool
     private let echoInput: Bool
     private var timers: [Timer] = []
+    private var lockObservers: [NSObjectProtocol] = []
     private(set) var permissions: Permissions
     private(set) var locked: Bool
     private var displays: [DisplayInfo]
@@ -123,6 +125,11 @@ final class SystemWatch {
         let p = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.checkPermissions() }
         let l = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkLock() }
         for t in [p, l] { RunLoop.main.add(t, forMode: .common); timers.append(t) }
+        for (name, now) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            lockObservers.append(DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
+                self?.lockIs(now)
+            })
+        }
         if !synthetic {
             CGDisplayRegisterReconfigurationCallback(displayCallback, Unmanaged.passUnretained(self).toOpaque())
         }
@@ -131,6 +138,8 @@ final class SystemWatch {
     func stop() {
         timers.forEach { $0.invalidate() }
         timers = []
+        lockObservers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        lockObservers = []
         if !synthetic {
             CGDisplayRemoveReconfigurationCallback(displayCallback, Unmanaged.passUnretained(self).toOpaque())
         }
@@ -144,8 +153,9 @@ final class SystemWatch {
         }
     }
 
-    private func checkLock() {
-        let now = LockState.isLocked
+    private func checkLock() { lockIs(LockState.isLocked) }
+
+    private func lockIs(_ now: Bool) {
         if now != locked {
             locked = now
             onLock?(now)

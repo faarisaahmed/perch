@@ -26,6 +26,9 @@ final class InputHandler: @unchecked Sendable {
     /// Only exists when input is really performed.
     private let poster: InputPoster?
     private var warnedNoPermission = false
+    /// Keys waiting for the lock screen. On the queue.
+    private var hold = KeyHold<[String: Any]>()
+    private var holdRound = 0
 
     init(echo: Bool, synthetic: Bool) {
         self.echo = echo
@@ -39,6 +42,7 @@ final class InputHandler: @unchecked Sendable {
                 Log.shared.warn("ignored an input frame that isn't a JSON object")
                 return
             }
+            guard hold.pass(msg, type: JSONValue.string(msg["t"]) ?? "", at: ProcessInfo.processInfo.systemUptime) else { return }
             planner.bounds = bounds()
             perform(planner.plan(msg), for: msg)
             if JSONValue.string(msg["t"]) == "b", JSONValue.bool(msg["d"]) == false, JSONValue.int(msg["b"]) == 0 {
@@ -81,9 +85,29 @@ final class InputHandler: @unchecked Sendable {
         }
     }
 
+    /// The Mac was locked or unlocked this moment.
+    func lockChanged(_ locked: Bool) {
+        queue.async { [self] in
+            holdRound += 1
+            guard locked else { return typeHeld() }
+            let mine = holdRound
+            queue.asyncAfter(deadline: .now() + hold.locked(at: ProcessInfo.processInfo.systemUptime)) { [weak self] in
+                if let self, mine == self.holdRound { self.typeHeld() }
+            }
+        }
+    }
+
+    private func typeHeld() {
+        for msg in hold.release() {
+            planner.bounds = bounds()
+            perform(planner.plan(msg), for: msg)
+        }
+    }
+
     /// Lets go of everything the viewer was holding (session over, host gone, quitting).
     func releaseAll(wait: Bool = false) {
         let work = { [self] in
+            hold.drop()
             let plan = planner.releaseAll()
             if !plan.isEmpty { perform(plan, for: ["t": "rel", "source": "app"]) }
         }
