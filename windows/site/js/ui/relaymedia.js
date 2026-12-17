@@ -10,7 +10,12 @@ const MAX_DECODE_QUEUE = 4;   // frames waiting to decode before we skip ahead t
 const MAX_WRITING = 3;        // decoded pictures handed to the video track and not yet taken; more are dropped
 const KEYFRAME_ASK_EVERY_MS = 1000; // while waiting for a keyframe, ask again this often
 const AUDIO_LEAD_S = 0.04;     // how far ahead of "now" sound is scheduled
-const AUDIO_MAX_LAG_S = 0.25;  // more queued than this and we drop back to "now" (latency beats smoothness here)
+const AUDIO_MAX_LAG_S = 0.25;  // more queued than this and what waits is thrown away (latency beats smoothness here)
+// Sound arrives as fast as it plays, so a queue that a stall left behind stays: every later sound was up to 250 ms late
+// until the next gap. When for this long there was always more than AUDIO_SPARE_S waiting as the next sound came, each
+// packet is shortened a little until there isn't (shorten, below).
+const AUDIO_WATCH_S = 1;
+const AUDIO_SPARE_S = 0.05;
 
 export function relayMediaSupported() {
   return typeof globalThis.VideoDecoder === 'function' && typeof globalThis.EncodedVideoChunk === 'function'
@@ -32,6 +37,36 @@ export function codecFromAnnexB(data) {
     i = at - 1;
   }
   return null;
+}
+
+// A shorter version of one packet's sound (`planes`, one Float32Array a channel), the way Chrome's own WebRTC player catches
+// up: one period of the sound (2.5 to 10 ms) is left out and the two sides faded into each other, so its pitch stays. Null when
+// it has no period to leave out without being heard (a drum, speech's s); near-silence always can.
+export function shorten(planes, rate) {
+  const x = planes[0], n = x.length, lo = Math.round(rate * 0.0025), hi = Math.min(Math.round(rate * 0.01), n >> 1);
+  if (hi <= lo) return null;
+  let energy = 0;
+  for (let i = 0; i < n; i++) energy += x[i] * x[i];
+  let lag = hi, best = -1;
+  if (energy / n > 1e-6) {
+    const w = n - hi; // compared over the same stretch for every lag
+    for (let l = lo; l <= hi; l += 2) {
+      let ab = 0, aa = 0, bb = 0;
+      for (let i = 0; i < w; i += 2) { const a = x[i], b = x[i + l]; ab += a * b; aa += a * a; bb += b * b; }
+      const c = ab / Math.sqrt(aa * bb || 1);
+      if (c > best) { best = c; lag = l; }
+    }
+    if (best < 0.9) return null;
+  }
+  // The fade is one lag long, in the middle, so both ends still meet the packets beside this one.
+  const at = (n - 2 * lag) >> 1;
+  return planes.map(p => {
+    const out = new Float32Array(n - lag);
+    out.set(p.subarray(0, at));
+    for (let i = 0; i < lag; i++) { const k = (i + 0.5) / lag; out[at + i] = p[at + i] * (1 - k) + p[at + lag + i] * k; }
+    out.set(p.subarray(at + 2 * lag), at + lag);
+    return out;
+  });
 }
 
 export class RelayMedia {
@@ -77,7 +112,8 @@ export class RelayMedia {
       error: e => this.log(`relay sound: ${e.message}`),
     });
     decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
-    this.audio = { ac, dest, decoder, playAt: 0 };
+    // waiting: sounds scheduled and not over; least: the least that waited (s) since `since`; spare: how much to leave out.
+    this.audio = { ac, dest, decoder, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0 };
     this.stream.addTrack(dest.stream.getAudioTracks()[0]);
     // Browsers start an audio context paused until the person taps, clicks or types, and a paused one plays nothing:
     // the sound came through the relay but was never heard. Start it now if allowed, and on the first touch otherwise.
@@ -211,19 +247,40 @@ export class RelayMedia {
     try {
       const a = this.audio;
       if (!a || this.closed) return;
-      const frames = data.numberOfFrames, channels = data.numberOfChannels;
-      const buffer = a.ac.createBuffer(channels, frames, data.sampleRate);
-      for (let c = 0; c < channels; c++) {
-        const plane = new Float32Array(frames);
-        data.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
-        buffer.copyToChannel(plane, c);
-      }
       const now = a.ac.currentTime;
-      if (a.playAt < now + 0.005 || a.playAt > now + AUDIO_MAX_LAG_S) a.playAt = now + AUDIO_LEAD_S;
+      let planes = [];
+      for (let c = 0; c < data.numberOfChannels; c++) {
+        const plane = new Float32Array(data.numberOfFrames);
+        data.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+        planes.push(plane);
+      }
+      const ahead = a.playAt - now;
+      if (ahead < 0.005) {
+        a.playAt = now + AUDIO_LEAD_S;
+        a.least = Infinity; a.since = now; a.spare = 0;
+      } else if (ahead > AUDIO_MAX_LAG_S) {
+        // What waits is stopped, not left to play under the new sound.
+        for (const s of a.waiting) { if (s.at > now) { try { s.src.stop(); } catch {} } }
+        const playing = a.waiting.filter(s => s.at <= now);
+        a.playAt = Math.max(now + AUDIO_LEAD_S, ...playing.map(s => s.end));
+        a.waiting = playing;
+        a.least = Infinity; a.since = now; a.spare = 0;
+      } else {
+        a.least = Math.min(a.least, ahead);
+        if (now - a.since >= AUDIO_WATCH_S) { a.spare = a.least - AUDIO_SPARE_S; a.least = Infinity; a.since = now; }
+      }
+      if (a.spare > 0) {
+        const short = shorten(planes, data.sampleRate);
+        if (short) { a.spare -= (planes[0].length - short[0].length) / data.sampleRate; planes = short; a.least = Infinity; a.since = now; }
+      }
+      const buffer = a.ac.createBuffer(planes.length, planes[0].length, data.sampleRate);
+      planes.forEach((plane, c) => buffer.copyToChannel(plane, c));
       const src = a.ac.createBufferSource();
       src.buffer = buffer;
       src.connect(a.dest);
       src.start(a.playAt);
+      a.waiting = a.waiting.filter(s => s.end > now);
+      a.waiting.push({ src, at: a.playAt, end: a.playAt + buffer.duration });
       a.playAt += buffer.duration;
     } catch (e) {
       this.log(`relay sound: ${e.message}`);

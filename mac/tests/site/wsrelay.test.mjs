@@ -306,3 +306,66 @@ test('the relay as a rendezvous broker, and the relay address a remembered Mac k
   assert.equal(store.update(mac.hostId, { relay: 'https://perch-relay.someone.workers.dev' }).relay, 'https://perch-relay.someone.workers.dev');
   assert.equal(store.update(mac.hostId, { relay: undefined }).relay, undefined, 'a Mac without one any more clears it');
 });
+
+// ---------------------------------------------------------------- sound that catches up after a stall
+
+// Plays 20 ms packets that arrive at `arrivals` (s) through the real player, on a made-up clock. `tone` gives the samples.
+async function playSound(arrivals, tone) {
+  const { RelayMedia } = await import('../../site/js/ui/relaymedia.js');
+  const played = [];
+  const ac = {
+    currentTime: 0,
+    createBuffer: (ch, n, rate) => ({ duration: n / rate, copyToChannel(p, c) { if (c === 0) this.data = p; } }),
+    createBufferSource: () => ({ connect() {}, start(at) { this.at = at; played.push(this); }, stop() { this.stopped = true; } }),
+  };
+  const m = Object.create(RelayMedia.prototype);
+  m.log = e => assert.fail(e);
+  m.audio = { ac, dest: {}, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0 };
+  arrivals.forEach((t, i) => {
+    ac.currentTime = t;
+    const data = Float32Array.from({ length: 960 }, (_, k) => tone(i * 960 + k));
+    m._play({ numberOfFrames: 960, numberOfChannels: 2, sampleRate: 48000, copyTo: p => p.set(data), close() {} });
+    played.at(-1).late = played.at(-1).at - t;
+  });
+  return played;
+}
+const stall = (from, to, seconds = 20) => Array.from({ length: seconds * 50 }, (_, i) => { const t = 1 + i * 0.02; return t >= from && t < to ? to : t; });
+
+test('relay sound: after a stall it catches up instead of staying late, with no sound on top of other sound', async () => {
+  const tone = k => 0.3 * Math.sin(2 * Math.PI * 220 * k / 48000);
+  for (const ms of [120, 200, 600]) {
+    const played = await playSound(stall(5, 5 + ms / 1000), tone);
+    const late = played.slice(-100).map(p => p.late);
+    assert.ok(Math.max(...late) < 0.09, `${ms} ms stall: still ${Math.round(Math.max(...late) * 1000)} ms late at the end`);
+    const heard = played.filter(p => !p.stopped).sort((a, b) => a.at - b.at);
+    for (let i = 1; i < heard.length; i++) {
+      assert.ok(heard[i].at >= heard[i - 1].at + heard[i - 1].buffer.duration - 1e-6, `${ms} ms stall: two sounds at once at ${heard[i].at}`);
+    }
+  }
+});
+
+test('relay sound: an even stream is played as it came, and one that keeps arriving unevenly keeps its cushion', async () => {
+  const tone = k => 0.3 * Math.sin(2 * Math.PI * 220 * k / 48000);
+  const even = await playSound(stall(0, 0), tone);
+  assert.ok(even.every(p => p.buffer.data.length === 960), 'nothing left out');
+  // Every half second one packet 100 ms late: the cushion is needed, and taking it away would be heard as gaps.
+  let last = 0;
+  const uneven = Array.from({ length: 1000 }, (_, i) => (last = Math.max(last, 1 + i * 0.02 + (i % 25 === 0 ? 0.1 : 0))));
+  const played = await playSound(uneven, tone);
+  const gaps = played.slice(200).filter((p, i, all) => i && p.at > all[i - 1].at + all[i - 1].buffer.duration + 1e-6).length;
+  assert.equal(gaps, 0, `${gaps} gaps`);
+});
+
+test('relay sound: shortening leaves out whole periods: no click, the same pitch, and a noise is left alone', async () => {
+  const { shorten } = await import('../../site/js/ui/relaymedia.js');
+  const tone = Float32Array.from({ length: 960 }, (_, k) => 0.3 * Math.sin(2 * Math.PI * 220 * k / 48000));
+  const [a, b] = shorten([tone, tone], 48000);
+  assert.ok(a.length <= 960 - 120 && a.length >= 960 - 480, `${a.length} samples`);
+  assert.equal(a.length, b.length);
+  const step = p => { let m = 0; for (let i = 1; i < p.length; i++) m = Math.max(m, Math.abs(p[i] - p[i - 1])); return m; };
+  assert.ok(step(a) < step(tone) * 1.1, `largest step ${step(a)} against ${step(tone)}`);
+  let seed = 1;
+  const noise = Float32Array.from({ length: 960 }, () => ((seed = (seed * 48271) % 2147483647) / 2147483647 - 0.5) * 0.5);
+  assert.equal(shorten([noise], 48000), null);
+  assert.equal(shorten([new Float32Array(960)], 48000)[0].length, 480);
+});
