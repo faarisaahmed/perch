@@ -48,6 +48,7 @@ const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
 const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
 const TRY_AFTER_MS = 2000, TRY_MOST_MS = 60000; // see _tryLink
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
+const DUE_MAX_MS = 2000;             // (dueKbps looks back no further)
 // How long one look at which relay is up is trusted, and how old it gets before the next look (keepPick, every half minute),
 // so that a viewer's offer never waits for one: it took 120-300 ms of each sign-in, the offer otherwise being ready in 20.
 const PICK_FOR_MS = 150000;
@@ -501,6 +502,8 @@ export class WsMediaSender {
     this.audioQueue = [];
     this.recent = [];
     this.recentBytes = 0;
+    this.proven = [];       // [time, kbit/s] pictures big enough to say it got through at, lately (provenKbps)
+    this.sentLog = [];      // [time, bytes] of the last few seconds (dueKbps)
     this.unsent = [];       // [time, bytes] of frames the encoder gave that weren't sent, in the last second
     this.unsentBytes = 0;
     this.window = { sent: 0, dropped: 0 };
@@ -520,6 +523,7 @@ export class WsMediaSender {
     this.soundLate = false; // sound is being dropped because the picture is too far behind (SOUND_LATE_MS)
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
+      dueKbps: () => this.dueKbps(), provenKbps: () => this.provenKbps(),
       startAt: RELAY_START_KBPS, floor: RTP_FLOOR_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
       offeredKbps: () => this.offeredKbps(), stalled: () => this.stalled(),
       onTarget: kbps => {
@@ -635,6 +639,8 @@ export class WsMediaSender {
     if (keyframe) this.totals.keyframes++;
     this.recent.push([this.now(), bytes]);
     this.recentBytes += bytes;
+    this.sentLog.push([t, bytes]);
+    while (t - this.sentLog[0][0] > 1000 + DUE_MAX_MS) this.sentLog.shift();
   }
 
   // The viewer has every frame up to `ptsUs`; it got that one `heldMs` before saying so.
@@ -651,7 +657,9 @@ export class WsMediaSender {
     // (A first ack that proves FIRST_OK_KBPS at least: a far link, not a slow one.)
     if (!this.acks && sentAt !== null && bytes * 8 / Math.max(1, t - heldMs - this.inflight[0][1]) >= FIRST_OK_KBPS) this.firstFull = false;
     if (sentAt !== null) {
-      const carried = this._carried(i, t - heldMs);
+      const fastest = this._carried(i, t - heldMs);
+      if (fastest) { this.proven.push([t, fastest]); this._trimProven(t); }
+      const carried = this.firsts || this.bitrate.ceilingHinted || this.bitrate.guessing ? fastest : 0;
       if (carried && this.bitrate.ceilingHinted) this.bitrate.noteProven(carried, RELAY_START_KBPS);
       this._judgeFirst(t - heldMs, bytes, t - heldMs - sentAt, carried);
       // (Whatever picture it was: a window opening says as much as the one _tryLink asks for. Round trip and all, so never
@@ -715,7 +723,6 @@ export class WsMediaSender {
   // of them on, in that time (kbit/s; 0: too little to say). Told to the bitrate controller while it goes by the viewer's
   // memory of a poor link, or by a guess (guessing), and what a session's first acks are held against.
   _carried(n, at) {
-    if (!this.firsts && !this.bitrate.ceilingHinted && !this.bitrate.guessing) return 0;
     let bytes = 0, best = 0;
     for (let i = n - 1; i >= 0; i--) {
       bytes += this.inflight[i][2];
@@ -800,6 +807,24 @@ export class WsMediaSender {
     while (j < this.acked.length && this.acked[j][0] < cutoff) this.ackedBytes -= this.acked[j++][1];
     if (j) this.acked.splice(0, j);
     return this.ackedBytes * 8 / 1000;
+  }
+
+  _trimProven(t) { while (this.proven.length && t - this.proven[0][0] > 1500) this.proven.shift(); }
+
+  // The fastest a picture got through in the last second and a half, its round trip and all (so never more than the link
+  // carries), or null when none was big enough to say.
+  provenKbps() {
+    this._trimProven(this.now());
+    return this.proven.length ? Math.max(...this.proven.map(p => p[1])) : null;
+  }
+
+  // What was sent over the second that deliveredKbps counts the acks of: one round trip and a wait for the ack earlier.
+  dueKbps() {
+    if (!this.enabled || !this.acks || this.rtt === null) return null;
+    const to = this.now() - Math.min(DUE_MAX_MS, this.rtt + ACK_GAP_MS);
+    let bytes = 0;
+    for (const [at, n] of this.sentLog) if (at > to - 1000 && at <= to) bytes += n;
+    return bytes * 8 / 1000;
   }
 
   // A frame the encoder gave that wasn't sent (dropped, or skipped until a keyframe): counted in offeredKbps.

@@ -123,6 +123,7 @@ export const STALL_MS = 450;
 // was sent in one. Below CARRIES of it, it is the link, cut for in full. (Except the first time: nothing is known yet.)
 const CARRIES_OVER_MS = 10000;
 const CARRIES = 0.6;
+const GOT_ALL = 0.9; // of what is due, acked: the link kept none of it back (_gotThrough)
 // The first time, it shows soon after: what waited behind a stall arrives all at once. Still queueing SOFT_CHECK_MS after a
 // soft cut, with data getting through again and far less of it than was sent: the link, cut for then and not at the next
 // queue, six seconds of five times too much later.
@@ -177,8 +178,8 @@ export class BitrateController {
   // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
-    deliveredKbps = () => null, receivedKbps = () => null, startAt = 0, onHold = () => {}, holdingBack = () => false,
-    offeredKbps = () => null, stalled = () => false, floor = FLOOR_KBPS } = {}) {
+    deliveredKbps = () => null, dueKbps = () => null, provenKbps = () => null, receivedKbps = () => null, startAt = 0,
+    onHold = () => {}, holdingBack = () => false, offeredKbps = () => null, stalled = () => false, floor = FLOOR_KBPS } = {}) {
     this.now = now;
     this.floor = floor;     // never below this
     // offeredKbps: what the encoder gave to be sent over the last second, frames dropped included (the relay's), or null.
@@ -188,6 +189,8 @@ export class BitrateController {
     // receivedKbps: what the browser's reports say arrived over WebRTC (packets received times their size), or null.
     // Used as deliveredKbps is for where the link ran out, but not as a measured ceiling to be held under (the relay's).
     this.receivedKbps = receivedKbps;
+    this.provenKbps = provenKbps; // over the relay: how fast a picture just got through, or null
+    this.dueKbps = dueKbps; // over the relay: what was sent early enough for deliveredKbps to have it in, or null
     this.holdingBack = holdingBack; // true while frames are being dropped because the link can't keep up
     this.onTarget = onTarget;
     this.onHold = onHold;   // (why) now and then while a busy picture is held below the preset's bitrate
@@ -400,7 +403,7 @@ export class BitrateController {
     // the link carries. Remembered as what was sent, a 4 Mbit/s link's ceiling was 4.4 Mbit/s, held at 87% of that it was
     // still too much, and the climb past it overflowed the buffer every 7-15 s (tests/e2e/latency.bench.mjs,
     // PERCH_TEST_NETEM rate=4000, December 2026).)
-    const sent = this.sentKbps(), got = this.deliveredKbps() ?? this.receivedKbps();
+    const sent = this.sentKbps(), got = this._gotThrough();
     // A still screen's trickle says nothing about where the link runs out (see _stillScreen): nothing learned.
     if (this._stillScreen()) { this.lastDecrease = t; this._set(kbps); return; }
     const before = this._knowsCeiling(t) && !this.ceilingHinted && !this.ceilingWifi ? this.ceiling : 0;
@@ -488,6 +491,19 @@ export class BitrateController {
   // The queueing delay in ms that the last two round trips agree on (one slow one is jitter, not a queue).
   // Less what this link does anyway (noiseMs).
   get queueMs() { return this.queues.length ? Math.max(0, Math.min(...this.queues) - this.noiseMs) : 0; }
+
+  // What gets through, as a measure of the link. Where all that can have been acked yet has been, the last second's acks say
+  // only how little had been sent, and how fast the newest pictures got through says more. A screen that just began to move has sent much and had next to none of it acked, and that little was taken for the link: a
+  // relay session was cut 2543 -> 679 -> 310 kbit/s in four seconds for 138 getting through of 2313 sent, at a 91 ms
+  // round trip, and took two minutes to climb back (host.log, December 2026).
+  _gotThrough() {
+    const got = this.deliveredKbps();
+    if (got === null) return this.receivedKbps();
+    const due = this.dueKbps();
+    if (due === null || got < due * GOT_ALL) return got;
+    const proven = this.provenKbps();
+    return proven === null ? got : Math.max(got, proven);
+  }
 
   _recently(k) { return this.readings.reduce((n, r) => n + r[k], 0) / (this.readings.length || 1); }
 
@@ -651,7 +667,7 @@ export class BitrateController {
       const sent = this.sentKbps();
       if (sent !== null && !this._appLimited() && !wifi) to = Math.min(to, sent * (1 - fractionLost) * (queued ? easy : 0.95));
       // What the viewer got while packets queued is what the link carries, however much more went in.
-      const got = this.deliveredKbps() ?? this.receivedKbps();
+      const got = this._gotThrough();
       if (queued && got !== null && got > 0) to = Math.min(to, got * easy);
       // (Not for Wi-Fi's burst: Chrome's estimate then is reading the same nap, 85% of what got through, and taking it
       // made each burst a cut to half, 12.6 → 6.3 → 4.9 → 3.9 Mbit/s on a 12 Mbit/s link that never queued.)
