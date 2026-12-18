@@ -2,7 +2,7 @@
 // relay peer standing in for WebRTC (channels, keys, the viewer arriving and leaving), and sending media over a link
 // that backs up. The Worker is replaced by a stand-in fetch and an in-memory WebSocket pair; tests/e2e/relay.test.mjs
 // runs the real one.
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,15 @@ import { Session } from '../src/session.mjs';
 import { FpsGovernor } from '../src/media.mjs';
 import * as W from '../../site/js/shared/wsrelay.js';
 import { tempDir } from './tmp.mjs';
+
+// A test that fails half-way never reaches its own stop() and close(): their timers then kept this file from ending
+// (10 minutes, until killed, December 2026). Whatever a test started is stopped once it ends, passed or failed.
+const started = [];
+for (const [C, open, shut] of [[WsMediaSender, 'start', 'stop'], [WsPeer, 'connect', 'close']]) {
+  const orig = C.prototype[open];
+  C.prototype[open] = function (...args) { started.push(() => this[shut]()); return orig.apply(this, args); };
+}
+afterEach(() => { for (const shut of started.splice(0)) try { shut(); } catch {} });
 
 const BASE = 'https://roost-relay.someone.workers.dev';
 const store = async () => Store.open({ home: tempDir('roost-wsrelay-'), secrets: 'file' });
