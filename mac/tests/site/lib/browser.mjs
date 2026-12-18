@@ -126,7 +126,7 @@ export class Page {
     this.view = view;
     this.dark = dark;
     await this.send('Emulation.setDeviceMetricsOverride', {
-      width: view.width, height: view.height, deviceScaleFactor: view.mobile ? 2 : 1, mobile: !!view.mobile,
+      width: view.width, height: view.height, deviceScaleFactor: view.scale ?? (view.mobile ? 2 : 1), mobile: !!view.mobile,
     });
     await this.send('Emulation.setTouchEmulationEnabled', { enabled: !!view.mobile, maxTouchPoints: view.mobile ? 5 : 1 });
     await this.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });

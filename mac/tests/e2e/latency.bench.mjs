@@ -19,6 +19,8 @@
 // PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
 // is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
 // PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
+// PERCH_BENCH_SCALE=2 makes the page's window a Retina one (1280x800 points, 2560x1600 pixels), so it asks for a picture
+// up to 2560 wide, as a Mac's Chrome does.
 // After the picture: mouse moves and wheel turns from the page to the Mac's echo of them (input, scroll).
 // PERCH_BENCH_WHEELTRACE=1 also says when each wheel turn reached the page: Chrome lines wheel events up with its frames
 // (there is no raw wheel event, as there is for the mouse), about 10 ms, or 26 on a page that runs something for every
@@ -38,6 +40,8 @@ import { randomBytes } from 'node:crypto';
 import { startStack, openPage, sleep } from '../site/lib/browser.mjs';
 import { startThrottle } from './throttle.mjs';
 import { fromBase32, totp } from '../../host/node/src/totp.mjs';
+
+const SCALE = Number(process.env.PERCH_BENCH_SCALE) || 0;
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const APP = process.env.PERCH_E2E_APP ? join(process.env.PERCH_E2E_APP, 'Contents/MacOS/Perch') : join(ROOT, 'host/app/.build/release/Perch');
@@ -406,7 +410,7 @@ try {
   }
   // The tab first, with a note of when each screen shows (in the page's own time, from the navigation's start), then
   // the pairing link: the time to the pairing screen, measured in the page, not by polling for it.
-  const page = await openPage(stack, `${stack.base}privacy.html`, { name: 'bench' });
+  const page = await openPage(stack, `${stack.base}privacy.html`, { name: 'bench', ...(SCALE ? { view: { width: 1280, height: 800, scale: SCALE } } : {}) });
   await page.s.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => {
     window.__screens = {}; const main = document.getElementById('main'); new MutationObserver(() => {
       const s = [...main.querySelectorAll(':scope > .screen')].find(x => !x.hidden); if (s) window.__screens[s.id.slice(2)] ??= performance.now(); })
