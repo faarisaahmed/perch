@@ -356,6 +356,29 @@ test('clipboard: ⌘V pastes this device’s picture or text on the Mac, and wha
   await page.close();
 });
 
+test('Chromebook: the Mac\'s Dock is reached a little above the bottom, before the Chromebook\'s own shelf comes up', async () => {
+  const page = await openPage(stack, demoUrl(), { ua: UA.chromebook, name: 'chromebook-dock' });
+  await ready(page);
+  await floatingBar(page);
+  const g = await geometry(page);
+  const bottom = g.box.top + g.box.height;
+  const moveTo = async (y, x = 640) => {
+    const n = await count(page);
+    await page.mouse('mouseMoved', x, y);
+    await page.waitFor(`window.__perch.demoMessages.slice(${n}).some(m => m.t === 'm')`, { what: 'a pointer move' });
+    return (await messages(page, n)).filter(m => m.t === 'm').at(-1);
+  };
+  await moveTo(g.box.top + g.box.height / 2);
+  assert.ok((await moveTo(bottom - 40)).y < 1, '40 pixels up is not yet the bottom');
+  assert.equal((await moveTo(bottom - 12)).y, 1, '12 pixels up is the Mac\'s very bottom');
+  // (Not the top: the bar comes over the picture there.) The sides are as narrow as before.
+  const left = g.box.left + (g.box.width - g.vw * Math.min(g.box.width / g.vw, g.box.height / g.vh)) / 2;
+  assert.ok((await moveTo(400, left + 12)).x > 0, 'the left edge is as narrow as before');
+  assert.deepEqual(page.problems(), []);
+  await page.eval(`localStorage.removeItem('perch.prefs.v1')`);
+  await page.close();
+});
+
 test('desktop: mouse moves, clicks, double clicks, right clicks and scrolling', async () => {
   const page = await openPage(stack, demoUrl());
   await ready(page);

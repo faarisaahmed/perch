@@ -23,6 +23,7 @@ export const UA = {
   windowsChrome: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
   iphone: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
   android: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36',
+  chromebook: 'Mozilla/5.0 (X11; CrOS x86_64 15917.71.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
 };
 
 // Everything one test file needs. close() stops all of it (Chrome, server, broker) and deletes the profile.
@@ -93,7 +94,7 @@ export async function openPage(stack, url, { view = DESKTOP, dark = false, ua, n
   // Report Content-Security-Policy violations loudly, from every frame of the page, before any page script runs.
   await s.send('Page.addScriptToEvaluateOnNewDocument', { source:
     "addEventListener('securitypolicyviolation', e => console.error('CSP violation: ' + e.violatedDirective + ' ' + e.blockedURI), true);" });
-  if (ua) await s.send('Emulation.setUserAgentOverride', { userAgent: ua, platform: /Windows/.test(ua) ? 'Win32' : /Macintosh/.test(ua) ? 'MacIntel' : 'iPhone' });
+  if (ua) await s.send('Emulation.setUserAgentOverride', { userAgent: ua, platform: /Windows/.test(ua) ? 'Win32' : /Macintosh/.test(ua) ? 'MacIntel' : /CrOS/.test(ua) ? 'Linux x86_64' : 'iPhone' });
   const page = new Page(stack, s, logs, name);
   stack.pages?.add(page);
   await page.setView({ view, dark });

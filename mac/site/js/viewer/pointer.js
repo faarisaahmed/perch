@@ -1,7 +1,7 @@
 // Mouse, pen and touch on the Mac's picture → pointer and input messages (docs/PROTOCOL.md, "Input and pointer
 // channels"). The decisions are made by pure modules (coords.js, wheel.js, touch.js, clicks.js); this file only listens
 // to the page and sends.
-import { toDisplay, zoomAround, panView, isZoomed, IDENTITY, FIT, followPan, shownScale } from './coords.js';
+import { toDisplay, zoomAround, panView, isZoomed, IDENTITY, FIT, followPan, shownScale, edgesFor } from './coords.js';
 import { wheelPixels, WheelAccumulator } from './wheel.js';
 import { TouchGestures } from './touch.js';
 import { ClickCounter } from './clicks.js';
@@ -11,9 +11,8 @@ import { pressMessages, META } from './keys.js';
 // Moves closer together than this are batched to one per screen refresh (a 1000 Hz mouse would send 1000 a second).
 const MOVE_GAP_MS = 8;
 
-// The last 2 page pixels at each side of the picture are the Mac's very edge (see coords.js).
-const EDGE_PX = 2;
-
+// The last page pixels at each side of the picture are the Mac's very edge: 2, or more at a Chromebook's bottom (coords.js
+// edgesFor).
 import { MOUSE_SPEED, SCROLL_SPEED } from '../ui/prefs.js';
 
 // A speed chosen in More (ui/prefs.js), kept to its range; 1 if it's not a number.
@@ -56,6 +55,7 @@ export class PointerInput {
     // scrollSpeed(): how far scrolling goes on the Mac, 1 = as far as it would on this screen.
     Object.assign(this, { surface, video, session, view, size, enabled, onActivity, touchpad, onSwipe, swipesOn, layout, mouseSpeed, onEdge,
       claimDown, scrollSpeed, ctrlHeld, pinches, onGesture, onButton });
+    this.edges = edgesFor(globalThis.navigator?.userAgent);
     this.taken = new Set(); // mouse buttons the viewer took on their way down: their release is the viewer's too
     this.pinch = { sum: 0, last: -Infinity };
     this.swipe = new SwipeDetector();
@@ -157,7 +157,7 @@ export class PointerInput {
       this.layout.pan(pan);
       layout = { ...layout, pan };
     }
-    return toDisplay(clientX, clientY, box, w, h, this.view.get(), EDGE_PX, layout);
+    return toDisplay(clientX, clientY, box, w, h, this.view.get(), this.edges, layout);
   }
 
   pictureSize() {

@@ -14,14 +14,14 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '53ce0217947ff298',
+    'version': '298517089fdcf7a6',
     'files': {
-      'img/icon.svg': '6344c7f107cf2a56',
-      'app.webmanifest': '197909eca5849d35',
-      'img/touch-v3-180.png': '826aff360560e615',
-      'img/touch-v3-167.png': '37c3cf8eec5fc7a5',
-      'img/touch-v3-152.png': 'af48d0987b5b9617',
-      'img/touch-v3-120.png': '64ca3fb563349452',
+      'img/icon.svg': '01a54e47881628c7',
+      'app.webmanifest': '29ee22fc0e713dd3',
+      'img/touch-v4-180.png': 'c475f5ad05d90e7c',
+      'img/touch-v4-167.png': '1f4533518aa9194a',
+      'img/touch-v4-152.png': 'e0cde5d1091f2c7d',
+      'img/touch-v4-120.png': 'b3d888600b61b562',
       'js/connect.js': 'b53b04c02fef0253',
       'js/ui/app.js': 'bff5fa683a5e58f4',
       'js/ui/env.js': '6c2f10188ff7ec04',
@@ -55,11 +55,11 @@ const PAGES = {
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
       'css/perch.css': '49922b95b60a6021',
-      'css/connect.css': '1604567b93a39334',
+      'css/connect.css': '01e0e2bd2afe52df',
       'css/platform.css': 'a81024046cd583f3',
       'js/platform.js': '0c5a35b6260841e4',
       'js/viewer/viewer.js': 'a713732b2fe1056f',
-      'js/viewer/pointer.js': 'e75c97b9a27988cc',
+      'js/viewer/pointer.js': 'ec24c3789e335fa7',
       'js/viewer/keyboard.js': '61fe5d8b72403dd5',
       'js/viewer/banners.js': '42f614e439e7d757',
       'js/viewer/actions.js': '81fad73ea9c6ec0b',
@@ -67,7 +67,7 @@ const PAGES = {
       'js/viewer/controls-editor.js': 'd5a60ba2e540d93e',
       'js/viewer/help-ui.js': '07584496ea038407',
       'js/viewer/stats.js': 'ae2d9e5935621ccf',
-      'js/viewer/coords.js': '4c2aadbad932c463',
+      'js/viewer/coords.js': 'ad41b64a2f67e619',
       'js/viewer/away.js': '597703f28a3601c6',
       'js/viewer/touchpad.js': 'c593b43db223220a',
       'js/viewer/stall.js': '0b1b28b37f90b9f3',
@@ -77,7 +77,7 @@ const PAGES = {
       'js/viewer/wheel.js': 'f07de8581b23a5d1',
       'js/viewer/touch.js': 'd67ae578199cd091',
       'js/viewer/clicks.js': 'fd48e60b52579f9b',
-      'js/viewer/help.js': 'ac37e593a3506171',
+      'js/viewer/help.js': '82b8a4e685447f4a',
       'js/shared/route.js': '3c44d5404f203e38'
     }
   },

@@ -5,7 +5,7 @@ import {
   CATALOG, DEFAULT_BAR, FUNCTION_KEYS, makeCustom, makeSnippet, saveCustom, cleanRemap, ownKeyName, cleanCustom, cleanBar, findShortcut, toggleOnBar, modLabel, SwipeDetector, SWIPE,
 } from '../../site/js/viewer/shortcuts.js';
 import { SHORTCUTS, SHIFT, CTRL, ALT, META } from '../../site/js/viewer/keys.js';
-import { toDisplay } from '../../site/js/viewer/coords.js';
+import { toDisplay, edgesFor, CHROMEBOOK_BOTTOM_PX } from '../../site/js/viewer/coords.js';
 
 test('the catalog: unique ids, and the old bar keys press what they always pressed', () => {
   assert.equal(new Set(CATALOG.map(s => s.id)).size, CATALOG.length);
@@ -64,6 +64,20 @@ test('the last page pixels at the picture edge reach the Mac\'s very edge (for t
   assert.equal(toDisplay(683, 767, box, 1920, 1080, undefined, 2).y, 1);
   assert.equal(toDisplay(0.5, 400, box, 1920, 1080, undefined, 2).x, 0);
   assert.equal(toDisplay(683, 400, box, 1920, 1080, undefined, 2).y, toDisplay(683, 400, box, 1920, 1080).y, 'the middle is unchanged');
+});
+
+test('a Chromebook: the Mac\'s bottom edge starts 18 page pixels up, so its Dock comes before the Chromebook\'s shelf', () => {
+  const box = { left: 0, top: 0, width: 1366, height: 768 };
+  const cros = edgesFor('Mozilla/5.0 (X11; CrOS x86_64 15917.71.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36');
+  assert.deepEqual(cros, { left: 2, right: 2, top: 2, bottom: CHROMEBOOK_BOTTOM_PX });
+  assert.equal(toDisplay(683, 768 - 17, box, 1920, 1080, undefined, cros).y, 1, '17 pixels above the bottom is the Mac\'s bottom');
+  assert.ok(toDisplay(683, 768 - 30, box, 1920, 1080, undefined, cros).y < 1, 'higher up is not');
+  assert.ok(toDisplay(683, 5, box, 1920, 1080, undefined, cros).y > 0, 'the top edge is as before');
+  assert.ok(toDisplay(10, 400, box, 1920, 1080, undefined, cros).x > 0, 'and so are the sides');
+  assert.equal(toDisplay(1, 400, box, 1920, 1080, undefined, cros).x, 0);
+  // Anywhere else, as before: 2 pixels on every side.
+  assert.equal(edgesFor('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36'), 2);
+  assert.ok(toDisplay(683, 768 - 17, box, 1920, 1080, undefined, edgesFor('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36')).y < 1);
 });
 
 test('text buttons: a steady id from the text, a short label, saved and cleaned with the homemade keys', () => {

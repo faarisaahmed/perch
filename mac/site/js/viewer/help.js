@@ -81,9 +81,9 @@ export function helpSections(ctx) {
   out.push({ id: 'keys', title: ctx.kind === 'touch' ? 'Keyboard (and a keyboard attached)' : 'Keyboard', rows: keys });
 
   const perch = ctx.kind === 'phone'
-    ? [['The bird', 'Quick buttons, Settings and the search. Its colour is the connection: green, yellow or red'],
+    ? [['The bird', 'Quick buttons, Settings and the search. It sings the connection: three notes and green is good, two and yellow slow, one and red poor'],
         ['Drag the bird', 'Moves it up, down or to the other side']]
-    : [['The bar', 'Picture, sound, displays and Settings. The bird on it is the connection: green, yellow or red'],
+    : [['The bar', 'Picture, sound, displays and Settings. The bird on it sings the connection: three notes and green is good, two and yellow slow, one and red poor'],
         ['The bar’s grip ⠿', 'Drag it to any edge']];
   const search = hotkeyFor(ctx, 'act:search');
   perch.push(['Search', search && ctx.kind !== 'phone'

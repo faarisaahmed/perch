@@ -19,7 +19,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var shownConnected: Bool?
 
     override init() {
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) // the singing bird is wider than the quiet one
         super.init()
         menu.autoenablesItems = false
         menu.delegate = self

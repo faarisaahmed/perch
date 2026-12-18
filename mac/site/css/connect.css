@@ -151,7 +151,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 /* On a phone the buttons take the room and the name gives way (down to its dot): the bar never scrolls sideways. */
 .tb-mac, .tb-name { min-width: 0; }
 /* The bird beside the Mac's name, on its screen as in the logo (img/icon.svg), is the connection: green when it's good, yellow when it's slow, red when it's poor. */
-.dot { flex: none; display: inline-flex; width: 28px; height: 28px; color: #4ade80; transition: color .4s; }
+.dot { flex: none; display: inline-flex; width: 38px; height: 18px; color: #4ade80; transition: color .4s; }
 .dot svg { width: 100%; height: 100%; fill: currentColor; filter: drop-shadow(0 0 4px rgba(74, 222, 128, .35)); }
 .dot .beak { fill: #fff3df; }
 .dot .eye { fill: #0d1015; }
@@ -160,6 +160,16 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .dot.poor { color: #ff5b4d; }
 .dot.poor svg { filter: drop-shadow(0 0 4px rgba(255, 91, 77, .4)); }
 @media (prefers-reduced-motion: reduce) { .dot { transition: none; } }
+/* The singing finch (the bar's light, the phone's bird button, the sheet's heading): its notes say the connection too,
+   three for good, two for slow, one for poor, for anyone who can't tell the colours apart. */
+.finch { fill: currentColor; }
+.finch .beak { fill: #fff3df; }
+.finch .eye { fill: #0d1015; }
+.finch .shade { fill: #000; fill-opacity: .28; }
+.finch .breast { fill: #fff; fill-opacity: .22; }
+.finch .song { fill: none; stroke: currentColor; stroke-width: 4.6; stroke-linecap: round; transition: stroke .4s; }
+.fair .finch .song-3, .poor .finch .song-2, .poor .finch .song-3 { stroke: rgba(255, 255, 255, .2); }
+@media (prefers-reduced-motion: reduce) { .finch .song { transition: none; } }
 .tb-btn {
   flex: none; display: inline-grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 10px;
   background: transparent; color: inherit; cursor: pointer; font: inherit;
@@ -570,7 +580,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 }
 .bird-fab[hidden] { display: none; }
 .bird-fab svg, .panel-conn-bird svg { width: 100%; height: 100%; fill: currentColor; }
-.bird-fab svg { width: 36px; height: 36px; filter: drop-shadow(0 0 5px currentColor); }
+.bird-fab svg { width: 42px; height: 20px; filter: drop-shadow(0 0 5px currentColor); }
 .bird-fab .beak, .panel-conn-bird .beak { fill: #fff3df; }
 .bird-fab .eye, .panel-conn-bird .eye { fill: #0d1015; }
 .bird-fab.fair, .panel-conn.fair { color: #facc15; }
@@ -583,7 +593,7 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 /* In the sheet, on a phone: which Mac, how the connection is, and big buttons for the everyday things. */
 .panel-conn { display: flex; align-items: center; gap: 12px; margin: 0; color: #4ade80; }
 .panel-conn[hidden] { display: none; }
-.panel-conn-bird { flex: none; display: inline-flex; width: 38px; height: 38px; }
+.panel-conn-bird { flex: none; display: inline-flex; width: 48px; height: 22px; }
 .panel-conn > span:last-child { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; font-size: .86rem; font-weight: 600; }
 .panel-conn b { color: #eef2f8; font-size: 1.02rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
@@ -666,7 +676,7 @@ body.connect .brand img, body.connect .install img { border-radius: 23%; box-sha
 }
 .intro-art { width: 64px; height: 64px; border-radius: 18px; background: #1e232c; color: #2dd4bf; display: grid; place-items: center; }
 .intro-art.bird { color: #4ade80; }
-.intro-art.bird svg { width: 44px; height: 44px; fill: currentColor; filter: drop-shadow(0 0 5px rgba(74, 222, 128, .4)); }
+.intro-art.bird svg { width: 54px; height: 25px; fill: currentColor; filter: drop-shadow(0 0 5px rgba(74, 222, 128, .4)); }
 .intro-art .beak { fill: #fff3df; }
 .intro-art .eye { fill: #0d1015; }
 .intro-card h2 { margin: 4px 0 0; font-size: 1.3rem; line-height: 1.25; }

@@ -1,15 +1,17 @@
-// The menu bar icon, drawn in code from the same shapes as site/img/icon.svg: a screen with a bird perched on top.
-// It is a template image, so macOS tints it to match a light or dark menu bar. While a viewer is connected the
-// screen is drawn "on" (filled), so a glance at the menu bar shows someone is watching.
+// The menu bar icon, drawn in code from the same shapes as site/img/icon.svg: the singing finch (its tail a little
+// shorter, to fit the menu bar). It is a template image, so macOS tints it to match a light or dark menu bar. While a
+// viewer is connected the bird sings: its beak opens and its three notes show, so a glance at the menu bar says someone
+// is watching. Quiet, it is just the bird.
 import AppKit
 
 enum MenuIcon {
     enum Style { case idle, connected }
 
-    static let size = NSSize(width: 18, height: 18)
+    /// The quiet bird is narrower; the singing one is wider by its notes.
+    static func size(_ style: Style) -> NSSize { NSSize(width: style == .connected ? 25 : 20, height: 18) }
 
     static func image(_ style: Style) -> NSImage {
-        let img = NSImage(size: size, flipped: true) { rect in
+        let img = NSImage(size: size(style), flipped: true) { rect in
             draw(style, in: rect)
             return true
         }
@@ -18,43 +20,52 @@ enum MenuIcon {
         return img
     }
 
-    /// Draws in the SVG's 64-unit coordinates. The artwork spans x 9–55, y 10–54 there; fit that to the rect.
+    /// Draws in the SVG drawing's units (y down). The bird spans x 20–102, y 13–57 there, its notes out to x 119.
     private static func draw(_ style: Style, in rect: NSRect) {
-        let scale = min(rect.width / 46, rect.height / 44)
+        let scale: CGFloat = 0.244
         let t = NSAffineTransform()
-        t.translateX(by: rect.midX - 32 * scale, yBy: rect.midY - 32.2 * scale)
+        t.translateX(by: rect.minX + 0.5 - 20 * scale, yBy: rect.midY - 35 * scale)
         t.scale(by: scale)
         t.concat()
         NSColor.black.set()
+        let p = { (x: CGFloat, y: CGFloat) in NSPoint(x: x, y: y) }
 
-        // The screen.
-        let screen = NSBezierPath(roundedRect: NSRect(x: 11, y: 25, width: 42, height: 27), xRadius: 4.5, yRadius: 4.5)
-        screen.lineWidth = 4
-        screen.stroke()
-        // Its chin.
-        let chin = NSBezierPath()
-        chin.move(to: NSPoint(x: 25, y: 52))
-        chin.line(to: NSPoint(x: 39, y: 52))
-        chin.lineWidth = 4
-        chin.lineCapStyle = .round
-        chin.stroke()
-        if style == .connected {
-            // The screen lit up, leaving a gap inside the frame so the outline still reads at 16 px.
-            NSBezierPath(roundedRect: NSRect(x: 16, y: 30, width: 32, height: 17), xRadius: 1.5, yRadius: 1.5).fill()
-        }
-
-        // The bird: tail, body, head, beak.
+        // Tail.
         let tail = NSBezierPath()
-        tail.move(to: NSPoint(x: 31.5, y: 18.5)); tail.line(to: NSPoint(x: 25, y: 15.5)); tail.line(to: NSPoint(x: 27.6, y: 21.9))
+        tail.move(to: p(52, 40)); tail.line(to: p(22, 47)); tail.line(to: p(24.5, 50.5)); tail.line(to: p(21, 53)); tail.line(to: p(50, 48))
         tail.close(); tail.fill()
-        NSBezierPath(ovalIn: NSRect(x: 38.5 - 7.6, y: 19.6 - 5.6, width: 15.2, height: 11.2)).fill()
-        NSBezierPath(ovalIn: NSRect(x: 44.2 - 4.3, y: 14.6 - 4.3, width: 8.6, height: 8.6)).fill()
+        // Body and head.
+        let body = NSBezierPath()
+        body.move(to: p(92, 24))
+        body.curve(to: p(77, 14), controlPoint1: p(90, 17), controlPoint2: p(83, 13))
+        body.curve(to: p(62, 26), controlPoint1: p(70, 15), controlPoint2: p(66, 20))
+        body.curve(to: p(44, 41.6), controlPoint1: p(56, 33), controlPoint2: p(50, 37))
+        body.curve(to: p(64, 56.6), controlPoint1: p(47, 49.6), controlPoint2: p(56, 56.6))
+        body.curve(to: p(90, 37.6), controlPoint1: p(76, 55.6), controlPoint2: p(86, 47.6))
+        body.curve(to: p(92, 29.6), controlPoint1: p(91, 34.6), controlPoint2: p(92, 31.6))
+        body.close(); body.fill()
+        // Beak: shut, or open in song.
         let beak = NSBezierPath()
-        beak.move(to: NSPoint(x: 47.8, y: 13.2)); beak.line(to: NSPoint(x: 52, y: 14.6)); beak.line(to: NSPoint(x: 47.8, y: 16))
-        beak.close(); beak.fill()
+        if style == .connected {
+            beak.move(to: p(91, 21.5)); beak.line(to: p(101.5, 19)); beak.line(to: p(92, 26)); beak.close()
+            beak.move(to: p(92, 27)); beak.line(to: p(100.5, 31.5)); beak.line(to: p(91, 30.5)); beak.close()
+        } else {
+            beak.move(to: p(91, 22)); beak.line(to: p(101, 26.5)); beak.line(to: p(91, 31)); beak.close()
+        }
+        beak.fill()
+        // The notes.
+        if style == .connected {
+            for r: CGFloat in [9, 16, 23] {
+                let note = NSBezierPath()
+                note.appendArc(withCenter: p(99, 26), radius: r, startAngle: -40, endAngle: 40, clockwise: false)
+                note.lineWidth = 5
+                note.lineCapStyle = .round
+                note.stroke()
+            }
+        }
         // The eye is a hole.
         NSGraphicsContext.current?.compositingOperation = .destinationOut
-        NSBezierPath(ovalIn: NSRect(x: 45.2 - 1.3, y: 13.9 - 1.3, width: 2.6, height: 2.6)).fill()
+        NSBezierPath(ovalIn: NSRect(x: 83 - 3.4, y: 22 - 3.4, width: 6.8, height: 6.8)).fill()
         NSGraphicsContext.current?.compositingOperation = .sourceOver
     }
 
@@ -64,23 +75,24 @@ enum MenuIcon {
         for (style, name) in [(Style.idle, "idle"), (.connected, "connected")] {
             for scale in [1, 2, 4] {
                 for (bg, fg, tone) in [(NSColor.white, NSColor.black, "light"), (NSColor(white: 0.15, alpha: 1), NSColor.white, "dark")] {
-                    let px = Int(size.width) * scale
-                    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px + 8 * scale, pixelsHigh: px + 4 * scale,
+                    let sz = size(style)
+                    let px = Int(sz.width) * scale
+                    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px + 8 * scale, pixelsHigh: Int(sz.height) * scale + 4 * scale,
                                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { continue }
-                    rep.size = NSSize(width: size.width + 8, height: size.height + 4)
+                    rep.size = NSSize(width: sz.width + 8, height: sz.height + 4)
                     NSGraphicsContext.saveGraphicsState()
                     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
                     bg.setFill()
                     NSRect(origin: .zero, size: rep.size).fill()
                     // Tint the template the way the menu bar does: fill with the colour, masked by the icon.
-                    let tinted = NSImage(size: size, flipped: false) { r in
+                    let tinted = NSImage(size: sz, flipped: false) { r in
                         image(style).draw(in: r)
                         fg.set()
                         r.fill(using: .sourceAtop)
                         return true
                     }
-                    tinted.draw(in: NSRect(x: 4, y: 2, width: size.width, height: size.height))
+                    tinted.draw(in: NSRect(x: 4, y: 2, width: sz.width, height: sz.height))
                     NSGraphicsContext.restoreGraphicsState()
                     let path = (dir as NSString).appendingPathComponent("menu-\(name)-\(tone)@\(scale)x.png")
                     try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))

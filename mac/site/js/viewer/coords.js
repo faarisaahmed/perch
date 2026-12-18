@@ -43,12 +43,23 @@ export function shownScale(width, height, videoWidth, videoHeight, shape = 'fit'
   return videoWidth > 0 && videoHeight > 0 ? [r.width / videoWidth, r.height / videoHeight] : [1, 1];
 }
 
+// The last page pixels at each side of the picture that are the Mac's very edge (toDisplay's edgePx).
+export const EDGE_PX = 2;
+// A Chromebook whose shelf hides itself shows it when the pointer touches the bottom of the screen: the same move that
+// brings up the Mac's Dock, so both came up (the owner, December 2026). There the Mac's bottom edge starts this far
+// above the picture's: the Dock is on its way before the pointer reaches the Chromebook's own edge. (What it costs: the
+// Mac's last few rows of pixels, under the Dock's icons, can't be pointed at one by one.)
+export const CHROMEBOOK_BOTTOM_PX = 18;
+export const edgesFor = (ua = '') => (/\bCrOS\b/.test(ua)
+  ? { left: EDGE_PX, right: EDGE_PX, top: EDGE_PX, bottom: CHROMEBOOK_BOTTOM_PX } : EDGE_PX);
+
 // Page pixels → display coordinates. `box` is the untransformed box ({left, top, width, height}, what
 // getBoundingClientRect() gives for the element that holds the zoomed wrapper), `view` the local zoom and pan.
 // Returns {x, y, inside}: x and y are clamped to 0..1 so a drag that leaves the picture still ends on the edge.
 // `edgePx`: within this many page pixels of the picture's edge counts as the edge itself. The page's pointer can't go
 // past the last row of pixels, which (with the Mac's screen shrunk to fit) is a little short of the Mac's last row, so
 // the Dock or a full-screen app's menu bar, which wait for the pointer at the very edge, would never come.
+// A number for every side, or {left, right, top, bottom} (pointer.js edgesFor: a Chromebook's bottom edge is wider).
 // `layout`: the picture's shape and, for "fill", where it has slid to ({shape, pan}).
 export function toDisplay(clientX, clientY, box, videoWidth, videoHeight, view = IDENTITY, edgePx = 0, layout = FIT) {
   const localX = (clientX - box.left - view.x) / view.scale;
@@ -57,11 +68,12 @@ export function toDisplay(clientX, clientY, box, videoWidth, videoHeight, view =
   let nx = pic.width > 0 ? (localX - pic.x) / pic.width : 0;
   let ny = pic.height > 0 ? (localY - pic.y) / pic.height : 0;
   const inside = nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1;
-  if (edgePx > 0 && pic.width > 0 && pic.height > 0) {
+  const e = typeof edgePx === 'number' ? { left: edgePx, right: edgePx, top: edgePx, bottom: edgePx } : (edgePx ?? {});
+  if (pic.width > 0 && pic.height > 0) {
     // The edge the pointer can reach is the window's when the picture is bigger than it ("fill").
-    const ex = edgePx / (Math.min(pic.width, box.width) * view.scale), ey = edgePx / (Math.min(pic.height, box.height) * view.scale);
-    if (nx < ex) nx = 0; else if (nx > 1 - ex) nx = 1;
-    if (ny < ey) ny = 0; else if (ny > 1 - ey) ny = 1;
+    const across = Math.min(pic.width, box.width) * view.scale, down = Math.min(pic.height, box.height) * view.scale;
+    if (e.left > 0 && nx < e.left / across) nx = 0; else if (e.right > 0 && nx > 1 - e.right / across) nx = 1;
+    if (e.top > 0 && ny < e.top / down) ny = 0; else if (e.bottom > 0 && ny > 1 - e.bottom / down) ny = 1;
   }
   return { x: round(clamp(nx, 0, 1)), y: round(clamp(ny, 0, 1)), inside };
 }
