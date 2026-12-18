@@ -511,7 +511,7 @@ export class WsMediaSender {
     this.stallAt = -Infinity; // and when one last came after a wait of STALL_MS or more (stalled)
     this.rtts = [];         // [time, ms] over the last RTT window, for the shortest
     this.counters = { since: now(), bytes: 0, frames: 0 };
-    this.totals = { videoFrames: 0, dropped: 0, keyframes: 0, audioPackets: 0, audioDropped: 0 };
+    this.totals = { videoFrames: 0, encoded: 0, dropped: 0, keyframes: 0, audioPackets: 0, audioDropped: 0 };
     this.soundLate = false; // sound is being dropped because the picture is too far behind (SOUND_LATE_MS)
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
@@ -599,6 +599,7 @@ export class WsMediaSender {
 
   pushVideo({ keyframe, ptsUs, data }) {
     if (!this.enabled) return;
+    this.totals.encoded++; // sent or not: see Session._seen
     const t = this.now();
     if (this.peer.bufferedAmount > this._maxQueued || this._behindMs(t) > MAX_BEHIND_MS || this._beforeFirstAck(data.length)) {
       // The link can't keep up: drop this frame, and start again from a keyframe once the queue has drained. Not

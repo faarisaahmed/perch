@@ -609,9 +609,16 @@ export class Session {
     const jb = n(msg.jb, 1e5), dec = n(msg.dec, 1e5), ping = n(msg.ping, 1e5), secs = n(msg.s, 3600);
     const parts = [`${fps} fps${w && h ? ` at ${w}x${h}` : ''}, ${kbps} kbit/s`];
     // How many left here in the same stretch: fewer shown than sent is the link or the viewer, few sent is this side.
-    const sent = this.media?.totals?.videoFrames, was = this.sentAtSeen;
-    if (sent !== undefined) this.sentAtSeen = { t, sent };
-    if (was && t > was.t && sent >= was.sent) parts.push(`${((sent - was.sent) * 1000 / (t - was.t)).toFixed(1)} sent a second`);
+    // And how many the encoder gave: more given than sent is frames dropped on this side because the link was behind
+    // (the relay's catch-up, the pacer's); as many given as sent, and no word from the app about the encoder throwing
+    // pictures away, is a screen that changed only that often (a 30 fps video, December 2026).
+    const sent = this.media?.totals?.videoFrames, encoded = this.media?.totals?.encoded, was = this.sentAtSeen;
+    if (sent !== undefined) this.sentAtSeen = { t, sent, encoded };
+    if (was && t > was.t && sent >= was.sent) {
+      const rate = n => (n * 1000 / (t - was.t)).toFixed(1);
+      const notSent = encoded !== undefined && was.encoded !== undefined ? (encoded - was.encoded) - (sent - was.sent) : 0;
+      parts.push(`${rate(sent - was.sent)} sent a second${notSent * 1000 / (t - was.t) >= 0.5 ? ` of ${rate(encoded - was.encoded)} encoded` : ''}`);
+    }
     if (loss !== null) parts.push(`loss ${loss}%`);
     if (fz !== null) parts.push(`${fz} freeze${fz === 1 ? '' : 's'}${fz && fzMs !== null ? ` (${(fzMs / 1000).toFixed(1)} s)` : ''}`);
     const still = this.pauses?.take();

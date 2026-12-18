@@ -1446,6 +1446,24 @@ test('the line about what the viewer showed says how many frames were sent in th
   ]);
 });
 
+test('the line about what the viewer showed says how many frames the encoder gave, when some were not sent', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const lines = [];
+  const s = { now: () => 0, log: { info: m => lines.push(m) }, media: { totals: { videoFrames: 0, encoded: 0 } } };
+  const seen = (t, frames, encoded, fps) => {
+    s.now = () => t; s.media.totals.videoFrames = frames; s.media.totals.encoded = encoded;
+    Session.prototype._seen.call(s, { t: 'seen', s: 20, fps, kbps: 900 });
+  };
+  seen(0, 0, 0, 30);
+  seen(20000, 660, 1200, 33);  // 540 dropped on this side
+  seen(40000, 1320, 1865, 33); // 5 not sent in 20 s: under one every two seconds, not worth a word
+  assert.deepEqual(lines, [
+    'viewer showed (20 s): 30 fps, 900 kbit/s',
+    'viewer showed (20 s): 33 fps, 900 kbit/s, 33.0 sent a second of 60.0 encoded',
+    'viewer showed (20 s): 33 fps, 900 kbit/s, 33.0 sent a second',
+  ]);
+});
+
 test('pauses in the screen itself are told apart from freezes', async () => {
   const { Session } = await import('../src/session.mjs');
   const { ScreenPauses } = await import('../src/media.mjs');

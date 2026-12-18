@@ -915,6 +915,7 @@ test('sender: nothing before start, waits for a keyframe, throttles keyframe req
   await new Promise(r => setTimeout(r, 50));
   assert.ok(video.sent.length > 0);
   assert.ok(video.sent.at(-1).header.marker);
+  assert.deepEqual([m.totals.encoded, m.totals.videoFrames], [3, 1], 'frames skipped before a keyframe are counted as encoded, not sent');
   const seqs = video.sent.map(p => p.header.sequenceNumber);
   assert.ok(seqs.every((s, i) => i === 0 || s === ((seqs[i - 1] + 1) & 0xffff)), 'sequence numbers follow on');
   m.pushAudio({ ptsUs: 1000000, data: Buffer.alloc(80) });

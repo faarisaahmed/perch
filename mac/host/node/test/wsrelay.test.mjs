@@ -322,6 +322,7 @@ test('media over the relay: frames go whole, and a backed-up link drops frames, 
   t += 600;
   for (let i = 0; i < 5; i++) media.pushVideo(frame(false));
   assert.equal(media.totals.dropped, 5);
+  assert.equal(media.totals.encoded, 8, 'every frame the encoder gave is counted: skipped before the keyframe, sent or dropped');
   assert.equal(keyframes.length, 1, 'no keyframe asked for while backed up');
   media._judge();
   assert.ok(media.bitrate.target < before, `bitrate came down (${before} → ${media.bitrate.target})`);

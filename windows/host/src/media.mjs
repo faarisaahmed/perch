@@ -1192,7 +1192,8 @@ export class MediaSender {
     this.vseq = randomU16();
     this.aseq = randomU16();
     this.counters = { since: now(), bytes: 0, frames: 0 };
-    this.totals = { videoPackets: 0, videoFrames: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
+    // encoded: every frame the encoder gave while sending, sent or not (dropped by the pacer, or before a keyframe).
+    this.totals = { videoPackets: 0, videoFrames: 0, encoded: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
     this.asked = { t: now(), n: 0, sent: 0 }; // see _judgeAsked
     this.recentResendBytes = 0;
     // werift sends a packet again each time it is asked for, however often and however full the link: they all go through
@@ -1321,6 +1322,7 @@ export class MediaSender {
 
   pushVideo({ keyframe, ptsUs, data }) {
     if (!this.enabled) return;
+    this.totals.encoded++;
     if (this.waitingForKeyframe) {
       // Frames before the first keyframe (or after a drop) can't be decoded; skip them and ask again.
       if (!keyframe) { this.askKeyframe('waiting for a keyframe'); return; }
