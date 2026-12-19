@@ -250,11 +250,13 @@ test('Control Center: every flow in a real browser', { skip: !existsSync(CHROME)
   await opaque.ready;
   const { controller, mock } = await createMockController({ test: true });
   let srv = await startSetupServer({ controller });
-  const chrome = await launchChrome();
+  // Put away even if Chrome fails to start: otherwise what was started before it keeps the test file running.
+  let chrome = null;
   t.after(async () => {
-    await chrome.close().catch(() => {});
+    await chrome?.close().catch(() => {});
     await srv.close().catch(() => {});
   });
+  chrome = await launchChrome();
 
   const base = `http://127.0.0.1:${srv.port}`;
   const tab = await openPage(chrome, base);
@@ -1130,14 +1132,17 @@ async function startRealHost(brokerUrl) {
 }
 
 test('Control Center against the real host process', { skip: !existsSync(CHROME) && 'Google Chrome is not installed', timeout: 120_000 }, async (t) => {
-  const broker = await startBroker();
-  const host = await startRealHost(broker.url);
-  const chrome = await launchChrome();
+  // Each thing is put away even if a later one fails to start: a Chrome slow to launch on a busy CI machine left the
+  // host process and the broker running, and the test file never ended (36 minutes, until the job's time ran out).
+  let broker = null, host = null, chrome = null;
   t.after(async () => {
-    await chrome.close().catch(() => {});
-    await host.stop().catch(() => {});
-    await broker.close().catch(() => {});
+    await chrome?.close().catch(() => {});
+    await host?.stop().catch(() => {});
+    await broker?.close().catch(() => {});
   });
+  broker = await startBroker();
+  host = await startRealHost(broker.url);
+  chrome = await launchChrome();
   const tab = await openPage(chrome, host.base);
   const { page } = tab;
   const state = async () => (await fetch(`${host.base}/api/state`, { headers: { 'X-Roost-Key': host.key } })).json();
@@ -1317,11 +1322,13 @@ test('Control Center against the real host process', { skip: !existsSync(CHROME)
 test('Control Center: the setup guide, one step at a time', { skip: !existsSync(CHROME) && 'Google Chrome is not installed', timeout: 120_000 }, async (t) => {
   const { controller, mock } = await createMockController({ test: true });
   const srv = await startSetupServer({ controller });
-  const chrome = await launchChrome();
+  // Put away even if Chrome fails to start: otherwise what was started before it keeps the test file running.
+  let chrome = null;
   t.after(async () => {
-    await chrome.close().catch(() => {});
+    await chrome?.close().catch(() => {});
     await srv.close().catch(() => {});
   });
+  chrome = await launchChrome();
   const tab = await openPage(chrome, `http://127.0.0.1:${srv.port}`);
   const { page } = tab;
   const step = () => evaluate(page, `document.querySelector('#setup .wiz-step:not([hidden])').dataset.step`);
@@ -1392,11 +1399,13 @@ test('Control Center: the setup guide, one step at a time', { skip: !existsSync(
 test('Control Center: the setup guide can skip the authenticator app', { skip: !existsSync(CHROME) && 'Google Chrome is not installed', timeout: 120_000 }, async (t) => {
   const { controller, mock } = await createMockController({ test: true });
   const srv = await startSetupServer({ controller });
-  const chrome = await launchChrome();
+  // Put away even if Chrome fails to start: otherwise what was started before it keeps the test file running.
+  let chrome = null;
   t.after(async () => {
-    await chrome.close().catch(() => {});
+    await chrome?.close().catch(() => {});
     await srv.close().catch(() => {});
   });
+  chrome = await launchChrome();
   const tab = await openPage(chrome, `http://127.0.0.1:${srv.port}`);
   const { page } = tab;
   const step = () => evaluate(page, `document.querySelector('#setup .wiz-step:not([hidden])').dataset.step`);

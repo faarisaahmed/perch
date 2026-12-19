@@ -246,11 +246,13 @@ test('Setup page: every step in a real browser', { skip: !existsSync(CHROME) && 
   await opaque.ready;
   const { controller, mock } = await createMockController({ test: true });
   let srv = await startSetupServer({ controller });
-  const chrome = await launchChrome();
+  // Put away even if Chrome fails to start: otherwise what was started before it keeps the test file running.
+  let chrome = null;
   t.after(async () => {
-    await chrome.close().catch(() => {});
+    await chrome?.close().catch(() => {});
     await srv.close().catch(() => {});
   });
+  chrome = await launchChrome();
 
   const base = `http://127.0.0.1:${srv.port}`;
   const tab = await openPage(chrome, base);
@@ -861,14 +863,17 @@ async function startRealHost(brokerUrl) {
 }
 
 test('Setup page against the real host process', { skip: !existsSync(CHROME) && 'Google Chrome is not installed', timeout: 120_000 }, async (t) => {
-  const broker = await startBroker();
-  const host = await startRealHost(broker.url);
-  const chrome = await launchChrome();
+  // Each thing is put away even if a later one fails to start: otherwise what was started before keeps the test
+  // file running until the CI job's time runs out (it happened to Roost's copy of this test).
+  let broker = null, host = null, chrome = null;
   t.after(async () => {
-    await chrome.close().catch(() => {});
-    await host.stop().catch(() => {});
-    await broker.close().catch(() => {});
+    await chrome?.close().catch(() => {});
+    await host?.stop().catch(() => {});
+    await broker?.close().catch(() => {});
   });
+  broker = await startBroker();
+  host = await startRealHost(broker.url);
+  chrome = await launchChrome();
   const tab = await openPage(chrome, host.base);
   const { page } = tab;
   const state = async () => (await fetch(`${host.base}/api/state`, { headers: { 'X-Perch-Key': host.key } })).json();
