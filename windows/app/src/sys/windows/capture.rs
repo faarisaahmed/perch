@@ -20,13 +20,22 @@ pub fn source(d: &DisplayInfo) -> Result<Box<dyn VideoSource>, String> {
     follow_input_desktop();
     let (device, rect) = screens::device_name(d.id).ok_or("That display is no longer connected.")?;
     match Duplication::new(&device, rect) {
-        Ok(s) => Ok(Box::new(s)),
+        Ok(s) => { *FALLBACK_SAID.lock().unwrap_or_else(|e| e.into_inner()) = None; Ok(Box::new(s)) }
         Err(e) => {
-            crate::info!("Desktop Duplication isn't available for {device} ({e}); using GDI capture");
+            // On the lock screen this is retried every few hundred milliseconds: say it once, until it changes.
+            let said = format!("{device} ({e})");
+            let mut last = FALLBACK_SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_deref() != Some(said.as_str()) {
+                crate::info!("Desktop Duplication isn't available for {said}; using GDI capture (said once until it changes)");
+                *last = Some(said);
+            }
             Ok(Box::new(GdiSource::new(rect)))
         }
     }
 }
+
+/// The last "Desktop Duplication isn't available" said, so the same one isn't said again and again.
+static FALLBACK_SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Self-test, reported: on this PC's main display at its own size, the first picture's GPU copy wait, then reading
 /// out and converting the same picture 20 times (the static CI desktop sends one picture).

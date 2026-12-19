@@ -80,8 +80,21 @@ fn flush(inputs: &mut Vec<INPUT>) {
     if inputs.is_empty() { return; }
     let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
     if (sent as usize) < inputs.len() {
-        // Usually UIPI: the window under the pointer belongs to an app running as administrator.
-        crate::log::write("WARN", "input", &format!("Windows took {sent} of {} input events (an administrator app is in front?)", inputs.len()));
+        // Usually UIPI: the window under the pointer belongs to an app running as administrator, or the PC is on its
+        // lock screen. Every key and pointer move fails then, so say it at most every 10 seconds, with a count.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST_MS: AtomicU64 = AtomicU64::new(0);
+        static HELD: AtomicU64 = AtomicU64::new(0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let last = LAST_MS.load(Ordering::Relaxed);
+        if last == 0 || now.saturating_sub(last) >= 10_000 {
+            LAST_MS.store(now, Ordering::Relaxed);
+            let held = HELD.swap(0, Ordering::Relaxed);
+            let more = if held > 0 { format!("; {held} more times since the last report") } else { String::new() };
+            crate::log::write("WARN", "input", &format!("Windows took {sent} of {} input events (the lock screen, or an administrator app in front?){more}", inputs.len()));
+        } else {
+            HELD.fetch_add(1, Ordering::Relaxed);
+        }
     }
     inputs.clear();
 }
