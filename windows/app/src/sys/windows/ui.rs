@@ -9,6 +9,7 @@ use crate::jsonv::{self, Obj};
 use crate::options::{paths, Options};
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -200,6 +201,9 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_SEAL => { seal(wp.0 != 0); LRESULT(0) }
         WM_REMOVE_TRAY => {
             hide_panel();
+            TRAY_WANTED.store(false, Ordering::Relaxed);
+            TRAY_SHOWN.store(false, Ordering::Relaxed);
+            unsafe { let _ = KillTimer(Some(h), TRAY_TIMER); }
             let nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: TRAY_ID, ..Default::default() };
             unsafe { let _ = Shell_NotifyIconW(NIM_DELETE, &nid); }
             LRESULT(0)
@@ -219,7 +223,11 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_SETTINGCHANGE => { theme_changed(); LRESULT(0) }
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => { if wp.0 != 0 { send(AppMsg::Quit); } LRESULT(0) }
-        m if m == taskbar_created() => { add_tray(h); LRESULT(0) }
+        // Explorer started again (or only now): its tray is new and empty.
+        m if m == taskbar_created() => {
+            if TRAY_WANTED.load(Ordering::Relaxed) { TRAY_SHOWN.store(false, Ordering::Relaxed); TRAY_TRIES.store(0, Ordering::Relaxed); add_tray(h); }
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
     }
 }
@@ -253,12 +261,42 @@ fn add_tray(h: HWND) {
         ..Default::default()
     };
     copy_wide(&mut nid.szTip, "Roost — starting…");
+    TRAY_WANTED.store(true, Ordering::Relaxed);
+    // Just after sign-in the taskbar may not take icons yet: Shell_NotifyIcon times out and fails. It sometimes
+    // adds the icon anyway a moment later, and then adding it again fails too, so a failed add is checked with
+    // a modify, which works only if the icon is there.
+    let shown = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() };
+    if !shown { retry_tray(h); return; }
+    let tries = TRAY_TRIES.swap(0, Ordering::Relaxed);
+    if tries > 0 { info!("tray icon added after {tries} more tries"); }
+    TRAY_SHOWN.store(true, Ordering::Relaxed);
     unsafe {
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        let _ = KillTimer(Some(h), TRAY_TIMER);
         nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
     }
     refresh_tray(h);
+}
+
+/// Whether the tray should have Roost's icon, whether it has, and how often adding it has failed in a row.
+static TRAY_WANTED: AtomicBool = AtomicBool::new(false);
+static TRAY_SHOWN: AtomicBool = AtomicBool::new(false);
+static TRAY_TRIES: AtomicU32 = AtomicU32::new(0);
+const TRAY_TIMER: usize = 78;
+/// Try every 2 seconds, for 5 minutes; after that only Explorer's TaskbarCreated brings the icon back.
+const TRAY_RETRY_MS: u32 = 2000;
+const TRAY_MAX_TRIES: u32 = 150;
+
+fn retry_tray(h: HWND) {
+    let n = TRAY_TRIES.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 { warn!("tray icon not added (the taskbar isn't ready?); trying again every {} s", TRAY_RETRY_MS / 1000); }
+    if n > TRAY_MAX_TRIES { warn!("tray icon still not added after {n} tries; waiting for the taskbar to start again"); return; }
+    unsafe { let _ = SetTimer(Some(h), TRAY_TIMER, TRAY_RETRY_MS, Some(tray_timer)); }
+}
+
+unsafe extern "system" fn tray_timer(h: HWND, _: u32, id: usize, _: u32) {
+    unsafe { let _ = KillTimer(Some(h), id); }
+    if TRAY_WANTED.load(Ordering::Relaxed) && !TRAY_SHOWN.load(Ordering::Relaxed) { add_tray(h); }
 }
 
 fn refresh_tray(h: HWND) {
