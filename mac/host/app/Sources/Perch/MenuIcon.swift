@@ -7,8 +7,10 @@ import AppKit
 enum MenuIcon {
     enum Style { case idle, connected }
 
-    /// The quiet bird is narrower; the singing one is wider by its notes.
-    static func size(_ style: Style) -> NSSize { NSSize(width: style == .connected ? 25 : 20, height: 18) }
+    /// The quiet bird is narrower; the singing one is wider by its notes. Each is the drawing's width and half a point
+    /// (draw() starts the tail half a point in): the shut beak reaches x 101 (20.3 pt), the outer note's round end
+    /// x 124.5 (26.0 pt). At 20 and 25 the beak's tip and the outer note were cut off on the right.
+    static func size(_ style: Style) -> NSSize { NSSize(width: style == .connected ? 27 : 21, height: 18) }
 
     static func image(_ style: Style) -> NSImage {
         let img = NSImage(size: size(style), flipped: true) { rect in
@@ -20,7 +22,7 @@ enum MenuIcon {
         return img
     }
 
-    /// Draws in the SVG drawing's units (y down). The bird spans x 20–102, y 13–57 there, its notes out to x 119.
+    /// Draws in the SVG drawing's units (y down). The bird spans x 20–102, y 13–57 there, its notes out to x 124.5.
     private static func draw(_ style: Style, in rect: NSRect) {
         let scale: CGFloat = 0.244
         let t = NSAffineTransform()
