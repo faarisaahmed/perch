@@ -1,11 +1,16 @@
 # Publishes the website to https://just-rice.github.io/perch/ whenever it changes on main: Perch's (mac/site/) at
-# /perch/ and Roost's, for Windows (windows/site/), at /perch/windows/.
+# /perch/ and Roost's, for Windows (windows/site/), at /perch/windows/. Also after each release, so the download
+# buttons point at the newest installers: Perch.dmg and Perch-Intel.dmg from Perch's latest release, and
+# Roost-Setup.exe from Roost's.
 name: Pages
 
 on:
   push:
     branches: [main]
     paths: ['mac/site/**', 'windows/site/**', '.github/workflows/pages.yml']
+  workflow_run:
+    workflows: ['Release', 'Windows release']
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -19,6 +24,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -31,6 +37,30 @@ jobs:
           mkdir -p _site/windows
           cp -R mac/site/. _site/
           cp -R windows/site/. _site/windows/
+      # In the code the buttons open the releases page, which always works. Here, once a release has the installer,
+      # each points straight at its file.
+      - name: Point the download buttons at the newest installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/${{ github.repository }}/releases"
+          mac="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '[.assets[].name] | join(" ")' || true)"
+          if [[ " $mac " == *" Perch.dmg "* && " $mac " == *" Perch-Intel.dmg "* ]]; then
+            sed -i -E "s#id=\"dlMac\" href=\"[^\"]*\"#id=\"dlMac\" href=\"$base/latest/download/Perch.dmg\"#;
+                       s#id=\"dlMacIntel\" href=\"[^\"]*\"#id=\"dlMacIntel\" href=\"$base/latest/download/Perch-Intel.dmg\"#" _site/index.html
+            echo "Mac: Perch.dmg"
+          else
+            echo "Mac: the latest release has no Perch.dmg yet; the button opens the releases page"
+          fi
+          win="$(gh api "repos/${{ github.repository }}/releases?per_page=50" --jq '[.[] | select((.tag_name | startswith("windows-v")) and (.draft | not) and (.prerelease | not))][0].assets[]? | select(.name == "Roost-Setup.exe") | .browser_download_url' || true)"
+          if [[ "$win" == https://github.com/* ]]; then
+            sed -i -E "s#id=\"dlWin\" href=\"[^\"]*\"#id=\"dlWin\" href=\"$win\"#" _site/windows/index.html
+            echo "Windows: $win"
+          else
+            echo "Windows: the latest Roost release has no Roost-Setup.exe yet; the button opens the releases page"
+          fi
+          grep -o 'id="dl[A-Za-z]*" href="[^"]*"' _site/index.html _site/windows/index.html
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site

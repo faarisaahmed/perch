@@ -1,7 +1,10 @@
 # Builds Perch.app from the code in this repository and publishes it as a GitHub release, on GitHub's own Mac.
 # Run it by pushing a tag: mac/host/scripts/set-version.sh 0.2.0, commit, `git tag v0.2.0`, `git push origin v0.2.0`.
 #
-# The release holds Perch-<version>.zip and Perch-<version>.zip.sha256, which install.sh downloads and checks.
+# The release holds Perch-<version>.zip and Perch-<version>.zip.sha256, which install.sh and Perch's own updates
+# download and check, and the disk images people download from the website: Perch.dmg (Apple silicon) and
+# Perch-Intel.dmg, with their .sha256. The disk images keep the same names in every release, so
+# https://github.com/Just-Rice/perch/releases/latest/download/Perch.dmg always gets the newest one.
 # With the PERCH_SIGNING_P12 / PERCH_SIGNING_P12_PASSWORD secrets set, the app is signed with Perch's own
 # long-lived certificate, so macOS keeps its Screen Recording and Accessibility permissions across updates.
 # Without them it is signed ad hoc (it still installs and runs; permissions then reset with each update).
@@ -100,12 +103,21 @@ jobs:
           cd "$RUNNER_TEMP/out"
           shasum -a 256 "Perch-$VERSION-intel.zip" > "Perch-$VERSION-intel.zip.sha256"
 
+      - name: Disk images to download (Perch.dmg, Perch-Intel.dmg)
+        run: |
+          host/scripts/make-dmg.sh "$RUNNER_TEMP/out/Perch.app" "$RUNNER_TEMP/out/Perch.dmg"
+          host/scripts/make-dmg.sh "$RUNNER_TEMP/out-intel/Perch.app" "$RUNNER_TEMP/out/Perch-Intel.dmg"
+          cd "$RUNNER_TEMP/out"
+          shasum -a 256 Perch.dmg > Perch.dmg.sha256
+          shasum -a 256 Perch-Intel.dmg > Perch-Intel.dmg.sha256
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP/out"
-          FILES=("Perch-$VERSION.zip" "Perch-$VERSION.zip.sha256" "Perch-$VERSION-intel.zip" "Perch-$VERSION-intel.zip.sha256")
+          FILES=("Perch-$VERSION.zip" "Perch-$VERSION.zip.sha256" "Perch-$VERSION-intel.zip" "Perch-$VERSION-intel.zip.sha256"
+                 Perch.dmg Perch.dmg.sha256 Perch-Intel.dmg Perch-Intel.dmg.sha256)
           if [ "${PRERELEASE:-0}" = 1 ]; then
             gh release create "$GITHUB_REF_NAME" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --prerelease \
               --title "Perch $VERSION (test build)" \
@@ -113,5 +125,5 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" "${FILES[@]}" \
               --repo "$GITHUB_REPOSITORY" --title "Perch $VERSION" --generate-notes \
-              --notes "Install or update: \`curl -fsSL https://just-rice.github.io/perch/install.sh | bash\`"
+              --notes "Download Perch.dmg (Perch-Intel.dmg for an Intel Mac), or install or update in Terminal: \`curl -fsSL https://just-rice.github.io/perch/install.sh | bash\`"
           fi

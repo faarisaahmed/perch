@@ -26,16 +26,25 @@ between.
 
 ## Install
 
-Open **PowerShell** (Start › type "PowerShell"), paste this line and press Enter:
+Download **Roost-Setup.exe** from the
+[latest Windows release](https://github.com/Just-Rice/perch/releases?q=windows-v&expanded=true) (or from the
+button on [the website](https://just-rice.github.io/perch/windows/)) and open it. One installer works on x64 and
+ARM64 PCs. It installs Roost for you only (in `%LOCALAPPDATA%\Programs\Roost`, no administrator prompt), adds it to
+the Start menu and to Settings › Apps, and starts it. Roost isn't signed with a paid code-signing certificate yet, so
+the first time Windows SmartScreen may show "Windows protected your PC": choose **More info**, then **Run anyway**.
+
+Or skip that screen: open **PowerShell** (Start › type "PowerShell"), paste this line and press Enter. Files fetched
+by PowerShell aren't marked as downloaded, so SmartScreen leaves them alone:
 
 ```
 irm https://just-rice.github.io/perch/windows/install.ps1 | iex
 ```
 
 It downloads the latest release for your PC's processor from this repository, checks it against its published
-checksum, installs Roost for you only (in `%LOCALAPPDATA%\Programs\Roost`, no administrator prompt) and starts it.
-Roost lives in the notification area by the clock; its **Control Center** opens in your browser and walks you
-through the rest:
+checksum, installs Roost the same way and starts it.
+
+Either way, Roost lives in the notification area by the clock; its **Control Center** opens in your browser and walks
+you through the rest:
 
 1. **Your authenticator app** (Microsoft Authenticator, Google Authenticator, 1Password, …) for the 6-digit codes.
 2. **Pairing your first device.** Scan the code the Control Center shows. Your device makes a passkey, then asks for
@@ -43,15 +52,14 @@ through the rest:
 
 After that, open [the website](https://just-rice.github.io/perch/windows/connect.html) on that device to sign in.
 
-**Why PowerShell?** Roost isn't signed with a paid code-signing certificate, so Windows SmartScreen warns about it
-when it's downloaded in a browser. Prefer the zip? Download `Roost-x.y.z-win-x64.zip` (or `-arm64`) from the
-[latest Windows release](https://github.com/Just-Rice/perch/releases?q=windows-v&expanded=true), unzip it and run `install.ps1`, or
-choose **More info › Run anyway** when SmartScreen asks.
+Prefer the zip? Download `Roost-x.y.z-win-x64.zip` (or `-arm64`) from the latest Windows release, unzip it and run
+`install.ps1`. How the installers are built, and what signing would change:
+[docs/installers.md](../docs/installers.md).
 
 **Needs:** Windows 10 version 1903 or later (2004 or later for the privacy curtain and for sound without echo), a
 recent Safari, Chrome, Edge or Firefox on the viewing device, and the PC on, awake and signed in.
 
-**Uninstall:** the Control Center's **Uninstall Roost** button, or
+**Uninstall:** the Control Center's **Uninstall Roost** button, Settings › Apps › Roost (after Roost-Setup.exe), or
 `irm https://just-rice.github.io/perch/windows/uninstall.ps1 | iex`.
 
 ## How it works

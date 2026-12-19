@@ -29,15 +29,24 @@ share (the protocol, the relay and the parts of the website that are the same), 
 
 ## Install on a Mac
 
-Open **Terminal** (Applications › Utilities), paste this line and press Return:
+Download **[Perch.dmg](https://github.com/Just-Rice/perch/releases/latest/download/Perch.dmg)** (for an Intel Mac,
+[Perch-Intel.dmg](https://github.com/Just-Rice/perch/releases/latest/download/Perch-Intel.dmg)), open it, drag Perch
+onto Applications and open it from there. The first time only, macOS stops it ("Perch Not Opened") because Perch
+isn't registered with Apple's paid developer programme yet: click **Done**, go to **System Settings › Privacy &
+Security**, scroll down and click **Open Anyway**, then **Open Anyway** again. Updates install from inside Perch and
+don't ask again.
+
+Or skip that step: open **Terminal** (Applications › Utilities), paste this line and press Return. Files fetched by
+Terminal aren't marked as downloaded, so Perch simply opens:
 
 ```
 curl -fsSL https://just-rice.github.io/perch/install.sh | bash
 ```
 
 It downloads the latest release from this repository, checks it against its published checksum, puts Perch in your
-Applications folder and opens it. Perch lives in the menu bar and opens its **Setup** page in your browser, which
-walks you through the rest:
+Applications folder and opens it.
+
+Either way, Perch lives in the menu bar and opens its **Setup** page in your browser, which walks you through the rest:
 
 1. **Two macOS permissions.** Screen & System Audio Recording (called Screen Recording before macOS 15) shows your screen and plays its sound. Accessibility
    lets Perch click and type for you.
@@ -48,10 +57,7 @@ walks you through the rest:
 After that, open [the website](https://just-rice.github.io/perch/connect.html) on that device to sign in and use your
 Mac. It also works inside an `about:blank` tab.
 
-**Why a Terminal command?** Perch isn't registered with Apple's paid developer programme, and macOS blocks
-unregistered apps downloaded in a browser. Files fetched by Terminal aren't marked that way. Prefer not to? Download
-`Perch-x.y.z.zip` from the [latest release](https://github.com/Just-Rice/perch/releases/latest), move Perch to
-Applications and open it. When macOS refuses, go to System Settings › Privacy & Security and click **Open Anyway**.
+How the installers are built, and what signing them would change: [docs/installers.md](docs/installers.md).
 
 **Needs:**
 

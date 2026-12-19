@@ -35,7 +35,7 @@ The relay also helps the two ends find each other (it is a rendezvous broker, so
 it serves the Perch website from its own address. If the Perch website or the public brokers are blocked where you
 are, use your relay's address instead:
 
-1. In Setup, **Sites that can sign in**: add `https://perch-relay.your-name.workers.dev/`.
+1. Saving the relay in Setup already adds its address to **Sites that can sign in**, on that computer only.
 2. In **Pair a device**, choose that site under **Pair it for**, make the link and open it on your device, once.
 3. From then on, sign in at `https://perch-relay.your-name.workers.dev/connect.html`.
 

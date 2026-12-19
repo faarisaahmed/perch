@@ -135,3 +135,69 @@ jobs:
         run: |
           node --test --test-concurrency=1 --test-timeout=180000 host/test/setup-browser.test.mjs \
             host/test/chrome-smoke.test.mjs tests/site/*.browser.test.mjs
+
+  # Roost-Setup.exe, built as a release builds it from this run's roost.exe for both processors, then installed
+  # silently on a clean Windows, checked, and uninstalled. Kept with this run's results, to try before a release.
+  installer:
+    needs: app
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: roost-x64
+          path: windows/ci-exe/x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: roost-arm64
+          path: windows/ci-exe/arm64
+      - run: npm ci
+        working-directory: windows/host
+      - name: Build Roost-Setup.exe
+        shell: pwsh
+        run: |
+          ./scripts/package.ps1 -Arch x64 -Exe ci-exe/x64/roost.exe
+          ./scripts/package.ps1 -Arch arm64 -Exe ci-exe/arm64/roost.exe
+          ./scripts/make-installer.ps1 -X64Dir dist/stage-x64/Roost -Arm64Dir dist/stage-arm64/Roost
+      - name: Install it silently, check what it put in place, and uninstall it
+        shell: pwsh
+        run: |
+          $version = (Get-Content host/package.json -Raw | ConvertFrom-Json).version
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Roost'
+          $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $uninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Roost_is1'
+          $p = Start-Process dist/Roost-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=setup.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content setup.log; throw "Setup exited with $($p.ExitCode)" }
+          foreach ($f in 'roost.exe', 'node\node.exe', 'host', 'install.ps1', 'uninstall.ps1', 'VERSION') {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "missing after install: $f" }
+          }
+          $inside = (Get-Content (Join-Path $app 'VERSION') -Raw).Trim()
+          if ($inside -ne $version) { throw "installed VERSION says $inside, not $version" }
+          # The x64 build on this x64 runner (the ARM64 one would not start here).
+          $exeHash = (Get-FileHash (Join-Path $app 'roost.exe')).Hash
+          if ($exeHash -ne (Get-FileHash ci-exe/x64/roost.exe).Hash) { throw 'installed roost.exe is not the x64 build' }
+          $run = (Get-Item $runKey).GetValue('Roost')
+          if ($run -ne ('"' + (Join-Path $app 'roost.exe') + '" --startup')) { throw "Run key is '$run'" }
+          $entry = Get-ItemProperty $uninstKey
+          if ($entry.DisplayVersion -ne $version) { throw "Settings > Apps shows version $($entry.DisplayVersion)" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Roost.lnk")) { throw 'no Start menu shortcut' }
+          "Installed Roost $version in $app"
+
+          $uninstaller = ($entry.UninstallString -replace '^"([^"]+)".*$', '$1')
+          Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          # The uninstaller hands over to a copy of itself in Temp, so wait for the folder to go.
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Test-Path $app) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+          if (Test-Path $app) { throw "$app is still there after uninstalling" }
+          if ((Get-Item $runKey).GetValue('Roost', $null)) { throw 'Run key still there after uninstalling' }
+          if (Test-Path $uninstKey) { throw 'still listed in Settings > Apps after uninstalling' }
+          'Uninstalled cleanly'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Roost-Setup-unsigned
+          path: windows/dist/Roost-Setup.exe
+          retention-days: 14

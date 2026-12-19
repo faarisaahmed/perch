@@ -466,3 +466,5 @@ kbd {
   .guide > li::before { left: 18px; top: 20px; }
 }
 .guide-cta { margin: -18px 0 22px; }
+/* The download button (and the guide's), on a line of their own. */
+.dl-row { margin: 6px 0 18px; }

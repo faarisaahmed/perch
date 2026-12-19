@@ -142,10 +142,36 @@ pub fn open_url(url: &str) {
 
 fn run_key_value() -> Option<String> { reg_string(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", "Roost") }
 
+// Windows' own switch for each Run entry (Settings > Apps > Startup, Task Manager's Startup tab, and the "speed up
+// your PC" tools that use them): a REG_BINARY whose first byte is odd when the entry is switched off. Then Windows
+// skips our Run entry and Roost doesn't start, while our menu said "Start with Windows" was on (a friend's PC, December
+// 2026: it worked only when Roost had been opened by hand). No value, or an even first byte, is on.
+const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+
+fn startup_blocked() -> bool {
+    unsafe {
+        let (k, v) = (HSTRING::from(APPROVED_KEY), HSTRING::from("Roost"));
+        let mut buf = [0u8; 16];
+        let mut size = buf.len() as u32;
+        RegGetValueW(HKEY_CURRENT_USER, &k, &v, RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)).is_ok()
+            && size >= 1 && buf[0] & 1 == 1
+    }
+}
+
+/// Takes away Windows' "off" for our entry, so the Run entry counts again. Only called when Roost's own setting is on.
+fn unblock_startup() -> Result<(), String> {
+    if !startup_blocked() { return Ok(()); }
+    unsafe {
+        let r = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(APPROVED_KEY), w!("Roost"));
+        if r == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND { Ok(()) } else { r.ok().map_err(|e| e.to_string()) }
+    }
+}
+
 pub fn login_item_state() -> Value {
     if elevated_task_exists() { return json!({"on": true, "status": "task"}); }
-    let on = run_key_value().is_some();
-    json!({"on": on, "status": if on { "enabled" } else { "disabled" }})
+    let run = run_key_value().is_some();
+    let on = run && !startup_blocked();
+    json!({"on": on, "status": if on { "enabled" } else if run { "blocked" } else { "disabled" }})
 }
 
 fn set_run_key(on: bool) -> Result<(), String> {
@@ -169,7 +195,9 @@ fn set_run_key(on: bool) -> Result<(), String> {
 pub fn set_login_item(on: bool) -> Value {
     // With "Control admin apps" on, the scheduled task starts Roost; the Run key stays out of the way.
     if elevated_task_exists() { return json!({"on": true, "status": "task"}); }
-    match set_run_key(on) {
+    // Roost's own setting is sent at every start, so a Roost switched off in Windows' Startup apps is put back the
+    // first time it is opened again: Start with Windows stays as the owner set it in Roost, without asking again.
+    match set_run_key(on).and_then(|()| if on { unblock_startup() } else { Ok(()) }) {
         Ok(()) => login_item_state(),
         Err(e) => { let mut s = login_item_state(); s["error"] = json!(e); s }
     }

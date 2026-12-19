@@ -150,6 +150,10 @@ section > .wrap > p.sub, section > .narrow > p.sub { color: var(--muted); margin
   background: var(--accent-soft); color: var(--accent); font-weight: 750; margin-bottom: 10px;
 }
 
+/* The download button, with which Mac it is for beside it (under it on a phone). */
+.dl-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0 18px; }
+.dl-row .fine { margin: 0; }
+
 .cmd {
   display: flex; align-items: center; gap: 10px; background: #0d1117; color: #e6edf3; border-radius: 12px;
   padding: 12px 12px 12px 16px; overflow-x: auto;

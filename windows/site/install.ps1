@@ -11,7 +11,8 @@
 #   5. closes Roost if it's running, swaps the new copy in for %LOCALAPPDATA%\Programs\Roost (the old copy is kept
 #      until the new one is in place, and put back if anything goes wrong);
 #   6. makes Roost start with Windows (the HKCU Run key), unless "Control admin apps" is on, in which case Roost's
-#      own scheduled task \Roost\Roost starts it and the Run key is left alone;
+#      own scheduled task \Roost\Roost starts it and the Run key is left alone (and, for a copy installed with
+#      Roost-Setup.exe, updates the version that Settings > Apps shows);
 #   7. starts Roost, which opens its Control Center in your browser (not for -Update, which starts it quietly).
 #
 # Files fetched by PowerShell aren't marked "downloaded from the internet" (no Mark-of-the-Web), which is why
@@ -329,6 +330,17 @@ function Install-Roost {
         Set-ItemProperty -Path $RunKey -Name 'Roost' -Value ('"' + $exe + '" --startup')
       }
     }
+
+    # Installed with Roost-Setup.exe: keep the version that Settings > Apps shows in step with this one.
+    $setupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Roost_is1'
+    try {
+      if (Test-Path $setupKey) {
+        $where = [string](Get-ItemProperty -Path $setupKey).InstallLocation
+        if ($where -and $where.TrimEnd('\') -ieq $dest) {
+          Set-ItemProperty -Path $setupKey -Name 'DisplayVersion' -Value $version
+        }
+      }
+    } catch { }
 
     # 7. Start it. --startup starts it quietly in the tray; without it Roost opens its Control Center.
     if (-not $NoStart) {

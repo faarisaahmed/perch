@@ -47,7 +47,7 @@
         mouse and keyboard. Free and open source, with no account and no servers in between.</p>
       <div class="actions">
         <a class="btn primary" href="connect.html">Connect to my Mac</a>
-        <a class="btn" href="#install">Install on a Mac</a>
+        <a class="btn" href="#install">Download for Mac</a>
       </div>
       <p class="fine">Have a Windows PC? <a href="windows/">Roost</a> is Perch for Windows: the same, for your PC.</p>
       <p class="fine">Prefer a tab that doesn't show this address?
@@ -78,7 +78,7 @@
       a browser do.</p>
     <div class="cards">
       <div class="card"><div class="num">1</div><h3>Install Perch on your Mac</h3>
-        <p>One line in Terminal. Perch lives in the menu bar and starts by itself when you log in.</p></div>
+        <p>Download it and drag it to Applications. Perch lives in the menu bar and starts by itself when you log in.</p></div>
       <div class="card"><div class="num">2</div><h3>Pair your devices once</h3>
         <p>Perch's Setup shows a code on the Mac. Scan it, approve with Face ID or Touch ID, and add Perch to your
           authenticator app.</p></div>
@@ -116,28 +116,36 @@
 <section id="install">
   <div class="narrow">
     <h2>Install on a Mac</h2>
-    <p class="sub">Open <b>Terminal</b> (in Applications › Utilities), paste this line and press Return:</p>
+    <p class="dl-row">
+      <a class="btn primary" id="dlMac" href="https://github.com/Just-Rice/perch/releases/latest">Download Perch</a>
+      <span class="fine">For Macs with Apple silicon (M1 or later).
+        <a id="dlMacIntel" href="https://github.com/Just-Rice/perch/releases/latest">Intel Mac?</a></span>
+    </p>
+    <p>Open the download, drag <b>Perch</b> onto <b>Applications</b>, then open Perch from your Applications folder.
+      Setup walks you through the rest: two macOS permissions, your authenticator app and pairing your first device.</p>
+    <p>The first time only, macOS stops it with "Perch Not Opened": click <b>Done</b>, open <b>System Settings ›
+      Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b> next to the message about Perch, then
+      <b>Open Anyway</b> again. Updates install from inside Perch and don't ask again.</p>
+    <p class="sub">Or skip that step: open <b>Terminal</b> (in Applications › Utilities), paste this line and press Return:</p>
     <div class="cmd">
       <code id="installCmd">curl -fsSL https://just-rice.github.io/perch/install.sh | bash</code>
       <button type="button" class="btn" id="copyCmd">Copy</button>
     </div>
     <p class="fine" id="copyStatus" role="status"></p>
-    <p>It downloads the latest Perch from <a href="https://github.com/Just-Rice/perch/releases">GitHub</a>, checks the
-      download against the checksum published with it, puts Perch in your Applications folder and opens Setup.
-      Setup walks you through the rest: two macOS permissions, your authenticator app and pairing your first device.</p>
+    <p>Either way you get the latest Perch from <a href="https://github.com/Just-Rice/perch/releases">GitHub</a>. The
+      Terminal line also checks the download against the checksum published with it, puts Perch in your Applications
+      folder and opens Setup.</p>
     <p class="fine">By installing or using Perch you agree to its <a href="terms.html">terms of use</a>. Use it only on a
       Mac you own or have permission to use.</p>
     <details>
-      <summary>Why a Terminal command and not a download button?</summary>
-      <p>Perch is free and isn't registered with Apple's paid developer programme. A Mac blocks unregistered apps that
-        were downloaded in a browser ("Perch can't be opened because Apple cannot check it"). Files fetched by Terminal
-        aren't marked that way, so the app simply opens. You can read exactly what the command does:
-        <a href="install.sh">install.sh</a>.</p>
-      <p>Rather download it yourself? Get <code>Perch.zip</code> from the
-        <a href="https://github.com/Just-Rice/perch/releases/latest">latest release</a>, unzip it, move Perch to
-        Applications and open it. When macOS refuses, open <b>System Settings › Privacy &amp; Security</b>, scroll down
-        and click <b>Open Anyway</b> next to the message about Perch. Or
+      <summary>Why does macOS stop it the first time?</summary>
+      <p>Perch is free and isn't registered with Apple's paid developer programme yet, so macOS can't check it for you
+        and blocks it once when it was downloaded in a browser. Files fetched by Terminal aren't marked as downloaded,
+        so the Terminal line opens Perch straight away. You can read exactly what it does:
+        <a href="install.sh">install.sh</a>. Or
         <a href="https://github.com/Just-Rice/perch#building-from-source">build it from the code</a>.</p>
+      <p>Not sure which chip your Mac has? Choose <b>Apple menu › About This Mac</b>: "Chip Apple M1" (or M2, M3 and
+        so on) is Apple silicon; "Processor … Intel" is an Intel Mac.</p>
     </details>
     <details>
       <summary>What you need</summary>

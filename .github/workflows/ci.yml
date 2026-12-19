@@ -51,6 +51,30 @@ jobs:
       - name: The app still targets macOS 13
         run: vtool -show-build host/app/.build/release/Perch | tee /dev/stderr | grep -q 'minos 13\.0'
 
+      # The disk image people download: Perch.app with Node.js inside, beside a shortcut to Applications. Built the
+      # way a release builds it (ad hoc signed here: the release signs with Perch's certificate), opened, and checked.
+      # It is kept with this run's results, to try before a release.
+      - name: The disk image (Perch.dmg) builds, opens and holds a working Perch.app
+        run: |
+          (cd host/node && node scripts/bundle.mjs)
+          NODE_BIN="$(host/app/test/fetch-node.sh "$RUNNER_TEMP/node" v24.22.0)"
+          host/scripts/make-app.sh --skip-build --host-bundle host/node/dist --node "$NODE_BIN" --out "$RUNNER_TEMP/out"
+          host/scripts/make-dmg.sh "$RUNNER_TEMP/out/Perch.app" "$RUNNER_TEMP/dmg/Perch.dmg"
+          MNT="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$RUNNER_TEMP/dmg/Perch.dmg"
+          ls -la "$MNT"
+          [ "$(readlink "$MNT/Applications")" = /Applications ]
+          codesign --verify --deep --strict "$MNT/Perch.app"
+          [ "$(defaults read "$MNT/Perch.app/Contents/Info" CFBundleIdentifier)" = io.github.just-rice.perch ]
+          "$MNT/Perch.app/Contents/MacOS/Perch" --selftest | tail -1
+          hdiutil detach "$MNT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Perch-dmg-unsigned
+          path: ${{ runner.temp }}/dmg/Perch.dmg
+          retention-days: 14
+
       - name: Website and host end to end
         run: |
           run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/full.test.mjs; }

@@ -1,6 +1,7 @@
 # Roost, the Windows version: builds and publishes a release when a windows- version tag is pushed
 # (git tag windows-v0.2.0 && git push origin windows-v0.2.0): Roost-<version>-win-x64.zip and -win-arm64.zip with
-# their checksums, which install.ps1 and the update check use. Tags with a suffix (windows-v0.2.0-alpha.1) become
+# their checksums, which install.ps1 and the update check use, and Roost-Setup.exe (one installer for both kinds of
+# PC, the file people download from the website) with its checksum. Tags with a suffix (windows-v0.2.0-alpha.1) become
 # pre-releases, installed only by name. A Roost release is never marked "latest": that stays Perch's (the Mac's
 # updater and install.sh use it), and Roost finds its own releases by their windows- tag.
 name: Windows release
@@ -59,9 +60,35 @@ jobs:
         with:
           name: release-${{ matrix.arch }}
           path: windows/dist/Roost-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage-${{ matrix.arch }}
+          path: windows/dist/stage-${{ matrix.arch }}/Roost
+
+  # Roost-Setup.exe: both builds in one installer, which puts in place the one the PC needs.
+  installer:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage-x64
+          path: windows/dist/stage-x64/Roost
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage-arm64
+          path: windows/dist/stage-arm64/Roost
+      - name: Build Roost-Setup.exe
+        shell: pwsh
+        run: ./scripts/make-installer.ps1 -X64Dir dist/stage-x64/Roost -Arm64Dir dist/stage-arm64/Roost
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-setup
+          path: windows/dist/Roost-Setup.exe*
 
   publish:
-    needs: build
+    needs: [build, installer]
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -81,4 +108,4 @@ jobs:
           pre=""
           case "$v" in *-*) pre="--prerelease";; esac
           gh release create "$tag" dist/Roost-* --repo "${{ github.repository }}" --title "Roost $v (Windows)" --latest=false $pre \
-            --notes "Install or update, in PowerShell: \`irm https://just-rice.github.io/perch/windows/install.ps1 | iex\`"
+            --notes "Download Roost-Setup.exe, or install or update in PowerShell: \`irm https://just-rice.github.io/perch/windows/install.ps1 | iex\`"

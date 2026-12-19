@@ -7,7 +7,8 @@
 #   2. stops it starting with Windows: removes the "Roost" value from the HKCU Run key, and the scheduled task
 #      \Roost\Roost that "Control admin apps" uses (that task runs as administrator, so Windows may only let an
 #      administrator remove it: if so, this says how);
-#   3. deletes the app, %LOCALAPPDATA%\Programs\Roost;
+#   3. deletes the app, %LOCALAPPDATA%\Programs\Roost (and, for a copy installed with Roost-Setup.exe, its entry in
+#      Settings > Apps and its uninstaller, %LOCALAPPDATA%\Programs\Roost Uninstall);
 #   4. asks before deleting your settings, pairings and log, %LOCALAPPDATA%\Roost (config.json, secrets.dpapi,
 #      roost.log). Keep them and a later install of Roost picks up where this one left off.
 #
@@ -137,6 +138,18 @@ function Uninstall-Roost {
         $problems++
       }
     }
+    # Installed with Roost-Setup.exe: its entry in Settings > Apps and its uninstaller, beside the install folder.
+    $setupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Roost_is1'
+    try {
+      if (Test-Path $setupKey) {
+        $where = [string](Get-ItemProperty -Path $setupKey).InstallLocation
+        if (-not $where -or $where.TrimEnd('\') -ieq $dest) {
+          Remove-Item -Path $setupKey -Recurse -Force
+          $setupFiles = $dest + ' Uninstall'
+          if (Test-Path -LiteralPath $setupFiles) { Remove-Folder $setupFiles | Out-Null }
+        }
+      }
+    } catch { }
     foreach ($leftover in @(($dest + '.old'), ($dest + '.new'))) {
       if (Test-Path -LiteralPath $leftover) { Remove-Folder $leftover | Out-Null }
     }

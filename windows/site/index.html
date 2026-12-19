@@ -88,7 +88,7 @@
         typing go straight back. The two connect directly to each other, encrypted, the way video calls in a browser do.</p>
       <ol class="steps3">
         <li><h3>Install Roost on your PC</h3>
-          <p>One line in PowerShell. Roost sits in the tray, next to the clock, and starts by itself when you sign in to
+          <p>Download it and open it. Roost sits in the tray, next to the clock, and starts by itself when you sign in to
             Windows.</p></li>
         <li><h3>Pair your phone once</h3>
           <p>Roost's Control Center shows a code. Scan it, approve with Face ID, a fingerprint or your screen lock, and add
@@ -139,10 +139,13 @@
     <div class="wrap install">
       <div>
         <p class="kicker">Install</p>
-        <h2 id="h-install">One line in PowerShell.</h2>
-        <p class="sub">Right-click the Start button and choose <b>Terminal</b> (or open <b>Windows PowerShell</b>), paste
-          this line and press Enter. No administrator rights needed.</p>
-        <p class="guide-cta"><a class="btn primary" href="get-started.html">New to this? Follow the step-by-step guide</a></p>
+        <h2 id="h-install">Download, open, done.</h2>
+        <p class="dl-row"><a class="btn primary" id="dlWin" href="https://github.com/Just-Rice/perch/releases?q=windows-v&amp;expanded=true">Download Roost for Windows</a></p>
+        <p class="sub">Open <b>Roost-Setup.exe</b> and click through. It installs Roost just for you, with no
+          administrator rights, for an x64 or an ARM64 PC alike. The first time only, Windows may show a blue "Windows
+          protected your PC" screen: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+        <p class="sub">Or skip that screen: right-click the Start button, choose <b>Terminal</b> (or open <b>Windows
+          PowerShell</b>), paste this line and press Enter.</p>
         <div class="term">
           <div class="term-bar"><span class="ps" aria-hidden="true">&gt;_</span>Windows PowerShell<span class="controls" aria-hidden="true">— ▢ ✕</span></div>
           <div class="term-body">
@@ -161,21 +164,22 @@
         </ul>
       </div>
       <div>
-        <p>The line downloads the latest Roost for your PC's processor from
-          <a href="https://github.com/Just-Rice/perch/releases">GitHub</a>, checks it against the checksum published
-          with it, installs it just for you (in <code>%LOCALAPPDATA%\Programs\Roost</code>), sets it to start when you
-          sign in, and opens the Control Center, which walks you through the rest.</p>
+        <p class="dl-row"><a class="btn" href="get-started.html">New to this? Follow the step-by-step guide</a></p>
+        <p>Both get the latest Roost for your PC's processor from
+          <a href="https://github.com/Just-Rice/perch/releases">GitHub</a> (the line also checks it against the
+          checksum published with it), install it just for you (in <code>%LOCALAPPDATA%\Programs\Roost</code>), set it to
+          start when you sign in, and open the Control Center, which walks you through the rest.</p>
         <details>
-          <summary>Why a command, and not a download button?</summary>
-          <p>Roost is free and isn't signed with a paid code-signing certificate. Windows SmartScreen stops unsigned apps
-            downloaded in a browser with a blue "Windows protected your PC" screen. Files fetched by PowerShell aren't
-            marked as downloaded from the internet, so Roost simply starts. You can read exactly what the line runs:
-            <a href="install.ps1">install.ps1</a>.</p>
+          <summary>Why does Windows warn about it?</summary>
+          <p>Roost is free and isn't signed with a paid code-signing certificate yet. Windows SmartScreen stops unsigned
+            apps downloaded in a browser with a blue "Windows protected your PC" screen. Files fetched by PowerShell
+            aren't marked as downloaded from the internet, so the PowerShell line starts Roost straight away. You can
+            read exactly what it runs: <a href="install.ps1">install.ps1</a>.</p>
           <div class="smartscreen" aria-hidden="true">
             <div class="ss-top"><b>Windows protected your PC</b><span>Microsoft Defender SmartScreen prevented an unrecognised app from starting.</span></div>
             <div class="ss-body"><u>More info</u> › Run anyway</div>
           </div>
-          <p>Rather download it yourself? Get the zip for your PC from the
+          <p>Rather have the plain files? Get the zip for your PC from the
             <a href="https://github.com/Just-Rice/perch/releases?q=windows-v&amp;expanded=true">latest Windows release</a>, unzip it and open
             <code>roost.exe</code>. If SmartScreen appears, choose <b>More info</b>, then <b>Run anyway</b>.</p>
         </details>
@@ -192,7 +196,8 @@
         </details>
         <details>
           <summary>Update or uninstall</summary>
-          <p>The Control Center tells you when an update is out. To remove Roost, run this in PowerShell:</p>
+          <p>The Control Center tells you when an update is out. To remove Roost, use the Control Center's uninstall,
+            <b>Settings › Apps</b> (if you installed it with Roost-Setup.exe), or run this in PowerShell:</p>
           <p><code>irm https://just-rice.github.io/perch/windows/uninstall.ps1 | iex</code></p>
           <p>It stops Roost, stops it starting with Windows and deletes the app, and asks before deleting your settings.
             Read it first: <a href="uninstall.ps1">uninstall.ps1</a>.</p>
