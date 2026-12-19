@@ -255,3 +255,5 @@ jobs:
           "update-result.txt: $said"
           if ($said -ne "installed $latest") { throw "update-result.txt says '$said'" }
           if (Test-Path ($dir + '.new')) { throw 'the unpacked copy was left behind' }
+          'two updates at once: one installed, the other stopped'
+          exit 0  # the refused second run left exit code 1 behind, as it should
