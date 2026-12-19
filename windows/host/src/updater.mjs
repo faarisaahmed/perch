@@ -6,7 +6,7 @@
 //
 // Checking never throws: no network, GitHub being down or a strange answer all simply mean "no update right now".
 import { spawn } from 'node:child_process';
-import { existsSync, readFile } from 'node:fs';
+import { existsSync, readFile, rmSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -169,6 +169,33 @@ export function installUpdate(options) {
   child.unref();
   log(`updater: update started (${args.includes('-File') ? 'install.ps1 from the installed copy' : 'install.ps1 from the website'})`);
   return { started: true };
+}
+
+// --- what the install script said ---
+//
+// install.ps1 -Update runs hidden, so it writes how it went to <Roost's folder>\update-result.txt: "installed 0.2.63"
+// or "failed: <why>". The host clears the file before starting an update and reads it afterwards (and once when it
+// starts, after an update restarted it), so the log says whether an update worked, and why not.
+export const UPDATE_RESULT_FILE = 'update-result.txt';
+
+export function clearUpdateResult(home, { rmImpl = rmSync } = {}) {
+  if (!home) return;
+  try { rmImpl(path.join(home, UPDATE_RESULT_FILE), { force: true }); } catch {}
+}
+
+// The script's line (at most 300 characters), or null: no update has finished since the file was cleared. The file is
+// removed once read, so each result is reported once.
+export function takeUpdateResult(home, { readFileImpl = readFile, rmImpl = rmSync } = {}) {
+  if (!home) return Promise.resolve(null);
+  const file = path.join(home, UPDATE_RESULT_FILE);
+  return new Promise((resolve) => {
+    readFileImpl(file, 'utf8', (err, text) => {
+      if (err) return resolve(null);
+      const line = String(text ?? '').replace(/^\uFEFF/, '').trim().split(/\r?\n/)[0].slice(0, 300);
+      try { rmImpl(file, { force: true }); } catch {}
+      resolve(line || null);
+    });
+  });
 }
 
 // --- finishing an update ---

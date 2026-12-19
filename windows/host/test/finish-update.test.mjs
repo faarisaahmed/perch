@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
 import { Auth } from '../src/auth.mjs';
-import { Controller, IDLE_BEFORE_AUTO_MS } from '../src/controller.mjs';
+import { Controller, IDLE_BEFORE_AUTO_MS, UPDATE_RUNNING_MS } from '../src/controller.mjs';
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 
@@ -27,17 +27,22 @@ async function rig({ autoUpdate = false } = {}) {
   const installDirs = [];
   const installs = [];
   const latest = { release: null, checks: 0 };
+  const result = { line: null, cleared: 0 };
   const updater = {
+    clearUpdateResult: () => { result.cleared++; result.line = null; },
+    takeUpdateResult: async () => { const l = result.line; result.line = null; return l; },
     installedVersion: async (dir) => { installDirs.push(dir); return disk.version; },
     checkForUpdate: async () => { latest.checks++; return latest.release; },
     installUpdate: (opts) => { installs.push(t); installDirs.push(opts?.installDir); return { started: true }; },
   };
   const rendezvous = { connectedCount: 1, status: () => [] };
-  const c = new Controller({ config, store, auth, rendezvous, app: { command: (name) => commands.push(name) }, updater, now });
+  const notes = [];
+  const c = new Controller({ config, store, auth, rendezvous, updater, now,
+    app: { command: (name, args) => { commands.push(name); if (name === 'notify') notes.push(args.body); } } });
   c.installDir = 'C:\\Users\\Ann\\AppData\\Local\\Programs\\Roost';
   const lastActivity = () => store.config.log.at(-1)?.text ?? '';
   return {
-    c, store, auth, disk, commands, installs, installDirs, latest, lastActivity,
+    c, store, auth, disk, commands, installs, installDirs, latest, lastActivity, result, notes,
     advance: (ms) => { t += ms; },
     done: () => rmSync(home, { recursive: true, force: true }),
   };
@@ -201,5 +206,40 @@ test('a newer copy already on disk: the viewer is offered a restart', async () =
   await r.c.updateFromViewer({ label: 'Safari on iPhone' });
   assert.deepEqual(r.commands, ['relaunch']);
   assert.equal(r.installs.length, 0);
+  r.done();
+});
+
+test('Update clicked again while the install script runs starts no second one, and says it is updating', async () => {
+  const r = await rig();
+  await r.c._menu('update');
+  assert.equal(r.installs.length, 1);
+  assert.equal(r.result.cleared, 1, 'the last result is cleared first, so what is read later is this one');
+  assert.match(r.notes.at(-1), /Updating Roost: it closes and opens again by itself/);
+  for (let i = 0; i < 9; i++) { r.advance(5_000); await r.c._menu('update'); }
+  assert.equal(r.installs.length, 1, 'ten clicks in under a minute: one install');
+  assert.match(r.notes.at(-1), /already updating/);
+  // Still on the old version long after: it can be tried again.
+  r.advance(UPDATE_RUNNING_MS);
+  await r.c._menu('update');
+  assert.equal(r.installs.length, 2);
+  r.done();
+});
+
+test('what the install script reports is logged once; a failure says why and lets Update be tried again at once', async () => {
+  const r = await rig();
+  const logged = [];
+  r.c.log = { child: () => ({ info: m => logged.push(['info', m]), warn: m => logged.push(['warn', m]) }), info() {}, warn() {}, debug() {} };
+  await r.c.installUpdate();
+  r.result.line = "failed: couldn't unpack the download into C:\\Users\\Ann\\AppData\\Local\\Programs.";
+  assert.match(await r.c.takeUpdateResult(), /^failed/);
+  assert.deepEqual(logged.at(-1), ['warn', "updater: the update didn't finish: couldn't unpack the download into C:\\Users\\Ann\\AppData\\Local\\Programs."]);
+  assert.match(r.notes.at(-1), /^The update didn't finish: couldn't unpack/);
+  assert.equal(await r.c.takeUpdateResult(), null, 'reported once');
+  await r.c.installUpdate();
+  assert.equal(r.installs.length, 2, 'after a failure Update works again straight away');
+
+  r.result.line = 'installed 0.3.3';
+  await r.c.takeUpdateResult();
+  assert.deepEqual(logged.at(-1), ['info', 'updater: the install script says: installed 0.3.3']);
   r.done();
 });

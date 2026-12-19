@@ -38,6 +38,9 @@ const MAX_GUESTS = 3;
 export const IDLE_BEFORE_AUTO_MS = 2 * 60 * 1000;
 const AUTO_RESTART_RETRY_MS = 30 * 60 * 1000;
 const AUTO_UPDATE_RETRY_MS = 6 * 60 * 60 * 1000;
+// How long an update started here counts as running: the script downloads about 40 MB, unpacks it, waits up to half a
+// minute for Roost to close and starts it again. A click on Update meanwhile doesn't start a second one.
+export const UPDATE_RUNNING_MS = 5 * 60 * 1000;
 // How often to ask GitHub for a new version: daily, or every six hours when Roost may update itself.
 const UPDATE_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 const AUTO_UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
@@ -472,7 +475,12 @@ export class Controller {
         const u = await this.checkForUpdates();
         return this._notify('Roost', u ? `Roost ${u.version} is available.` : 'Roost is up to date.');
       }
-      case 'update': return this.installUpdate();
+      case 'update': {
+        const r = await this.installUpdate();
+        this._notify('Roost', r?.already ? 'Roost is already updating: it closes and opens again by itself.'
+          : 'Updating Roost: it closes and opens again by itself in a minute or two.');
+        return r;
+      }
       case 'restart': return this.relaunch('the tray');
       case 'quit': return this.onQuit();
       default: this.log.debug(`menu action ${action} ignored`);
@@ -1304,11 +1312,39 @@ export class Controller {
     if (!this.updater?.installUpdate) throw new Error('This copy of Roost can’t update itself.');
     if (this.config.test) throw new Error('Updates are turned off in test mode.');
     const log = this.log.child('updater');
+    // Nothing shows while the script works, so people click again; two scripts at once unpack into the same folder and
+    // undo each other (a PC that clicked ten times in a minute ended up on the old version). One at a time.
+    const t = this.now();
+    if (this.updateStartedAt != null && t - this.updateStartedAt < UPDATE_RUNNING_MS) {
+      log.info(`updater: an update is already running (started ${Math.round((t - this.updateStartedAt) / 1000)} s ago)`);
+      return { started: true, already: true };
+    }
+    this.updateStartedAt = t;
+    this.updater.clearUpdateResult?.(this.store.home);
     const started = this.updater.installUpdate({ log: m => log.info(m), installDir: this.installDir });
     // The install script quits Roost and opens the new one. Should that fail, the new copy is on disk while this one
-    // runs on: look a few times over the next minutes, so the Control Center and the tray can offer the restart soon.
-    for (const s of [20, 45, 90, 180, 300]) setTimeout(() => this.refreshInstalled().catch(() => {}), s * 1000).unref?.();
+    // runs on: look a few times over the next minutes, so the Control Center and the tray can offer the restart soon,
+    // and say what the script reported.
+    for (const s of [20, 45, 90, 180, 300]) {
+      setTimeout(() => { this.refreshInstalled().catch(() => {}); this.takeUpdateResult().catch(() => {}); }, s * 1000).unref?.();
+    }
     return started;
+  }
+
+  // What the last install script reported (updater.takeUpdateResult), logged once; a failure is also shown as a
+  // notification, and ends the wait so Update can be tried again at once.
+  async takeUpdateResult() {
+    const line = await this.updater?.takeUpdateResult?.(this.store.home);
+    if (!line) return null;
+    const log = this.log.child('updater');
+    if (/^failed/i.test(line)) {
+      log.warn(`updater: the update didn't finish: ${line.replace(/^failed:?\s*/i, '')}`);
+      this.updateStartedAt = null;
+      this._notify('Roost', `The update didn't finish: ${line.replace(/^failed:?\s*/i, '')}`);
+    } else {
+      log.info(`updater: the install script says: ${line}`);
+    }
+    return line;
   }
 
   // --- finishing updates by itself ---

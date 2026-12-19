@@ -115,10 +115,34 @@ function Install-Roost {
     } catch { return $false }
   }
 
+  # -Update runs hidden (Roost starts it), so it leaves a line saying how it went for Roost to log:
+  # %LOCALAPPDATA%\Roost\update-result.txt, "installed <version>" or "failed: <why>".
+  function Write-Result([string]$Line) {
+    if (-not $Update -or -not $env:LOCALAPPDATA) { return }
+    try {
+      $home2 = Join-Path $env:LOCALAPPDATA 'Roost'
+      New-Item -ItemType Directory -Path $home2 -Force | Out-Null
+      Set-Content -LiteralPath (Join-Path $home2 'update-result.txt') -Value $Line -Encoding UTF8
+    } catch { }
+  }
+
   $work = $null
   $stage = $null
   $global:LASTEXITCODE = 0
+  $lock = $null
+  $haveLock = $false
+  $lockBusy = $false
   try {
+    # One install at a time: two would unpack into the same folder and undo each other (Update clicked twice).
+    try {
+      $lock = New-Object System.Threading.Mutex($false, 'Local\RoostInstall')
+      try { $haveLock = $lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $haveLock = $true }
+    } catch { $haveLock = $true }
+    if (-not $haveLock) {
+      $lockBusy = $true
+      Fail 'another Roost install is already running. Wait for it to finish (Roost opens again by itself).'
+    }
+
     # 1. This PC.
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { Fail 'Roost runs on Windows only.' }
     $build = 0
@@ -359,6 +383,7 @@ function Install-Roost {
       }
     }
     Say "Roost $version is installed in $dest."
+    Write-Result "installed $version"
     if ($NoStart) {
     } elseif ($hasTask) {
       Say "It's starting now: look for its icon in the taskbar's notification area."
@@ -369,11 +394,16 @@ function Install-Roost {
     $global:LASTEXITCODE = 1
     $ex = $_.Exception
     Write-Host ('Roost install failed: ' + $ex.Message) -ForegroundColor Red
+    $where = ''
     if (-not $ex.Data.Contains('RoostInstall')) {
       # Something this script didn't plan for: say where, so a report of it can be acted on.
       Write-Host ('(' + $_.InvocationInfo.PositionMessage + ')') -ForegroundColor Red
+      $where = ' (line ' + $_.InvocationInfo.ScriptLineNumber + ')'
     }
+    # The install already running reports for itself.
+    if (-not $lockBusy) { Write-Result ('failed: ' + $ex.Message + $where) }
   } finally {
+    if ($haveLock -and $lock) { try { $lock.ReleaseMutex() } catch { } }
     # The unpacked copy, if the install stopped before it moved in (it is next to the install folder, not in Temp).
     if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
     if ($work -and (Test-Path -LiteralPath $work)) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { tempDir } from './tmp.mjs';
 import {
   checkForUpdate, installUpdate, installCommand, installedVersion, powershellPath, parseVersion, compareVersions,
+  clearUpdateResult, takeUpdateResult, UPDATE_RESULT_FILE,
   RELEASES_API, INSTALL_SCRIPT_URL,
 } from '../src/updater.mjs';
 
@@ -246,4 +247,21 @@ test('the version on disk comes from the install folder\'s VERSION file', async 
     assert.equal(await installedVersion(dir), null, JSON.stringify(junk));
   }
   assert.equal(await installedVersion(null), null, 'a development run has no install folder');
+});
+
+test('the install script\'s result: read once (BOM and all), then gone; cleared before an update', async () => {
+  const { mkdtempSync, writeFileSync, existsSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const home = mkdtempSync(join(tmpdir(), 'roost-result-'));
+  assert.equal(await takeUpdateResult(home), null, 'no update finished');
+  writeFileSync(join(home, UPDATE_RESULT_FILE), '\uFEFFfailed: the download didn\'t finish. Try again.\r\n');
+  assert.equal(await takeUpdateResult(home), "failed: the download didn't finish. Try again.");
+  assert.equal(existsSync(join(home, UPDATE_RESULT_FILE)), false);
+  assert.equal(await takeUpdateResult(home), null);
+  writeFileSync(join(home, UPDATE_RESULT_FILE), 'installed 0.2.64');
+  clearUpdateResult(home);
+  assert.equal(await takeUpdateResult(home), null, 'an old result never passes for the next update\'s');
+  clearUpdateResult(home); clearUpdateResult(null); assert.equal(await takeUpdateResult(null), null);
+  rmSync(home, { recursive: true, force: true });
 });

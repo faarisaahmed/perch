@@ -90,7 +90,18 @@ async function main() {
 
   const rendezvous = new Rendezvous({ brokers: config.brokers, log: m => log.debug(m) });
   const controller = new Controller({ config, store, auth, rendezvous, app: ipc, log, now });
-  rendezvous.onstatus = () => controller._changed();
+  // Whether viewers can find this PC at all: said whenever that changes (none of the brokers reachable, or one again),
+  // so a log shows when the PC was out of reach, and that it came back after a start with no network yet.
+  let reachable = null;
+  rendezvous.onstatus = () => {
+    const n = rendezvous.connectedCount, up = n > 0;
+    if (reachable !== null && up !== reachable) {
+      if (up) log.info(`rendezvous: ${n} of ${rendezvous.brokers.length} brokers connected again; viewers can find this PC`);
+      else log.warn('rendezvous: no broker connected; viewers can\'t find this PC until one is (retrying)');
+    }
+    reachable = up;
+    controller._changed();
+  };
 
   // --- the app ---
   ipc.on('hello', h => controller.handleHello(h));
@@ -137,8 +148,8 @@ async function main() {
   await controller.start();
   pushStatus();
   rendezvous.start(15000).then(
-    () => log.info(`rendezvous: ${rendezvous.connectedCount} of ${rendezvous.brokers.length} brokers connected`),
-    e => log.warn(`${e.message}; still trying in the background`));
+    () => { reachable = true; log.info(`rendezvous: ${rendezvous.connectedCount} of ${rendezvous.brokers.length} brokers connected`); },
+    e => { reachable = rendezvous.connectedCount > 0; log.warn(`${e.message}; still trying in the background`); });
 
   // --- Setup page (built separately; optional so the host still works without it) ---
   const setupMod = await optionalImport(() => import('./setup-server.mjs'), 'setup-server.mjs', log);
@@ -166,6 +177,7 @@ async function main() {
   const updater = await optionalImport(() => import('./updater.mjs'), 'updater.mjs', log);
   if (updater?.checkForUpdate) {
     controller.updater = updater;
+    controller.takeUpdateResult().catch(() => {}); // an update that just restarted Roost: say how it went
     if (!config.test) {
       // The first check a minute after starting; after that the controller's maintenance tick checks daily (every six
       // hours with automatic updates on), and notices an update that is installed but not yet running.

@@ -201,3 +201,57 @@ jobs:
           name: Roost-Setup-unsigned
           path: windows/dist/Roost-Setup.exe
           retention-days: 14
+
+  # install.ps1 as Roost's Update runs it (-Update, hidden), against the published releases: an older Roost first, then
+  # two updates at once, as two clicks on Update make. One installs the latest and says so in update-result.txt; the
+  # other stops at once instead of unpacking over it.
+  install-script:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Both scripts parse
+        shell: powershell
+        run: |
+          foreach ($f in 'site/install.ps1', 'site/uninstall.ps1') {
+            $errs = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$errs) | Out-Null
+            if ($errs) { $errs | ForEach-Object { $_.ToString() }; throw "$f doesn't parse" }
+          }
+          'both parse'
+      - name: An older Roost, then two updates at once
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $script = (Resolve-Path 'site/install.ps1').Path
+          $dir = Join-Path $env:RUNNER_TEMP 'RoostTest\Roost'
+          $result = Join-Path $env:LOCALAPPDATA 'Roost\update-result.txt'
+          $tags = @(gh release list -R $env:GITHUB_REPOSITORY -L 30 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | Where-Object { $_ -like 'windows-v*' })
+          if ($tags.Count -lt 2) { throw 'need two Roost releases' }
+          $latest = $tags[0] -replace '^windows-v', ''
+          $older = $tags[1] -replace '^windows-v', ''
+          "latest $latest, older $older"
+
+          $env:ROOST_VERSION = $older
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -NoStart -Dir $dir
+          Remove-Item Env:ROOST_VERSION
+          $v = (Get-Content (Join-Path $dir 'VERSION') -Raw).Trim()
+          if ($v -ne $older) { throw "installed $v, not $older" }
+
+          if (Test-Path $result) { Remove-Item $result }
+          $first = Start-Process powershell -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-Update', '-NoStart', '-Dir', "`"$dir`""
+          Start-Sleep -Seconds 4
+          $second = & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Update -NoStart -Dir $dir *>&1 | Out-String
+          "second: $second"
+          if ($second -notmatch 'another Roost install is already running') { throw 'the second update did not stop for the first' }
+          $first.WaitForExit()
+
+          $v = (Get-Content (Join-Path $dir 'VERSION') -Raw).Trim()
+          if ($v -ne $latest) { throw "after updating: $v, not $latest" }
+          if (-not (Test-Path $result)) { throw 'no update-result.txt' }
+          $said = (Get-Content $result -Raw).Trim()
+          "update-result.txt: $said"
+          if ($said -ne "installed $latest") { throw "update-result.txt says '$said'" }
+          if (Test-Path ($dir + '.new')) { throw 'the unpacked copy was left behind' }
