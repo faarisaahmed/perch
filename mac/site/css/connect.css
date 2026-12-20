@@ -17,6 +17,12 @@ body.connect {
   --bad: #ff8a7a;
   --bad-soft: #3a1714;
   --good: #4ade80;
+  /* The connection bird's colours (December 2026: a jade green, a warm amber and a coral, a little richer than the first
+     #4ade80, #facc15 and #ff5b4d), with its golden beak and deep eye, as in the logo. */
+  --bird-good: #3ed68c; --bird-good-glow: rgba(62, 214, 140, .38);
+  --bird-fair: #fbbf3c; --bird-fair-glow: rgba(251, 191, 60, .38);
+  --bird-poor: #ff6a5a; --bird-poor-glow: rgba(255, 106, 90, .4);
+  --bird-beak: #ffe0ad; --bird-eye: #0b1f1c;
   --glyph: 45, 212, 191;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
   color-scheme: dark;
@@ -151,20 +157,20 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 /* On a phone the buttons take the room and the name gives way (down to its dot): the bar never scrolls sideways. */
 .tb-mac, .tb-name { min-width: 0; }
 /* The bird beside the Mac's name, on its screen as in the logo (img/icon.svg), is the connection: green when it's good, yellow when it's slow, red when it's poor. */
-.dot { flex: none; display: inline-flex; width: 38px; height: 18px; color: #4ade80; transition: color .4s; }
-.dot svg { width: 100%; height: 100%; fill: currentColor; filter: drop-shadow(0 0 4px rgba(74, 222, 128, .35)); }
-.dot .beak { fill: #fff3df; }
-.dot .eye { fill: #0d1015; }
-.dot.fair { color: #facc15; }
-.dot.fair svg { filter: drop-shadow(0 0 4px rgba(250, 204, 21, .35)); }
-.dot.poor { color: #ff5b4d; }
-.dot.poor svg { filter: drop-shadow(0 0 4px rgba(255, 91, 77, .4)); }
+.dot { flex: none; display: inline-flex; width: 38px; height: 18px; color: var(--bird-good); transition: color .4s; }
+.dot svg { width: 100%; height: 100%; fill: currentColor; filter: drop-shadow(0 0 4px var(--bird-good-glow)); }
+.dot .beak { fill: var(--bird-beak); }
+.dot .eye { fill: var(--bird-eye); }
+.dot.fair { color: var(--bird-fair); }
+.dot.fair svg { filter: drop-shadow(0 0 4px var(--bird-fair-glow)); }
+.dot.poor { color: var(--bird-poor); }
+.dot.poor svg { filter: drop-shadow(0 0 4px var(--bird-poor-glow)); }
 @media (prefers-reduced-motion: reduce) { .dot { transition: none; } }
 /* The singing finch (the bar's light, the phone's bird button, the sheet's heading): its notes say the connection too,
    three for good, two for slow, one for poor, for anyone who can't tell the colours apart. */
 .finch { fill: currentColor; }
-.finch .beak { fill: #fff3df; }
-.finch .eye { fill: #0d1015; }
+.finch .beak { fill: var(--bird-beak); }
+.finch .eye { fill: var(--bird-eye); }
 .finch .shade { fill: #000; fill-opacity: .28; }
 .finch .breast { fill: #fff; fill-opacity: .22; }
 .finch .song { fill: none; stroke: currentColor; stroke-width: 4.6; stroke-linecap: round; transition: stroke .4s; }
@@ -576,22 +582,22 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .bird-fab {
   width: 56px; height: 56px; padding: 0; border-radius: 50%; display: grid; place-items: center; cursor: grab;
   background: rgba(22, 25, 32, .86); border: 1px solid rgba(255, 255, 255, .22); box-shadow: 0 4px 16px rgba(0, 0, 0, .35);
-  color: #4ade80; touch-action: none; -webkit-user-select: none; user-select: none; transition: color .4s;
+  color: var(--bird-good); touch-action: none; -webkit-user-select: none; user-select: none; transition: color .4s;
 }
 .bird-fab[hidden] { display: none; }
 .bird-fab svg, .panel-conn-bird svg { width: 100%; height: 100%; fill: currentColor; }
 .bird-fab svg { width: 42px; height: 20px; filter: drop-shadow(0 0 5px currentColor); }
-.bird-fab .beak, .panel-conn-bird .beak { fill: #fff3df; }
-.bird-fab .eye, .panel-conn-bird .eye { fill: #0d1015; }
-.bird-fab.fair, .panel-conn.fair { color: #facc15; }
-.bird-fab.poor, .panel-conn.poor { color: #ff5b4d; }
+.bird-fab .beak, .panel-conn-bird .beak { fill: var(--bird-beak); }
+.bird-fab .eye, .panel-conn-bird .eye { fill: var(--bird-eye); }
+.bird-fab.fair, .panel-conn.fair { color: var(--bird-fair); }
+.bird-fab.poor, .panel-conn.poor { color: var(--bird-poor); }
 .bird-fab[aria-expanded="true"] { border-color: #2dd4bf; box-shadow: 0 0 0 3px rgba(45, 212, 191, .35), 0 4px 16px rgba(0, 0, 0, .35); }
 .viewer.dock-dragging .bird-fab { cursor: grabbing; transform: scale(1.08); }
 @supports (backdrop-filter: blur(8px)) { .bird-fab { backdrop-filter: blur(12px); } }
 @media (prefers-reduced-motion: reduce) { .bird-fab { transition: none; } }
 
 /* In the sheet, on a phone: which Mac, how the connection is, and big buttons for the everyday things. */
-.panel-conn { display: flex; align-items: center; gap: 12px; margin: 0; color: #4ade80; }
+.panel-conn { display: flex; align-items: center; gap: 12px; margin: 0; color: var(--bird-good); }
 .panel-conn[hidden] { display: none; }
 .panel-conn-bird { flex: none; display: inline-flex; width: 48px; height: 22px; }
 .panel-conn > span:last-child { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; font-size: .86rem; font-weight: 600; }
@@ -675,10 +681,10 @@ body.connect .brand img, body.connect .install img { border-radius: 23%; box-sha
   background: #161a21; border: 1px solid #2a303b; border-radius: 20px; box-shadow: 0 18px 50px rgba(0, 0, 0, .55); color: #eef2f8;
 }
 .intro-art { width: 64px; height: 64px; border-radius: 18px; background: #1e232c; color: #2dd4bf; display: grid; place-items: center; }
-.intro-art.bird { color: #4ade80; }
-.intro-art.bird svg { width: 54px; height: 25px; fill: currentColor; filter: drop-shadow(0 0 5px rgba(74, 222, 128, .4)); }
-.intro-art .beak { fill: #fff3df; }
-.intro-art .eye { fill: #0d1015; }
+.intro-art.bird { color: var(--bird-good); }
+.intro-art.bird svg { width: 54px; height: 25px; fill: currentColor; filter: drop-shadow(0 0 5px var(--bird-good-glow)); }
+.intro-art .beak { fill: var(--bird-beak); }
+.intro-art .eye { fill: var(--bird-eye); }
 .intro-card h2 { margin: 4px 0 0; font-size: 1.3rem; line-height: 1.25; }
 .intro-card p { margin: 0; color: #c4cad4; line-height: 1.5; }
 .intro-dots { display: flex; gap: 6px; margin-top: 4px; }
