@@ -105,6 +105,10 @@ export class RelayMedia {
   }
 
   _startAudio() {
+    // On an iPhone, sound made in the page (Web Audio) is silenced by the ring/silent switch, unlike a direct
+    // connection's sound, which plays like a video's: most likely why an iPhone heard sound direct and none over
+    // the relay (December 2026). 'playback' makes it play like a music app's (iOS 17 and later).
+    try { if (globalThis.navigator?.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     const ac = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
     const dest = ac.createMediaStreamDestination();
     const decoder = new AudioDecoder({

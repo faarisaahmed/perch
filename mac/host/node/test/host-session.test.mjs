@@ -1394,6 +1394,25 @@ test('what the viewer showed goes in the log as one line, at most every 10 s, an
   ]);
 });
 
+test('over the relay, the line says whether the viewer hears the sound', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const lines = [];
+  const s = { now: () => 0, log: { info: m => lines.push(m) } };
+  const seen = (at, msg) => { s.now = () => at; Session.prototype._seen.call(s, { t: 'seen', s: 20, fps: 30, kbps: 900, ...msg }); };
+  seen(0, { snd: 'on', sndN: 1000 });
+  seen(20000, { snd: 'paused' });
+  seen(40000, { snd: 'none' });
+  seen(60000, { snd: 'muted' });
+  seen(80000, { snd: '<b>loud</b>', sndN: -1 });
+  assert.deepEqual(lines.map(l => l.replace('viewer showed (20 s): 30 fps, 900 kbit/s', '')), [
+    ', sound playing (1000 packets)',
+    ', sound paused by the browser until a tap',
+    ', no sound: this browser can\'t decode it',
+    ', sound muted in the viewer',
+    '',
+  ]);
+});
+
 test('the line about what the viewer showed says how many frames were sent in the same stretch', async () => {
   const { Session } = await import('../src/session.mjs');
   const lines = [];

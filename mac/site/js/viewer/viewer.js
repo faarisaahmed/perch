@@ -846,7 +846,19 @@ export class Viewer {
     if (snap.t - this.seenFrom.t < SEEN_EVERY_MS) return;
     const report = seenReport(this.seenFrom, snap, { pingMs: this.pingMs });
     this.seenFrom = snap;
-    if (report) { this.session.send({ ...report, ...this.legs }); this.legs = null; }
+    if (report) { this.session.send({ ...report, ...this.legs, ...this._soundState() }); this.legs = null; }
+  }
+
+  // For the report: whether sound over the relay is heard here ('on', 'paused' by the browser until a tap, 'none': this
+  // browser can't decode it, 'muted' here), and how many sound packets were played since the last report.
+  _soundState() {
+    const m = this.session.via === 'relay' ? this.session.media : null;
+    if (!m) return {};
+    if (this.prefs.get('muted')) return { snd: 'muted' };
+    if (!m.audio) return { snd: 'none' };
+    const played = m.stats?.audio ?? 0, was = this.sndFrom ?? 0;
+    this.sndFrom = played;
+    return { snd: m.soundPaused ? 'paused' : 'on', sndN: Math.max(0, played - was) };
   }
 
   async _stats() {

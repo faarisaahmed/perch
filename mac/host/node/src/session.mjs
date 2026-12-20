@@ -631,6 +631,12 @@ export class Session {
     // Over the relay: the viewer's half of the way (connection.js relayLegs).
     const leg = n(msg.leg, 1e5), near = n(msg.near, 1e5);
     if (leg !== null) parts.push(`relay ${leg} ms from the viewer${near !== null ? ` (one opened by it: ${near} ms)` : ''}`);
+    // Sound over the relay, as the viewer hears it (viewer.js _soundState).
+    const SOUND = { on: 'sound playing', paused: 'sound paused by the browser until a tap', none: 'no sound: this browser can\'t decode it', muted: 'sound muted in the viewer' };
+    if (typeof msg.snd === 'string' && SOUND[msg.snd]) {
+      const got = n(msg.sndN, 1e6);
+      parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets)` : ''}`);
+    }
     this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
   }
 
