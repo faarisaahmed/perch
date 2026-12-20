@@ -7,6 +7,8 @@
 // phone's sheet (glyph: a character to show there instead of the control's icon).
 export const ACTIONS = [
   { id: 'keyboard', label: 'Open or close the keyboard', words: 'type typing soft on screen', target: 'tbKeyboard' },
+  { id: 'game', label: 'Game controls on or off', short: 'Game', words: 'gaming play games joystick controller gamepad stick dpad buttons wasd layout preset touch controls', target: 'optGame' },
+  { id: 'gameEdit', label: 'Game controls: layouts, and moving and changing controls', short: 'Game layouts', words: 'gaming games joystick controller gamepad layout preset edit customise customize buttons', target: 'optGameEdit' },
   { id: 'keys', label: 'Special keys bar', short: 'Keys', glyph: '⌘', words: 'command cmd option alt control ctrl shift esc escape tab arrows', target: 'tbKeys' },
   { id: 'smooth', label: 'Picture: Smooth', words: 'quality motion fps frames fluid fast video', quality: 'smooth' },
   { id: 'balanced', label: 'Picture: Balanced', words: 'quality auto default', quality: 'balanced' },
@@ -35,9 +37,18 @@ export const ACTIONS = [
 ];
 
 // The phone's sheet: big buttons for the everyday things, in this order (those not available here are left out).
-export const TILES = ['keys', 'sound', 'paste', 'zoom', 'refresh', 'displays', 'fullscreen', 'stats', 'copy', 'mic', 'screenOff', 'forceQuit', 'help'];
+export const TILES = ['keys', 'game', 'sound', 'paste', 'zoom', 'refresh', 'displays', 'fullscreen', 'stats', 'copy', 'mic', 'screenOff', 'forceQuit', 'help'];
 // …and what else can be put there (Settings > Controls > Bars).
-export const TILE_CHOICES = [...TILES, 'controls', 'editKeys', 'remap', 'search'];
+export const TILE_CHOICES = [...TILES, 'gameEdit', 'controls', 'editKeys', 'remap', 'search'];
+
+// The shortcut ring (hold the bird, viewer/ring.js): the usual ones, at most RING_MAX, and what else can go there.
+export const RING = ['game', 'keys', 'sound', 'paste', 'zoom', 'refresh', 'fullscreen', 'screenOff'];
+export const RING_MAX = 8;
+export const RING_CHOICES = [...new Set([...RING, ...TILE_CHOICES, 'smooth', 'balanced', 'sharp', 'capture', 'fit', 'settings', 'disconnect'])];
+export function ringOf(v) {
+  if (!Array.isArray(v)) return [...RING];
+  return [...new Set(v.filter(id => RING_CHOICES.includes(id)))].slice(0, RING_MAX);
+}
 
 // The sheet's buttons as chosen (ids, in order), or the usual ones. Unknown or repeated ids are dropped.
 export function tilesOf(v) {

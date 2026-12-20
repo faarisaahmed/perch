@@ -82,6 +82,7 @@ export function helpSections(ctx) {
 
   const perch = ctx.kind === 'phone'
     ? [['The bird', 'Quick buttons, Settings and the search. It sings the connection: three notes and green is good, two and yellow slow, one and red poor'],
+        ['Hold the bird', 'Your shortcuts in a ring around it, game controls among them: slide onto one and let go'],
         ['Drag the bird', 'Moves it up, down or to the other side']]
     : [['The bar', 'Picture, sound, displays and Settings. The bird on it sings the connection: three notes and green is good, two and yellow slow, one and red poor'],
         ['The bar’s grip ⠿', 'Drag it to any edge']];
@@ -125,7 +126,7 @@ export function introCards(ctx) {
       (side !== 'none' ? ` Three fingers sideways: ${lower(describeFor(side, ctx))}.` : '') };
   const rest = ctx.kind === 'phone'
     ? { art: 'bird', title: 'The bird has everything else',
-        body: 'Tap it for the special keys, sound, picture quality and Settings, with a search that finds anything. The keyboard button sits under it. Drag the bird to move it.' }
+        body: 'Tap it for the special keys, sound, picture quality and Settings, with a search that finds anything. Hold it for your shortcuts, game controls among them. The keyboard button sits under it. Drag the bird to move it.' }
     : { art: 'settings', title: 'Everything else is on the bar',
         body: 'The keyboard, special keys, sound, picture quality and Settings, with a search that finds anything. Tap the small tab at the edge if the bar has tucked itself away.' };
   return [click, scroll, rest];

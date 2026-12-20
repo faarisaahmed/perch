@@ -2,7 +2,8 @@
 // copy the lot to another device. The choices themselves are viewer/bindings.js; the viewer runs them.
 import { GESTURES, MOUSE_BUTTONS, choices, bindingOf, cleanBindings, sameAs, describe, comboOf, comboLabel, comboProblem,
   comboWarning, hotkeysOf, cleanHotkeys, MAX_HOTKEYS, SHARED, exportCode, importCode } from './bindings.js';
-import { ACTIONS, TILE_CHOICES, tilesOf, BAR_BUTTONS, barHideOf } from './actions.js';
+import { ACTIONS, TILE_CHOICES, tilesOf, BAR_BUTTONS, barHideOf, RING_CHOICES, RING_MAX, ringOf } from './actions.js';
+import { cleanLayouts } from './gamepad.js';
 import { SWIPE_ACTIONS, cleanBar, cleanCustom, cleanRemap } from './shortcuts.js';
 import { defaultPrefs } from '../ui/prefs.js';
 
@@ -43,7 +44,7 @@ export class ControlsEditor {
     on('ceResetTouch', 'click', () => { this._set('gestures', {}); this.render(); });
     on('ceResetMouse', 'click', () => { this._set('mouseButtons', {}); this.render(); });
     on('ceResetKeys', 'click', () => { this._set('hotkeys', null); this.render(); });
-    on('ceResetBars', 'click', () => { this._set('tiles', null); this._set('barHide', []); this.render(); });
+    on('ceResetBars', 'click', () => { this._set('tiles', null); this._set('barHide', []); this._set('ring', null); this.render(); });
     on('ceAddHotkey', 'click', () => (this.listen ? this._stopListening() : this._listen()));
     on('ceRemap', 'click', () => { this.close(); this.v._openRemap(); });
     on('ceKeysBar', 'click', () => { this.close(); this.v._openKeysEditor(); });
@@ -218,21 +219,34 @@ export class ControlsEditor {
   }
 
   _renderBars() {
-    // The phone sheet: ticked ones in their order (with buttons to move them), then the rest.
-    const shown = tilesOf(this.v.prefs.get('tiles'));
-    const save = next => { this._set('tiles', next); this._renderBars(); };
-    const order = [...shown, ...TILE_CHOICES.filter(id => !shown.includes(id))];
-    this.$('ceTiles').replaceChildren(...order.map(id => {
-      const a = ACTION_BY_ID.get(id);
-      const on = shown.includes(id);
+    // The phone sheet, and the shortcut ring: ticked ones in their order (with buttons to move them), then the rest.
+    const tiles = tilesOf(this.v.prefs.get('tiles'));
+    this._orderList('ceTiles', tiles, TILE_CHOICES, next => { this._set('tiles', next); this._renderBars(); });
+    const ring = ringOf(this.v.prefs.get('ring'));
+    this._orderList('ceRing', ring, RING_CHOICES, next => { this._set('ring', next); this._renderBars(); }, RING_MAX);
+    // The toolbar: which buttons are on it.
+    const hidden = barHideOf(this.v.prefs.get('barHide'));
+    this.$('ceBar').replaceChildren(...BAR_BUTTONS.map(([id, name]) => {
+      const box = el('input', { type: 'checkbox', checked: !hidden.includes(id) });
+      box.addEventListener('change', () => this._set('barHide', box.checked ? hidden.filter(x => x !== id) : [...hidden, id]));
+      return el('label', { className: 'ke-item' }, box, el('span', { className: 'ce-tile-name', textContent: name }));
+    }));
+  }
+
+  // A list of actions to tick and put in order; at most `max` ticked.
+  _orderList(id, shown, all, save, max = Infinity) {
+    const order = [...shown, ...all.filter(x => !shown.includes(x))];
+    this.$(id).replaceChildren(...order.map(aid => {
+      const a = ACTION_BY_ID.get(aid);
+      const on = shown.includes(aid);
       const name = a.short ?? a.label;
-      const box = el('input', { type: 'checkbox', checked: on });
-      box.addEventListener('change', () => save(box.checked ? [...shown, id] : shown.filter(x => x !== id)));
+      const box = el('input', { type: 'checkbox', checked: on, disabled: !on && shown.length >= max });
+      box.addEventListener('change', () => save(box.checked ? [...shown, aid] : shown.filter(x => x !== aid)));
       const item = el('label', { className: 'ke-item' }, box, el('span', { className: 'ce-tile-name', textContent: name }));
       const row = el('div', { className: 'ce-order' }, item);
-      row.dataset.id = id;
+      row.dataset.id = aid;
       if (on) {
-        const i = shown.indexOf(id);
+        const i = shown.indexOf(aid);
         const move = (d, text, label) => {
           const b = el('button', { type: 'button', className: 'ce-move', textContent: text, disabled: i + d < 0 || i + d >= shown.length });
           b.setAttribute('aria-label', `${label}: ${name}`);
@@ -240,7 +254,7 @@ export class ControlsEditor {
             const next = [...shown];
             [next[i], next[i + d]] = [next[i + d], next[i]];
             save(next);
-            this.$('ceTiles').querySelector(`[data-id="${id}"] .ce-move[data-d="${d}"]`)?.focus({ preventScroll: true });
+            this.$(id).querySelector(`[data-id="${aid}"] .ce-move[data-d="${d}"]`)?.focus({ preventScroll: true });
           });
           b.dataset.d = String(d);
           return b;
@@ -248,13 +262,6 @@ export class ControlsEditor {
         row.append(move(-1, '↑', 'Move up'), move(1, '↓', 'Move down'));
       }
       return row;
-    }));
-    // The toolbar: which buttons are on it.
-    const hidden = barHideOf(this.v.prefs.get('barHide'));
-    this.$('ceBar').replaceChildren(...BAR_BUTTONS.map(([id, name]) => {
-      const box = el('input', { type: 'checkbox', checked: !hidden.includes(id) });
-      box.addEventListener('change', () => this._set('barHide', box.checked ? hidden.filter(x => x !== id) : [...hidden, id]));
-      return el('label', { className: 'ke-item' }, box, el('span', { className: 'ce-tile-name', textContent: name }));
     }));
   }
 
@@ -286,11 +293,15 @@ export class ControlsEditor {
       swapCtrlCmd: v => (typeof v === 'boolean' ? v : undefined),
       swipe: v => (v in SWIPE_ACTIONS ? v : undefined),
       padSwipe: v => (v in SWIPE_ACTIONS ? v : undefined),
+      ring: v => (Array.isArray(v) ? ringOf(v) : null),
+      pads: v => (Array.isArray(v) ? cleanLayouts(v) : undefined),
     };
     // Custom keys first: the keys bar can name them.
     for (const k of ['customKeys', ...SHARED.filter(k => k !== 'customKeys')]) {
       if (!(k in got)) continue;
-      const v = clean[k](got[k]);
+      let v = clean[k](got[k]);
+      // Game layouts are added to this device's, not put in their place (a layout of the same id is replaced).
+      if (k === 'pads' && v) v = cleanLayouts([...cleanLayouts(this.v.prefs.get('pads')).filter(l => !v.some(x => x.id === l.id)), ...v]);
       if (v !== undefined) this.v.prefs.set(k, k === 'keysBar' ? cleanBar(v, cleanCustom(this.v.prefs.get('customKeys'))) : v);
     }
     this.v._controlsChanged?.('all');
@@ -302,7 +313,8 @@ export class ControlsEditor {
 
   _resetAll() {
     const d = defaultPrefs({ apple: this.v.apple });
-    for (const k of SHARED) this.v.prefs.set(k, d[k]);
+    // (Game layouts are things made, not settings: they stay.)
+    for (const k of SHARED) if (k !== 'pads') this.v.prefs.set(k, d[k]);
     this.v._controlsChanged?.('all');
     this.render();
     this.$('ceCode').value = exportCode(this.v.prefs.values);

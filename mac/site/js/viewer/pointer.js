@@ -27,6 +27,9 @@ const speed = (v, [lo, hi]) => Math.min(hi, Math.max(lo, Number(v) || 1));
 const PINCH_PX = 100, PINCH_MOST = 40, PINCH_END_MS = 500;
 const PINCH_STEP = 25, PINCH_GAP_MS = 300;
 
+// A game control's wheel button: one notch of a mouse wheel, in page pixels (what Chrome makes of one).
+const WHEEL_NOTCH_PX = 100;
+
 // Touchpad mode: the Mac's pointer moves this many times as far as the finger, across the picture.
 const TOUCHPAD_SPEED = 1.6;
 
@@ -291,6 +294,36 @@ export class PointerInput {
   scrollBy(dy) {
     if (!this.enabled()) return;
     this._scroll(0, dy, this.last);
+  }
+
+  // --- for the game controls (gamepad-ui.js) ---
+
+  // Moves the Mac's pointer by (dx, dy) of this page's pixels, the way a captured mouse does: the movement goes with the
+  // new position, so a game that keeps the pointer for itself (a first-person camera) turns by it.
+  nudge(dx, dy) {
+    if (!this.enabled()) return;
+    const [sw, sh] = this.shownSize();
+    if (!(sw > 0 && sh > 0)) return;
+    const fx = dx / sw, fy = dy / sh;
+    const clamp = v => Math.min(1, Math.max(0, v));
+    this.last = { x: clamp(this.last.x + fx), y: clamp(this.last.y + fy) };
+    this._followLast();
+    const m = this.pendingMove?.dx !== undefined ? this.pendingMove : { dx: 0, dy: 0 };
+    this.pendingMove = { t: 'm', x: this.last.x, y: this.last.y, dx: m.dx + fx, dy: m.dy + fy };
+    this._sendSoon();
+  }
+
+  // A mouse button pressed or let go where the Mac's pointer is now.
+  pressButton(b, down) {
+    if (down && !this.enabled()) return;
+    this._flushMove();
+    this.session.sendInput({ t: 'b', b, d: down, x: this.last.x, y: this.last.y, n: 1 });
+  }
+
+  // The wheel, one notch (+1 down, -1 up), where the Mac's pointer is.
+  wheelNotch(n) {
+    if (!this.enabled()) return;
+    this._scroll(0, n * WHEEL_NOTCH_PX, this.last);
   }
 
   // Scrolling (wheel, touchpad or fingers), at the chosen speed. A swipe was told apart before this, at the real size.

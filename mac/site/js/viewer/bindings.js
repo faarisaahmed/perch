@@ -178,7 +178,7 @@ export const hotkeysOf = v => cleanHotkeys(v) ?? HOTKEY_DEFAULTS.map(h => ({ ...
 // --- moving a setup to another device ---
 
 // The controls that travel together (Settings > Controls > Share).
-export const SHARED = ['gestures', 'mouseButtons', 'hotkeys', 'tiles', 'barHide', 'keysBar', 'customKeys', 'keyRemap', 'swapCtrlCmd', 'swipe', 'padSwipe'];
+export const SHARED = ['gestures', 'mouseButtons', 'hotkeys', 'tiles', 'barHide', 'keysBar', 'customKeys', 'keyRemap', 'swapCtrlCmd', 'swipe', 'padSwipe', 'ring', 'pads'];
 const PREFIX = 'perch-controls-1:';
 
 const b64 = s => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

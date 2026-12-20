@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="650b30790bbf4aa8">
+<meta name="perch-build" content="37bc63dcee0df4dd">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -64,6 +64,7 @@
 <link rel="stylesheet" href="css/perch.css">
 <link rel="stylesheet" href="css/connect.css">
 <link rel="stylesheet" href="css/platform.css">
+<link rel="stylesheet" href="css/gamepad.css">
 <script src="js/platform.js"></script>
 
 </head>
@@ -327,6 +328,10 @@
     <button type="button" id="optControls" class="btn small" data-icon="settings">Change gestures, buttons, shortcuts and bars…</button>
     <p class="fine" id="controlsHelp">Make taps, swipes, mouse buttons and keys do what you like, choose what the bars show, and copy your setup to another device.</p>
     <button type="button" id="optHelp" class="btn small" data-icon="help">Gestures and shortcuts: what does what</button>
+    <p class="menu-head" id="gameHead">Games</p>
+    <button type="button" id="optGame" class="btn small" data-icon="game" aria-pressed="false">Game controls</button>
+    <button type="button" id="optGameEdit" class="btn small" data-icon="settings">Game layouts: make one for each game…</button>
+    <p class="fine" id="gameHelp">Sticks, a D-pad and buttons over the picture, each pressing whatever key or mouse button you choose. Start from a layout for your kind of game, then move, resize and change anything. On a phone, hold the bird for shortcuts, game controls among them.</p>
     <p class="menu-head">Mouse and touch</p>
     <label class="check" id="touchpadWrap" hidden><input type="checkbox" id="optTouchpad"> Touchpad mode</label>
     <p class="fine" id="touchpadHelp" hidden>Your finger moves the Mac's pointer like a laptop's touchpad; tap to click
@@ -441,6 +446,9 @@
       <h3>Phone sheet</h3>
       <p class="fine">The big buttons the bird opens on a phone, in this order. Disconnect is always last.</p>
       <div id="ceTiles" class="ce-list"></div>
+      <h3>Shortcut ring</h3>
+      <p class="fine">Hold the bird on a phone and these open around it, up to 8: slide onto one and let go.</p>
+      <div id="ceRing" class="ce-list"></div>
       <h3>Toolbar</h3>
       <p class="fine">The buttons on the bar. Settings and Disconnect always stay, and the search finds everything either way.</p>
       <div id="ceBar" class="ce-list"></div>

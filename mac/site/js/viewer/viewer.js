@@ -6,7 +6,9 @@
 import { PointerInput } from './pointer.js';
 import { KeyboardInput } from './keyboard.js';
 import { Banners } from './banners.js';
-import { searchActions, matches, ACTIONS, tilesOf, BAR_BUTTONS, barHideOf } from './actions.js';
+import { searchActions, matches, ACTIONS, tilesOf, BAR_BUTTONS, barHideOf, ringOf } from './actions.js';
+import { GamePad } from './gamepad-ui.js';
+import { Ring } from './ring.js';
 import { GESTURES, MOUSE_BUTTONS, bindingOf, clicksFor, comboOf, hotkeysOf } from './bindings.js';
 import { ControlsEditor } from './controls-editor.js';
 import { HelpUi } from './help-ui.js';
@@ -35,6 +37,8 @@ const EDGES = ['top', 'bottom', 'left', 'right'];
 const DOUBLE_ESC_MS = 600;   // Esc twice within this brings back a hidden pointer
 const ESC_SEEN_MS = 400;     // an Esc the page saw this recently already went to the Mac
 const AUTO_RECONNECT_S = 3;  // a dropped connection reconnects by itself after this many seconds (once online)
+// How long the bird is held before the shortcut ring opens (a tap is shorter; a drag moves first).
+const RING_HOLD_MS = 320;
 const PING_MS = 2000;
 const INTRO_DELAY_MS = 900;  // the first-run cards come up this long after the viewer opens
 const SEEN_EVERY_MS = 20000;   // how often the viewer tells the Mac what it showed (_seen)
@@ -141,6 +145,7 @@ export class Viewer {
     this._on(window, 'keydown', e => this._ownShortcut(e), true);
     this.pointer.attach();
     this.keys.attach();
+    this._wireGame(enabled);
     this._wireKeyboardButton();
     this._wireDock();
     this.controls = new ControlsEditor(this);
@@ -214,6 +219,8 @@ export class Viewer {
     this._letSleep();
     this._letGoOfMouse();
     this.keys?.releaseAll();
+    this.pad?.releaseAll();
+    this.ring?.close();
     this._clearTimers();
     this.$('endedTitle').textContent = m.title;
     this.$('endedBody').textContent = m.body;
@@ -278,6 +285,8 @@ export class Viewer {
     clearTimeout(this.inviteTimer);
     clearTimeout(this.introTimer);
     this.help?.destroy();
+    this.pad?.destroy();
+    this.ring?.close();
     this.pointer?.detach();
     this.keys?.detach();
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
@@ -1625,6 +1634,7 @@ export class Viewer {
   _controlsChanged(k) {
     if (k === 'barHide' || k === 'all') { this._applyBar(); this._placeToolbar(); }
     if (k === 'all') {
+      this.pad?.reload();
       this._renderKeys();
       this._setRemap(this.prefs.get('keyRemap'));
       this.$('optSwap').checked = !!this.prefs.get('swapCtrlCmd');
@@ -1656,16 +1666,31 @@ export class Viewer {
     $('optDock').value = this.prefs.get('dock');
     this._on($('optDock'), 'change', e => { this.prefs.set('dock', e.target.value); this._placeToolbar(); this._showToolbar(); });
     // Drag the bird up or down either side; let go and it settles on the nearer side. A tap opens the sheet.
+    // Held still for a moment instead: the shortcut ring opens around it (slide onto one and let go).
     let drag = null;
+    this.ring = new Ring({ root: this.root, onClose: () => this.surface.focus({ preventScroll: true }) });
+    const at = e => { const r = this.root.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     this._on(bird, 'pointerdown', e => {
       if (e.button) return;
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, top: dock.offsetTop, moved: false };
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, top: dock.offsetTop, moved: false, ring: false };
       try { bird.setPointerCapture(e.pointerId); } catch {}
+      clearTimeout(this.ringTimer);
+      this.ringTimer = setTimeout(() => {
+        if (!drag || drag.moved) return;
+        const items = this._ringItems();
+        if (!items.length) return;
+        drag.ring = true;
+        const b = bird.getBoundingClientRect(), r = this.root.getBoundingClientRect();
+        this.ring.show(items, b.left + b.width / 2 - r.left, b.top + b.height / 2 - r.top);
+      }, RING_HOLD_MS);
     });
+    this._on(bird, 'contextmenu', e => e.preventDefault());
     this._on(bird, 'pointermove', e => {
       if (!drag || e.pointerId !== drag.id) return;
+      if (drag.ring) { this.ring.move(...at(e)); return; }
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) < 10) return;
+      clearTimeout(this.ringTimer);
       drag.moved = true;
       this.root.classList.add('dock-dragging');
       dock.style.setProperty('--dock-top', `${Math.round(drag.top + dy)}px`);
@@ -1675,6 +1700,14 @@ export class Viewer {
       if (!drag || e.pointerId !== drag.id) return;
       const d = drag;
       drag = null;
+      clearTimeout(this.ringTimer);
+      if (d.ring) {
+        // The click that follows mustn't open the sheet as well.
+        this.dockDragged = true;
+        setTimeout(() => { this.dockDragged = false; }, 0);
+        if (e.type === 'pointerup') this.ring.release(...at(e)); else this.ring.close();
+        return;
+      }
       if (!d.moved) return;
       this.dockDragged = true;
       setTimeout(() => { this.dockDragged = false; }, 0);
@@ -1683,7 +1716,7 @@ export class Viewer {
       const H = this.root.clientHeight;
       const top = d.top + (e.clientY - d.y);
       this.prefs.set('dock', e.clientX < this.root.clientWidth / 2 ? 'left' : 'right');
-      this.prefs.set('dockY', Math.min(1, Math.max(0, top / Math.max(1, H - dock.offsetHeight))));
+      this.prefs.set(this._dockKey(), Math.min(1, Math.max(0, top / Math.max(1, H - dock.offsetHeight))));
       $('optDock').value = this.prefs.get('dock');
       this._placeToolbar();
     };
@@ -1695,12 +1728,57 @@ export class Viewer {
     });
   }
 
+  // The bird's height is kept apart while game controls are on: they want the corners, so it goes to the top.
+  _dockKey() { return this.pad?.shown ? 'padDockY' : 'dockY'; }
+
+  // The shortcut ring's actions: as chosen in Settings > Controls > Bars, those that can be used here.
+  _ringItems() {
+    const byId = new Map(ACTIONS.map(a => [a.id, a]));
+    return ringOf(this.prefs.get('ring')).map(id => byId.get(id)).filter(a => a && this._actionAvailable(a)).map(a => {
+      const mark = document.createElement('span');
+      mark.setAttribute('aria-hidden', 'true');
+      const target = a.target && this.$(a.target);
+      if (a.glyph) mark.textContent = a.glyph;
+      else if (a.quality) mark.textContent = { smooth: 'S', balanced: 'B', sharp: 'HD' }[a.quality];
+      else mark.append(icon(a.id === 'sound' && this.video.muted ? 'muted' : target?.dataset.icon || 'info', { size: 24 }));
+      const label = a.id === 'game' ? (this.pad?.shown ? 'Hide game' : 'Game') : a.short ?? a.label.replace(/^Picture: /, '');
+      return { id: a.id, label, mark, run: () => this._runAction(a) };
+    });
+  }
+
+  // --- game controls (viewer/gamepad-ui.js) ---
+
+  _wireGame(enabled) {
+    const $ = this.$;
+    this.pad = new GamePad({
+      root: this.root, before: $('handle'), prefs: this.prefs, enabled,
+      send: {
+        key: m => this.session.sendInput(m),
+        button: (b, down) => this.pointer.pressButton(b, down),
+        wheel: n => this.pointer.wheelNotch(n),
+        nudge: (dx, dy) => this.pointer.nudge(dx, dy),
+      },
+      onShown: on => {
+        $('optGame').setAttribute('aria-pressed', String(on));
+        $('optGame').textContent = on ? 'Hide the game controls' : 'Show the game controls';
+        this._placeDock();
+      },
+    });
+    // Something a person in control does, on a touch screen.
+    const touch = !!this.touchFirst || (globalThis.navigator?.maxTouchPoints ?? 0) > 0;
+    for (const id of ['gameHead', 'optGame', 'optGameEdit', 'gameHelp']) $(id).hidden = this.guest || !touch;
+    $('optGame').textContent = 'Show the game controls';
+    this._on($('optGame'), 'click', () => { this._toggleMenu(false); this.pad.toggle(); });
+    this._on($('optGameEdit'), 'click', () => { this._toggleMenu(false); this.pad.openSheet(); });
+    if (!this.guest && touch) this.pad.restore();
+  }
+
   // Where the dock sits: its chosen height, kept clear of the phone's keyboard and the keys bar above it.
   _placeDock() {
     if (!this.phone) return;
     const dock = this.$('dock'), bar = this.$('keysBar');
     const H = this.root.clientHeight, h = dock.offsetHeight;
-    dock.style.setProperty('--dock-top', `${Math.round(this.prefs.get('dockY') * Math.max(0, H - h))}px`);
+    dock.style.setProperty('--dock-top', `${Math.round(this.prefs.get(this._dockKey()) * Math.max(0, H - h))}px`);
     dock.style.setProperty('--dock-room', `${!bar.hidden ? bar.offsetHeight + 8 : 0}px`);
     dock.style.setProperty('--dock-h', `${h}px`);
   }

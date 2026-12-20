@@ -1,0 +1,143 @@
+/* Game controls over the picture (js/viewer/gamepad-ui.js), and the shortcut ring that opens from the bird
+   (js/viewer/ring.js). Sizes are in --pad-u, the screen's shorter side, so a layout looks the same on any phone. */
+
+.pad-layer {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none; touch-action: none;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  --pad-u: 400px; --pad-alpha: .6;
+}
+.pad-layer[hidden] { display: none; }
+/* Set to look around: a finger anywhere on the picture moves the mouse, so the whole layer takes it. */
+.pad-layer.pad-rest-look, .pad-layer.editing { pointer-events: auto; }
+.pad-layer.editing { background: rgba(4, 32, 29, .35); }
+
+.pad-ctl {
+  position: absolute; width: calc(var(--s) * var(--pad-u)); height: calc(var(--s) * var(--pad-u));
+  transform: translate(-50%, -50%); border-radius: 50%; pointer-events: auto; touch-action: none;
+  display: grid; place-items: center; opacity: var(--pad-alpha); color: #fff;
+  font: 700 var(--fs, 14px)/1 system-ui, sans-serif;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .6);
+}
+.pad-label { pointer-events: none; max-width: 92%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+
+.pad-button { background: rgba(20, 24, 32, .55); border: 2px solid rgba(255, 255, 255, .55); }
+.pad-button.pad-toggle { border-style: dashed; }
+.pad-button.on { background: rgba(45, 212, 191, .7); border-color: #2dd4bf; color: #04201d; text-shadow: none; opacity: 1; }
+
+.pad-stick, .pad-look { background: rgba(20, 24, 32, .35); border: 2px solid rgba(255, 255, 255, .4); }
+.pad-stick .pad-label { position: absolute; bottom: 8%; font-size: 12px; opacity: .8; }
+.pad-knob {
+  position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; border-radius: 50%; pointer-events: none;
+  background: rgba(255, 255, 255, .55); box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
+  transform: translate(calc(-50% + var(--kx, 0%) * 1.2), calc(-50% + var(--ky, 0%) * 1.2));
+}
+.pad-stick.active { opacity: 1; }
+.pad-stick.active .pad-knob { background: #2dd4bf; }
+.pad-look { border-style: dashed; border-radius: 22%; }
+.pad-look.active { opacity: 1; border-color: #2dd4bf; }
+
+.pad-dpad { border-radius: 0; }
+.pad-arrow {
+  position: absolute; width: 34%; height: 34%; background: rgba(20, 24, 32, .55); border: 2px solid rgba(255, 255, 255, .5);
+  border-radius: 8px; pointer-events: none;
+}
+.pad-arrow::after {
+  content: ""; position: absolute; left: 50%; top: 50%; border: 7px solid transparent; transform: translate(-50%, -50%);
+}
+.pad-up { left: 33%; top: 0; } .pad-up::after { border-bottom-color: #fff; margin-top: -3px; }
+.pad-down { left: 33%; bottom: 0; } .pad-down::after { border-top-color: #fff; margin-top: 3px; }
+.pad-left { left: 0; top: 33%; } .pad-left::after { border-right-color: #fff; margin-left: -3px; }
+.pad-right { right: 0; top: 33%; } .pad-right::after { border-left-color: #fff; margin-left: 3px; }
+.pad-dpad[data-dirs~="0"] .pad-up, .pad-dpad[data-dirs~="1"] .pad-left,
+.pad-dpad[data-dirs~="2"] .pad-down, .pad-dpad[data-dirs~="3"] .pad-right { background: rgba(45, 212, 191, .8); border-color: #2dd4bf; }
+.pad-dpad.active { opacity: 1; }
+
+/* The editor */
+.pad-layer.editing .pad-ctl { opacity: .9; outline: 2px dashed rgba(255, 255, 255, .35); outline-offset: 3px; cursor: grab; }
+.pad-layer.editing .pad-ctl.selected { outline: 3px solid #2dd4bf; }
+.pad-bar {
+  position: absolute; top: calc(env(safe-area-inset-top) + 8px); left: 50%; transform: translateX(-50%); z-index: 2;
+  display: flex; gap: 6px; pointer-events: auto; max-width: calc(100% - 140px);
+}
+.pad-bar:empty { display: none; }
+.pad-btn {
+  min-height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid rgba(255, 255, 255, .25);
+  background: rgba(22, 25, 32, .94); color: #e8ebf0; font: 600 14px system-ui, sans-serif; white-space: nowrap;
+}
+.pad-name { overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
+.pad-done { background: #2dd4bf; color: #04201d; border-color: #2dd4bf; }
+.pad-panel {
+  position: absolute; right: calc(env(safe-area-inset-right) + 70px); top: calc(env(safe-area-inset-top) + 56px); z-index: 2;
+  width: min(300px, 46vw); max-height: calc(100% - 70px); overflow: auto; pointer-events: auto;
+  background: rgba(22, 25, 32, .97); border: 1px solid rgba(255, 255, 255, .15); border-radius: 14px; padding: 10px 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .5); display: grid; gap: 6px; align-content: start; font: 14px system-ui, sans-serif; color: #e8ebf0;
+}
+.pad-panel.pad-panel-left { right: auto; left: calc(env(safe-area-inset-left) + 12px); }
+.pad-panel[hidden] { display: none; }
+.pad-panel-head { display: flex; align-items: center; justify-content: space-between; }
+.pad-x { width: 36px; height: 36px; border-radius: 18px; border: 0; background: rgba(255, 255, 255, .08); color: inherit; font-size: 20px; }
+.pad-row { display: grid; grid-template-columns: 74px 1fr; align-items: center; gap: 8px; }
+.pad-row > span { color: #aab2bf; font-size: 13px; }
+.pad-row input[type=text], .pad-row select { min-height: 36px; width: 100%; box-sizing: border-box; }
+.pad-row input[type=range] { width: 100%; accent-color: #2dd4bf; }
+.pad-dirs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.pad-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.pad-pick { justify-content: flex-start; }
+
+/* Choosing a key */
+.pad-picker, .pad-sheet { z-index: 6; }
+.pad-pick-card, .pad-sheet-card { width: min(640px, 100%); max-height: calc(100% - 8px); overflow: auto; outline: none; }
+.pad-keys h3 { margin: 12px 0 6px; font-size: 13px; color: #aab2bf; }
+.pad-key-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.pad-key {
+  min-width: 44px; min-height: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .2);
+  background: rgba(255, 255, 255, .06); color: inherit; font: 600 15px system-ui, sans-serif;
+}
+.pad-key.current { border-color: #2dd4bf; background: rgba(45, 212, 191, .2); }
+.pad-mods { display: flex; gap: 6px; flex-wrap: wrap; }
+.pad-mod[aria-pressed="true"] { background: #2dd4bf; color: #04201d; }
+
+/* The list of layouts */
+.pad-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.pad-item {
+  min-height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid rgba(255, 255, 255, .2);
+  background: rgba(255, 255, 255, .06); color: inherit; font: 600 14px system-ui, sans-serif;
+}
+.pad-item.current { background: #2dd4bf; color: #04201d; border-color: #2dd4bf; }
+.pad-this { display: grid; gap: 8px; margin-top: 8px; }
+.pad-this h3 { margin: 6px 0 0; }
+.pad-this .pad-row { grid-template-columns: 130px 1fr; }
+.pad-templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.pad-template {
+  display: grid; gap: 4px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, .18);
+  background: rgba(255, 255, 255, .05); color: inherit; font: 13px/1.35 system-ui, sans-serif;
+}
+.pad-template strong { font-size: 15px; }
+.pad-template span { color: #aab2bf; }
+
+/* The shortcut ring */
+.ring { position: absolute; inset: 0; z-index: 6; background: rgba(0, 0, 0, .25); touch-action: none; }
+.ring-item {
+  position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; padding: 0;
+  display: grid; place-items: center; border: 1px solid rgba(255, 255, 255, .22); background: rgba(22, 25, 32, .96);
+  color: #e8ebf0; box-shadow: 0 6px 20px rgba(0, 0, 0, .5); font: 600 18px system-ui, sans-serif;
+  animation: ring-in .16s ease-out both;
+}
+.ring-item.hot, .ring-item:focus-visible { background: #2dd4bf; color: #04201d; transform: scale(1.14); outline: none; }
+.ring-name {
+  position: absolute; top: 100%; margin-top: 3px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  font-size: 11px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .9); pointer-events: none;
+}
+.ring-item.hot .ring-name { color: #fff; }
+@keyframes ring-in { from { transform: translate(var(--from-x), var(--from-y)) scale(.4); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .ring-item { animation: none; } }
+
+/* The page's own label, section and text-box sizes are for its forms: compact here. */
+.pad-panel label, .pad-sheet label, .pad-panel .check, .pad-sheet .check { margin: 0; }
+.pad-panel .check { min-height: 32px; font-size: 13px; }
+.pad-panel input[type=text], .pad-sheet input[type=text] { min-height: 34px; padding: 6px 10px; }
+.pad-panel .btn.small, .pad-dirs .btn.small { min-height: 34px; padding: 4px 12px; }
+.pad-panel-head strong { font-size: 15px; }
+.pad-keys, .pad-this { padding: 0; }
+.pad-pick-card:focus, .pad-sheet-card:focus, .pad-pick-card:focus-visible, .pad-sheet-card:focus-visible { outline: none; }
+.pad-pick-card h2, .pad-sheet-card h2 { font-size: 1.2rem; }
