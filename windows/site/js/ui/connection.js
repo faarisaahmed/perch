@@ -21,8 +21,8 @@ import { RelayMedia, relayMediaSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
-import { noReplyYet, NO_REPLY_MS } from './deadpath.js';
-import { candidatesOf, familyFits, familyOf, reachableFamilies } from '../shared/route.js';
+import { noReplyYet, NO_REPLY_MS, NO_REPLY_AGAIN_MS } from './deadpath.js';
+import { candidatesOf, familyFits, familyOf, reachableFamilies, selectedRoute } from '../shared/route.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
 } from '../shared/rendezvous.js';
@@ -135,15 +135,16 @@ export class Connection {
   constructor({ route, hostId, sigKey, macName, pairId, guestId = null, guestSecret = null, label, brokers, iceServers, pin = null,
     certificate = null, log = () => {}, onStage = () => {}, PeerConnection = globalThis.RTCPeerConnection,
     transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null,
-    blockedBefore = false, onNetwork = () => {}, rendezvous = null, publicAddress = null }) {
+    blockedBefore = false, onNetwork = () => {}, deadBefore = false, onDirect = () => {}, rendezvous = null, publicAddress = null }) {
     // early: {hello(), offer(first)} for a sign-in that starts at the meeting point (signin.js backupEarly): more for the
     // hello, and a look at the offer before connecting that may throw (a wrong password), which cancels with the PC.
     Object.assign(this, { route, hostId, sigKey, macName, pairId, guestId, guestSecret, label, brokers, iceServers, pin, certificate,
-      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork, rendezvous, publicAddress });
+      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork, deadBefore, onDirect, rendezvous, publicAddress });
     // rendezvous: broker connections already made for this sign-in (ui/warm.js), to use instead of connecting now.
     // blockedBefore: the last sign-in found this network blocking direct connections; onNetwork(blocked) is told what
     // this one found, for the next. publicAddress: a promise of this browser's public address, as the PC's relay
-    // sees it (nearby.js), or null.
+    // sees it (nearby.js), or null. deadBefore: the last direct attempt from here heard nothing back, so this one gets
+    // NO_REPLY_AGAIN_MS, not NO_REPLY_MS; onDirect(dead) is told how this one went (a silent one, or one that worked).
     this.sid = toB64url(randomBytes(16));
     this.rdv = null;
     this.pc = null;
@@ -276,12 +277,18 @@ export class Connection {
     await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(this.relayWhy ? { why: this.relayWhy } : {}) }
       : { t: 'answer', sid: this.sid, sdp: this.answerSdp, view: 1 });
     this._answeredOn = { topic, key };
+    this._answeredAt = Date.now();
     if (this.via === 'relay') this._openRelaySocket();
     else this._closeEarlyRelay();
 
     this.onStage('checking');
     if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto' && !this.near) this._watchForReply();
     const hi = await this.next(['hi'], this.near ? NEAR_HI_TIMEOUT_MS : HI_TIMEOUT_MS, 'webrtc');
+    // A direct connection over the internet worked: the next attempt from here gets the usual wait again. One on the
+    // PC's own network says nothing about the next one away from it.
+    if (this.via !== 'relay' && !this.near) {
+      this.pc?.getStats().then(r => { if (selectedRoute(r) !== 'lan') this.onDirect(false); }, () => {});
+    }
     // The rendezvous has done its job; don't keep three WebSockets open for the whole session.
     this.rdv.close();
     this.rdv = null;
@@ -709,19 +716,23 @@ export class Connection {
   // not after the 16–20 s the browser (or the wait for the hi) takes to give up.
   _watchForReply() {
     const pc = this.pc;
+    const wait = this.deadBefore ? NO_REPLY_AGAIN_MS : NO_REPLY_MS;
     setTimeout(async () => {
       if (this.closed || this.pc !== pc || !pc) return;
       let stats;
       try { stats = await pc.getStats(); } catch { return; }
       if (this.closed || this.pc !== pc || noReplyYet(stats) !== true) return;
-      this.log(`no reply to any direct connection check in ${NO_REPLY_MS / 1000} s: trying the PC’s Worker relay`);
+      this.log(`no reply to any direct connection check in ${wait / 1000} s: trying the PC’s Worker relay`);
+      this.onDirect(true);
       this._shutdown(new RoostError('webrtc', { message: 'no reply to direct connection checks' }));
-    }, NO_REPLY_MS);
+    }, wait);
   }
 
   _linkState(state) {
     if (this.closed) return;
     if (state === 'connected') {
+      // How long a direct path that works took to come up after the answer (tests: NO_REPLY_AGAIN_MS's margin).
+      if (this.linkMs == null && this._answeredAt) this.linkMs = Date.now() - this._answeredAt;
       clearTimeout(this._lostTimer);
       this._lostTimer = null;
       this.onlink('connected');

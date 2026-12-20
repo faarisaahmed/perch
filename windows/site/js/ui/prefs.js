@@ -19,6 +19,8 @@ export function defaultPrefs({ apple = false } = {}) {
     lastView: null,
     // When this browser's network last looked blocked to direct connections (ms since 1970), or 0 (connection.js).
     netBlocked: 0,
+    // When a direct attempt from this browser last heard nothing back (ms since 1970), or 0 (connection.js deadBefore).
+    directDead: 0,
     captureOnClick: false, hideCursor: false, touchpad: false,
     updateNoted: '', // the newer Roost for the PC last offered over the picture ("1.2.3", "1.2.3 restart"): once each
     kbdNoted: false, // the phone's keyboard button has been pointed out, or used: not pointed out again
@@ -52,6 +54,7 @@ export class Prefs {
         const lr = saved.linkRoom;
         if (lr && Number.isFinite(lr.kbps) && lr.kbps > 0 && typeof lr.via === 'string' && Number.isFinite(lr.at)) this.values.linkRoom = { kbps: lr.kbps, via: lr.via, at: lr.at };
         if (Number.isFinite(saved.netBlocked) && saved.netBlocked >= 0) this.values.netBlocked = saved.netBlocked;
+        if (Number.isFinite(saved.directDead) && saved.directDead >= 0) this.values.directDead = saved.directDead;
         const br = saved.backupRelay;
         if (br && typeof br.name === 'string' && typeof br.relay === 'string') this.values.backupRelay = { name: br.name.slice(0, 40), relay: br.relay.slice(0, 200) };
         if (typeof saved.updateNoted === 'string') this.values.updateNoted = saved.updateNoted.slice(0, 48);

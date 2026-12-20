@@ -33,6 +33,20 @@ export function routeOf(localType, remoteType, remoteAddress) {
   return 'internet';
 }
 
+// Which way the connection runs (above), from the candidate pair the browser chose: 'lan', 'internet',
+// 'turn', or null before it has chosen. (A session over the relay Worker has no such report: the caller knows that.)
+export function selectedRoute(report) {
+  const all = [...(report.values ? report.values() : report)];
+  const byId = new Map(all.map(s => [s.id, s]));
+  const transport = all.find(s => s.type === 'transport' && s.selectedCandidatePairId);
+  const pair = (transport && byId.get(transport.selectedCandidatePairId))
+    ?? all.find(s => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
+  if (!pair) return null;
+  const local = byId.get(pair.localCandidateId), remote = byId.get(pair.remoteCandidateId);
+  if (!local || !remote) return null;
+  return routeOf(local.candidateType, remote.candidateType, remote.address ?? remote.ip);
+}
+
 // --- address families (IPv4, IPv6) ---
 // A phone on mobile data can have a public address of each kind, found by STUN at different moments (Perch host.log,
 // December 2026: an iPhone's answers that held one public address went nowhere and fell back to the relay after 5 s;

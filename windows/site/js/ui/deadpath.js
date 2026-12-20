@@ -15,6 +15,11 @@
 // don't say that, when checks went out and not one was answered); false when something came back; null when this
 // browser's stats don't say, and then the usual waits apply.
 export const NO_REPLY_MS = 5000; // after the answer went: ample for a path that works, a quarter of the old wait
+// ...and this long where the last direct attempt from this browser heard nothing back either (Perch host.log, 19 and 20
+// December 2026: an iPhone away from home, four of six direct attempts silent, each costing the whole 5 s before the
+// relay). A path that works has answered well within it: the e2e test's slow path (150 ms each way, 60 ms jitter) is up
+// in under a second (tests/e2e/relay.test.mjs). Cleared by the next direct connection that works.
+export const NO_REPLY_AGAIN_MS = 2000;
 
 export function noReplyYet(stats) {
   let sent = 0, heard = 0, told = false, link = null;

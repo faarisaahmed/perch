@@ -23,6 +23,8 @@ export function defaultPrefs({ apple = false } = {}) {
     lastView: null,
     // When this browser's network last looked blocked to direct connections (ms since 1970), or 0 (connection.js).
     netBlocked: 0,
+    // When a direct attempt from this browser last heard nothing back (ms since 1970), or 0 (connection.js deadBefore).
+    directDead: 0,
     captureOnClick: false, hideCursor: false,
     updateNoted: '', // the newer Perch for the Mac last offered over the picture ("1.2.3", "1.2.3 restart"): once each
     kbdNoted: false, // the phone's keyboard button has been pointed out, or used: not pointed out again
@@ -60,6 +62,7 @@ const CHECKS = {
   lastView: v => (v && typeof v.name === 'string' && typeof v.geo === 'string' && Number.isFinite(v.edge) ? { name: v.name.slice(0, 64), geo: v.geo.slice(0, 64), edge: v.edge } : undefined),
   linkRoom: v => (v && Number.isFinite(v.kbps) && v.kbps > 0 && typeof v.via === 'string' && Number.isFinite(v.at) ? { kbps: v.kbps, via: v.via, at: v.at } : undefined),
   netBlocked: v => (Number.isFinite(v) && v >= 0 ? v : undefined),
+  directDead: v => (Number.isFinite(v) && v >= 0 ? v : undefined),
   backupRelay: v => (v && typeof v === 'object' && typeof v.name === 'string' && typeof v.relay === 'string' ? { name: v.name.slice(0, 40), relay: v.relay.slice(0, 200) } : undefined),
   volume: range(0, 1),
   muted: bool, stats: bool, captureOnClick: bool, escToMac: bool, autoReconnect: bool, hideCursor: bool, tbAutoHide: bool,

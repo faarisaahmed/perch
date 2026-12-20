@@ -23,6 +23,9 @@ import { startEmbers } from '../shared/ember.js';
 
 // A network found blocking direct connections is remembered this long (connection.js NO_PUBLIC_ADDRESS_AGAIN_MS).
 const NET_BLOCKED_MS = 7 * 24 * 3600 * 1000;
+// A direct attempt that heard nothing back is remembered this long (connection.js deadBefore): a phone away from home
+// is often on the same network for the evening.
+const DIRECT_DEAD_MS = 24 * 3600 * 1000;
 
 const $ = id => document.getElementById(id);
 
@@ -340,6 +343,8 @@ async function runSession(app, target) {
     transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
     blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, rendezvous, publicAddress: publicAddr,
     onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
+    deadBefore: Date.now() - app.prefs.get('directDead') < DIRECT_DEAD_MS,
+    onDirect: dead => app.prefs.set('directDead', dead ? Date.now() : 0),
   });
   app.conn = conn;
   // The picture's player is made once the Mac has said hi (see primeVideo), or as the picture's track comes after that.

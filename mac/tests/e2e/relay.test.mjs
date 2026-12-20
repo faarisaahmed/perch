@@ -367,13 +367,14 @@ async function signInThrough(netem, name) {
     await page.waitFor(`document.getElementById('video').videoWidth > 16`, { timeoutMs: 15000, what: 'the picture' });
     const ms = Date.now() - t0;
     const via = await page.eval(`window.__perch.conn.via`);
+    const linkMs = await page.eval(`window.__perch.conn.linkMs ?? null`);
     const transport = (await mac.call('state')).session?.transport;
     // A direct attempt given up before the relay: how the Mac ended it, and how long after its hello.
     const m = /never connected directly \((\w+), ([\d.]+) s after the hello\)/.exec(mac.log);
     const gaveUp = m ? { reason: m[1], s: Number(m[2]) } : null;
     await page.click('#tbBye');
     await mac.waitFor(async () => !(await mac.call('state')).session, { what: 'session over' });
-    return { ms, via, transport, gaveUp };
+    return { ms, via, transport, gaveUp, linkMs };
   } finally {
     await mac.stop();
     ownRelay.proc.kill();
@@ -402,7 +403,9 @@ test('a direct path that hears nothing back: by the relay in about 5 s, not 20',
 // ...but a slow direct path that works stays direct: 150 ms each way and jitter, the Mac's relay there all the same.
 test('a slow direct path that works stays direct, though the Mac has a relay', { skip: skip || !!DEPLOYED }, async (t) => {
   const r = await signInThrough('delay=150,jitter=60', 'slowpath');
-  t.diagnostic(`slow direct path: ${r.ms} ms from the password to the picture, ${r.via}`);
+  t.diagnostic(`slow direct path: ${r.ms} ms from the password to the picture, ${r.via}; link up ${r.linkMs} ms after the answer`);
   assert.equal(r.via, 'webrtc', 'direct');
+  // Well inside the 2 s a direct attempt gets where the last one from here heard nothing back (deadpath.js).
+  assert.ok(r.linkMs < 1000, `link up ${r.linkMs} ms after the answer`);
   assert.equal(r.transport, 'webrtc');
 });

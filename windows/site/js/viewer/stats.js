@@ -1,6 +1,6 @@
 // Connection numbers for the stats panel and the link-quality dot, worked out from RTCPeerConnection.getStats().
 // Pure functions: they take the plain stats objects, so tests can feed them made-up reports.
-import { routeOf, ROUTE_WORDS } from '../shared/route.js';
+import { ROUTE_WORDS } from '../shared/route.js';
 
 // Picks the few numbers Roost shows out of a stats report (anything iterable of stats objects, or a Map).
 export function readStats(report) {
@@ -33,19 +33,8 @@ export function readStats(report) {
   return snap;
 }
 
-// Which way the connection runs (shared/route.js), from the candidate pair the browser chose: 'lan', 'internet',
-// 'turn', or null before it has chosen. (A session over the relay Worker has no such report: the caller knows that.)
-export function selectedRoute(report) {
-  const all = [...(report.values ? report.values() : report)];
-  const byId = new Map(all.map(s => [s.id, s]));
-  const transport = all.find(s => s.type === 'transport' && s.selectedCandidatePairId);
-  const pair = (transport && byId.get(transport.selectedCandidatePairId))
-    ?? all.find(s => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
-  if (!pair) return null;
-  const local = byId.get(pair.localCandidateId), remote = byId.get(pair.remoteCandidateId);
-  if (!local || !remote) return null;
-  return routeOf(local.candidateType, remote.candidateType, remote.address ?? remote.ip);
-}
+// selectedRoute: shared/route.js (the sign-in uses it too, connection.js).
+export { selectedRoute } from '../shared/route.js';
 
 // What changed between two snapshots: frames per second, picture size, video bitrate and packet loss in that time.
 export function summarize(prev, cur) {

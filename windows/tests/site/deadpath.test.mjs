@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { noReplyYet, NO_REPLY_MS } from '../../site/js/ui/deadpath.js';
+import { noReplyYet, NO_REPLY_MS, NO_REPLY_AGAIN_MS } from '../../site/js/ui/deadpath.js';
 import { Connection } from '../../site/js/ui/connection.js';
 
 const pair = o => ({ type: 'candidate-pair', state: 'in-progress', nominated: false, ...o });
@@ -75,4 +75,38 @@ test('a connection the page finds dead ends as lost, so it comes back', async ()
   conn.live = true;
   conn.lost();
   assert.equal((await ended).kind, 'lost');
+});
+
+test('where the last direct attempt from here heard nothing back too, the next goes by the relay after 2 s, not 5', async (t) => {
+  // host.log, 19–20 December 2026: an iPhone away from home, four of six direct attempts silent, each 5.2 s from the
+  // answer to the relay's offer. The memory (app.js directDead) is told of a silent attempt, and cleared by one that
+  // works over the internet.
+  assert.equal(NO_REPLY_AGAIN_MS, 2000);
+  const told = [];
+  const run = (stats, deadBefore) => {
+    const conn = new Connection({ route: 'backup', brokers: [], log: () => {}, deadBefore, onDirect: d => told.push(d) });
+    conn.relayOffer = 'offer';
+    conn.pc = statsPc(stats);
+    const t0 = Date.now();
+    const hi = conn.next(['hi'], 20000, 'webrtc').then(() => 'hi', e => ({ kind: e.kind, ms: Date.now() - t0 }));
+    conn._watchForReply();
+    return { conn, hi };
+  };
+  const silent = [pair({ requestsSent: 60, responsesReceived: 0, requestsReceived: 0 })];
+  const again = run(silent, true);
+  const slow = run([pair({ requestsSent: 60, responsesReceived: 2, requestsReceived: 1 })], true);
+  const r = await again.hi;
+  t.diagnostic(`silent again: by the relay after ${r.ms} ms (first time: ${NO_REPLY_MS} ms)`);
+  assert.equal(r.kind, 'webrtc');
+  assert.ok(r.ms >= NO_REPLY_AGAIN_MS - 50 && r.ms < NO_REPLY_AGAIN_MS + 500, `gave up after ${r.ms} ms`);
+  assert.deepEqual(told, [true], 'remembered for the next attempt');
+  await new Promise(res => setTimeout(res, 100));
+  assert.equal(slow.conn.closed, false, 'a path that answers keeps its wait, remembered or not');
+  slow.conn.close();
+  // Without the memory: the usual 5 s, and it is set.
+  told.length = 0;
+  const first = run(silent, false);
+  const r1 = await first.hi;
+  assert.ok(r1.ms >= NO_REPLY_MS - 50, `${r1.ms} ms`);
+  assert.deepEqual(told, [true]);
 });
