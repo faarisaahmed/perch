@@ -6,7 +6,13 @@
 // WebCodecs AudioDecoder → an AudioContext → a MediaStreamAudioDestinationNode's track. A browser without AudioDecoder
 // still gets the picture, without sound.
 
-const MAX_DECODE_QUEUE = 4;   // frames waiting to decode before we skip ahead to the next keyframe
+const MAX_DECODE_QUEUE = 4;   // frames waiting to decode before we skip ahead to the next keyframe...
+// ...when it has stayed over that this long: a device that can't keep up. Frames held back by a stall on the way all
+// arrive at once, and that queue is gone in a few milliseconds; skipping it instead left the picture frozen until a
+// keyframe came, which the computer may send only KEYFRAME_MIN_GAP_MS after the last (latency.bench.mjs over the relay
+// with 0.9 s holds every 8 s: 7 stalls, 5.9 s in all in 30 s, the viewer asking for a keyframe after every hold).
+const BEHIND_FOR_MS = 250;
+const MAX_DECODE_QUEUE_HARD = 60; // ...or at once with this many waiting
 const MAX_WRITING = 3;        // decoded pictures handed to the video track and not yet taken; more are dropped
 const KEYFRAME_ASK_EVERY_MS = 1000; // while waiting for a keyframe, ask again this often
 const AUDIO_LEAD_S = 0.04;     // how far ahead of "now" sound is scheduled
@@ -156,7 +162,7 @@ export class RelayMedia {
       this.stats.skipped++;
       this._askKeyframe();
       return;
-    } else if (this.decoder.decodeQueueSize > MAX_DECODE_QUEUE) {
+    } else if (this._fallenBehind()) {
       // Falling behind (a slow device): skip to the next keyframe rather than show a picture seconds late.
       this.stats.skipped++;
       this.waitKey = true;
@@ -169,6 +175,16 @@ export class RelayMedia {
       this.log(`relay video: ${e.message}`);
       this._reset();
     }
+  }
+
+  // Has the decoder had more than MAX_DECODE_QUEUE waiting for BEHIND_FOR_MS (or MAX_DECODE_QUEUE_HARD now)?
+  _fallenBehind() {
+    const q = this.decoder.decodeQueueSize, t = performance.now();
+    if (q <= MAX_DECODE_QUEUE) { this.behindSince = null; return false; }
+    this.behindSince ??= t;
+    if (q <= MAX_DECODE_QUEUE_HARD && t - this.behindSince < BEHIND_FOR_MS) return false;
+    this.behindSince = null;
+    return true;
   }
 
   // The numbers the Connection details panel shows, in the shape of a WebRTC stats report (viewer/stats.js reads it):
