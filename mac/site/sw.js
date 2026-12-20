@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '22c92da2b15e1d2d',
+    'version': 'eca06cdfe4e6c2ef',
     'files': {
       'img/icon.svg': '01a54e47881628c7',
       'app.webmanifest': '29ee22fc0e713dd3',
@@ -29,7 +29,7 @@ const PAGES = {
       'js/ui/prefs.js': '0d36aff3b273d9fa',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '96c396551c7b1374',
-      'js/ui/connection.js': '6e2d455bdb52cf4d',
+      'js/ui/connection.js': '4b63da286c2ef802',
       'js/ui/nearby.js': '5fe2dd63d3a473e1',
       'js/ui/signin.js': '135db4dc45a0ab86',
       'js/ui/screens.js': 'be74215157d4ecd9',
@@ -82,7 +82,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '82ad6952af459748',
+    'version': 'bc697ab12320813f',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -94,7 +94,7 @@ const PAGES = {
       'windows/js/ui/prefs.js': 'd74d1920e33f12e3',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '9aad8da10f03e2af',
-      'windows/js/ui/connection.js': '97dfd358a88f6bf3',
+      'windows/js/ui/connection.js': 'ef31c1bbf22c709b',
       'windows/js/ui/nearby.js': '5fe2dd63d3a473e1',
       'windows/js/ui/signin.js': '5a9bf865c44673a4',
       'windows/js/ui/screens.js': '6660e2fdbf3f6408',

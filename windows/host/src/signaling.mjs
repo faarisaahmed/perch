@@ -200,10 +200,13 @@ export class Signaling {
   }
 
   // The viewer gave up before connecting: with a backup sign-in started at the meeting point, because the password
-  // turned out wrong. Ending it now frees its place among the sessions still signing in.
+  // turned out wrong; or after its answer, a direct attempt that heard nothing back (it goes on by the Worker relay as
+  // a new sign-in). Ending it now frees its place among the sessions still signing in (MAX_UNAUTHENTICATED), which
+  // such an attempt held for the whole 2 minutes the sign-in may take (host.log, December 2026).
   _cancel(kind, where, msg) {
     const entry = typeof msg.sid === 'string' ? this.sids.get(msg.sid) : null;
-    if (!entry?.session || entry.topic !== where.topic || entry.session.state !== 'offered') return this._drop('cancel for an unknown session');
+    const state = entry?.session?.state;
+    if (!entry?.session || entry.topic !== where.topic || (state !== 'offered' && state !== 'connecting')) return this._drop('cancel for an unknown session');
     entry.session.cancelled(msg.reason === 'wrong-password' ? 'wrong-password' : 'cancelled');
   }
 

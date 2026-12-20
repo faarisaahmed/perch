@@ -307,6 +307,8 @@ export class Session {
 
   // The viewer gave up before connecting (signaling.mjs, cancel): after a wrong password, a failed try for the log.
   cancelled(reason) {
+    // Answered but not connected: the viewer gave up on this way of connecting (signaling.mjs _cancel).
+    if (this.state === 'connecting') return this.end('cancelled', { sendBye: false });
     if (this.state !== 'offered') return;
     if (reason === 'wrong-password' && this.serverLoginState) this.auth.note('failure', `Wrong backup password (${this.label})`);
     this.serverLoginState = null;

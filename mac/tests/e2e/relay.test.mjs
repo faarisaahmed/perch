@@ -368,9 +368,12 @@ async function signInThrough(netem, name) {
     const ms = Date.now() - t0;
     const via = await page.eval(`window.__perch.conn.via`);
     const transport = (await mac.call('state')).session?.transport;
+    // A direct attempt given up before the relay: how the Mac ended it, and how long after its hello.
+    const m = /never connected directly \((\w+), ([\d.]+) s after the hello\)/.exec(mac.log);
+    const gaveUp = m ? { reason: m[1], s: Number(m[2]) } : null;
     await page.click('#tbBye');
     await mac.waitFor(async () => !(await mac.call('state')).session, { what: 'session over' });
-    return { ms, via, transport };
+    return { ms, via, transport, gaveUp };
   } finally {
     await mac.stop();
     ownRelay.proc.kill();
@@ -389,6 +392,11 @@ test('a direct path that hears nothing back: by the relay in about 5 s, not 20',
   assert.equal(r.via, 'relay', 'the viewer went by the relay');
   assert.equal(r.transport, 'relay');
   assert.ok(r.ms < 10000, `${r.ms} ms to the picture (before: 20.7 s, the hi's 20 s wait, then the relay)`);
+  // The page told the Mac it gave up on the direct attempt, which then stopped holding a place among the sign-ins it
+  // lets wait (before: until the sign-in's 2 minutes ran out, host.log December 2026).
+  t.diagnostic(`the direct attempt ended: ${JSON.stringify(r.gaveUp)}`);
+  assert.equal(r.gaveUp?.reason, 'cancelled', 'ended because the page said so');
+  assert.ok(r.gaveUp.s < 10, `${r.gaveUp.s} s after its hello`);
 });
 
 // ...but a slow direct path that works stays direct: 150 ms each way and jitter, the Mac's relay there all the same.

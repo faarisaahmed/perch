@@ -23,6 +23,7 @@ class FakeSession {
   async offer() { this.state = 'offered'; return 'v=0\r\nfake offer\r\n'; }
   async answer(sdp) { this.answers.push(sdp); this.state = 'connecting'; }
   end(reason) { this.state = 'ended'; this.ended = reason; }
+  cancelled() { if (this.state === 'offered' || this.state === 'connecting') this.end('cancelled'); }
 }
 
 async function setup({ refusal = () => null, relay = null } = {}) {
@@ -68,6 +69,31 @@ test('a good hello gets a complete offer on its reply topic', async () => {
   await rv.deliver(topic, { t: 'answer', sid: h2.sid, sdp: 'v=0' + 'x'.repeat(MAX_SDP_BYTES) });
   await rv.deliver(topic, { t: 'answer', sid: h2.sid, sdp: 'not an sdp' });
   assert.deepEqual(sessions[1].answers, []);
+});
+
+test('a direct attempt given up after its answer frees its place at once, not after the sign-in\'s 2 minutes', async () => {
+  // host.log, 19 December 2026: two iPhone attempts that heard nothing back went on by the relay as new sign-ins, and
+  // each still counted as signing in for 120 s. Three of those and the PC told the next sign-in it was busy.
+  const { rv, sessions, topic } = await setup();
+  const given = [];
+  for (let i = 0; i < MAX_UNAUTHENTICATED; i++) {
+    const h = hello();
+    await rv.deliver(topic, h);
+    await rv.deliver(topic, { t: 'answer', sid: h.sid, sdp: 'v=0\r\nanswer\r\n' });
+    given.push(h);
+  }
+  assert.ok(sessions.every(s => s.state === 'connecting'));
+  const turnedAway = hello();
+  await rv.deliver(topic, turnedAway);
+  assert.equal(repliesTo(rv, topic, turnedAway.sid)[0].reason, 'busy', 'all places held by attempts nobody is waiting on');
+  // A cancel for nobody changes nothing.
+  await rv.deliver(topic, { t: 'cancel', sid: sid(), reason: 'webrtc' });
+  assert.equal(sessions[0].state, 'connecting');
+  await rv.deliver(topic, { t: 'cancel', sid: given[0].sid, reason: 'webrtc' });
+  assert.equal(sessions[0].ended, 'cancelled');
+  const next = hello();
+  await rv.deliver(topic, next);
+  assert.equal(repliesTo(rv, topic, next.sid)[0].t, 'offer', 'the next sign-in gets its offer');
 });
 
 test('labels are cleaned and missing ones get a default', async () => {

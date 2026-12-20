@@ -275,6 +275,7 @@ export class Connection {
     // view: 1 says this page reports its screen size the moment it is signed in, so the first picture may wait for it.
     await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(this.relayWhy ? { why: this.relayWhy } : {}) }
       : { t: 'answer', sid: this.sid, sdp: this.answerSdp, view: 1 });
+    this._answeredOn = { topic, key };
     if (this.via === 'relay') this._openRelaySocket();
     else this._closeEarlyRelay();
 
@@ -761,8 +762,18 @@ export class Connection {
     clearTimeout(this._lostTimer);
     for (const w of this.waiters.splice(0)) { clearTimeout(w.timer); w.reject(err); }
     this._rejectFailed(err);
-    try { this.rdv?.close(); } catch {}
+    const rdv = this.rdv;
     this.rdv = null;
+    if (rdv && this._answeredOn && !this.live && err.kind !== 'denied') {
+      // Answered but never connected (a direct attempt that heard nothing back, before going by the relay; or given
+      // up): say so, so the PC frees the place this sign-in holds among those it lets wait, rather than for the 2
+      // minutes a sign-in may take. Then the rendezvous closes.
+      const { topic, key } = this._answeredOn;
+      Promise.race([rdv.send(topic, key, { t: 'cancel', sid: this.sid, reason: err.kind ?? 'cancelled' }), sleep(2000)])
+        .catch(() => {}).finally(() => { try { rdv.close(); } catch {} });
+    } else {
+      try { rdv?.close(); } catch {}
+    }
     for (const ch of Object.values(this.channels)) { ch.onmessage = ch.onclose = null; try { ch.close(); } catch {} }
     try { this.stopMic(); } catch {}
     try { this.pc?.close(); } catch {}
