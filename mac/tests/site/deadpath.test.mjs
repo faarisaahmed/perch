@@ -110,3 +110,26 @@ test('where the last direct attempt from here heard nothing back too, the next g
   assert.ok(r1.ms >= NO_REPLY_MS - 50, `${r1.ms} ms`);
   assert.deepEqual(told, [true]);
 });
+
+test('on the computer\'s own network too: 2 s for the hi where the last direct attempt went silent, and a silent one is remembered', async (t) => {
+  // host.log, 20 December 2026: an iPhone at home (no public address, so the home-network way), no hi in 5 s, the
+  // relay at 5.9 s.
+  const told = [];
+  const near = async deadBefore => {
+    const conn = new Connection({ route: 'backup', brokers: [], log: () => {}, deadBefore, onDirect: d => told.push(d) });
+    conn.near = true;
+    const t0 = Date.now();
+    const r = await conn._awaitHi().then(() => 'hi', e => ({ kind: e.kind, ms: Date.now() - t0 }));
+    conn.close();
+    return r;
+  };
+  const again = await near(true);
+  t.diagnostic(`home network, silent before: by the relay after ${again.ms} ms (otherwise 5 s)`);
+  assert.equal(again.kind, 'webrtc');
+  assert.ok(again.ms >= NO_REPLY_AGAIN_MS - 50 && again.ms < NO_REPLY_AGAIN_MS + 500, `${again.ms} ms`);
+  assert.deepEqual(told, [true]);
+  told.length = 0;
+  const first = await near(false);
+  assert.ok(first.ms >= 4950, `the first time the usual 5 s: ${first.ms} ms`);
+  assert.deepEqual(told, [true], 'and remembered');
+});

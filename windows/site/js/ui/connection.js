@@ -283,7 +283,7 @@ export class Connection {
 
     this.onStage('checking');
     if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto' && !this.near) this._watchForReply();
-    const hi = await this.next(['hi'], this.near ? NEAR_HI_TIMEOUT_MS : HI_TIMEOUT_MS, 'webrtc');
+    const hi = await this._awaitHi();
     // A direct connection over the internet worked: the next attempt from here gets the usual wait again. One on the
     // PC's own network says nothing about the next one away from it.
     if (this.via !== 'relay' && !this.near) {
@@ -710,6 +710,20 @@ export class Connection {
   // The page found the connection dead before the browser did (no answer after coming back to it: viewer _probe).
   lost() {
     if (!this.closed) this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc'));
+  }
+
+  // The computer's hi on the control channel, once the answer went.
+  async _awaitHi() {
+    // On the PC's own network the hi comes in well under a second; where a direct attempt from here went silent
+    // before, give it NO_REPLY_AGAIN_MS there too (host.log, 20 December 2026: an iPhone at home, 5.9 s to the relay),
+    // and say so when one goes silent here, for the next attempt.
+    const hiWait = this.near ? (this.deadBefore ? NO_REPLY_AGAIN_MS : NEAR_HI_TIMEOUT_MS) : HI_TIMEOUT_MS;
+    try {
+      return await this.next(['hi'], hiWait, 'webrtc');
+    } catch (e) {
+      if (this.near && e?.kind === 'webrtc' && this.via !== 'relay') this.onDirect(true);
+      throw e;
+    }
   }
 
   // A direct attempt that hears nothing back at all (deadpath.js) goes by the PC's Worker relay after NO_REPLY_MS,
