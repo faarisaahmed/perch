@@ -225,7 +225,7 @@ test('with the Worker relay offered, a direct answer is logged with the viewer\'
   await rv.deliver(topic, { t: 'answer', sid: h.sid,
     sdp: 'v=0\r\na=candidate:1 1 udp 1 192.168.1.5 5000 typ host\r\na=candidate:2 1 udp 1 1.2.3.4 6000 typ srflx raddr 0.0.0.0 rport 0\r\n' });
   assert.equal(sessions[0].answers.length, 1);
-  assert.ok(lines.some(l => l === `answer ${h.sid.slice(0, 6)}: direct (viewer addresses: host 1, STUN 1, TURN 0)`), lines.join('\n'));
+  assert.ok(lines.some(l => l === `answer ${h.sid.slice(0, 6)}: direct (viewer addresses: host 1, STUN 1 (IPv4), TURN 0; this Mac can be reached by none)`), lines.join('\n'));
 });
 
 test('a flood on the name topic (only the Mac name needed) never blocks the owner\'s passkey devices', async () => {

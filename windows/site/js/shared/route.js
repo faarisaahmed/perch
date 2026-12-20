@@ -32,3 +32,51 @@ export function routeOf(localType, remoteType, remoteAddress) {
   if (isPrivateAddress(remoteAddress)) return 'lan';
   return 'internet';
 }
+
+// --- address families (IPv4, IPv6) ---
+// A phone on mobile data can have a public address of each kind, found by STUN at different moments (Perch host.log,
+// December 2026: an iPhone's answers that held one public address went nowhere and fell back to the relay after 5 s;
+// those that held two connected directly). A public IPv6 address is no use to a computer that has only IPv4, and the
+// other way round, so what counts is a public address in a family the far side has too.
+
+// '4', '6', or null (an mDNS name such as abc.local hides it).
+export function familyOf(address) {
+  if (typeof address !== 'string') return null;
+  const a = address.replace(/^\[|\]$/g, '');
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(a)) return '4';
+  return /^[0-9a-f]*:[0-9a-f:.]*$/i.test(a) && a.includes(':') ? '6' : null;
+}
+
+const CANDIDATE = /candidate:\S+ \d+ (?:udp|tcp) \d+ (\S+) \d+ typ (\w+)/gi;
+
+// Every candidate an SDP (or one candidate line) holds: { type, address, family }.
+export function candidatesOf(sdp) {
+  const out = [];
+  for (const m of String(sdp ?? '').matchAll(CANDIDATE)) out.push({ type: m[2].toLowerCase(), address: m[1], family: familyOf(m[1]) });
+  return out;
+}
+
+const SHARED = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./; // 100.64.0.0/10: a carrier's own network, not the internet
+
+// The families the far side can be reached in from the internet: those of its public (srflx), relay and public host
+// addresses. Null when it has none, for example no STUN servers: then nothing is ruled out.
+export function reachableFamilies(sdp) {
+  const out = new Set();
+  for (const c of candidatesOf(sdp)) {
+    if (!c.family) continue;
+    const open = c.type === 'srflx' || c.type === 'relay' || (c.type === 'host' && !isPrivateAddress(c.address) && !SHARED.test(c.address));
+    if (open) out.add(c.family);
+  }
+  return out.size ? out : null;
+}
+
+// Could an address of this family reach the far side? Yes when either is unknown.
+export function familyFits(family, families) {
+  return !family || !families || families.has(family);
+}
+
+// "IPv4", "IPv6", "IPv4 and IPv6" for a log line: the families of the candidates of one type in an SDP ('' if none).
+export function familyWords(sdp, type) {
+  const f = new Set(candidatesOf(sdp).filter(c => c.type === type).map(c => c.family ?? 'hidden'));
+  return ['4', '6', 'hidden'].filter(x => f.has(x)).map(x => (x === 'hidden' ? 'hidden' : `IPv${x}`)).join(' and ');
+}

@@ -9,6 +9,7 @@ import {
   hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
 } from '../../site/js/shared/rendezvous.js';
 import { PROTO, MIN_PEER_PROTO } from '../../site/js/shared/proto.js';
+import { familyWords, reachableFamilies } from '../../site/js/shared/route.js';
 
 export const HELLOS_PER_MINUTE = 20;
 export const MAX_UNAUTHENTICATED = 3;
@@ -224,15 +225,20 @@ export class Signaling {
       const w = msg.why && typeof msg.why === 'object' ? msg.why : {};
       const n = (k) => (Number.isInteger(w.cands?.[k]) ? Math.min(99, Math.max(0, w.cands[k])) : '?');
       const reason = w.reason === 'blocked' ? 'its network looked blocked' : w.reason === 'asked' ? 'a direct connection had failed or it was asked to'
-        : 'no reason given';
+        : w.reason === 'unmatched' ? 'its public addresses were all IPv4 or all IPv6, and this PC can only be reached in the other' : 'no reason given';
       this.log?.info(`answer ${msg.sid.slice(0, 6)}: over the Worker relay (${reason}; viewer addresses: host ${n('host')}, ` +
         `STUN ${n('srflx')}, TURN ${n('relay')})`);
     }
     else if (entry.offer?.ws || this.hub.relay?.active) {
       // The direct answer too, beside the offer's line: what the viewer could be reached at, for a session that then
       // never connects (session.mjs says so).
+      // Which families (IPv4, IPv6) the public ones are in, beside this PC's: an iPhone's answers that held one public address
+      // went nowhere, most likely an IPv6 one with the PC on IPv4 only (shared/route.js). Never the addresses themselves.
       const n = (typ) => (msg.sdp.match(new RegExp(` typ ${typ}\\b`, 'g')) ?? []).length;
-      this.log?.info(`answer ${msg.sid.slice(0, 6)}: direct (viewer addresses: host ${n('host')}, STUN ${n('srflx')}, TURN ${n('relay')})`);
+      const fams = familyWords(msg.sdp, 'srflx');
+      const mine = [...(reachableFamilies(entry.offer?.sdp) ?? [])].sort().map(f => `IPv${f}`).join(' and ') || 'none';
+      this.log?.info(`answer ${msg.sid.slice(0, 6)}: direct (viewer addresses: host ${n('host')}, STUN ${n('srflx')}${fams ? ` (${fams})` : ''}, ` +
+        `TURN ${n('relay')}; this PC can be reached by ${mine})`);
     }
     // A newer viewer reports its screen size as soon as it is signed in; only then does the first picture wait for it.
     entry.session.viewSoon = msg.view === 1;

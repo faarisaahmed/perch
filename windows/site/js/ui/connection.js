@@ -22,6 +22,7 @@ import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
 import { noReplyYet, NO_REPLY_MS } from './deadpath.js';
+import { candidatesOf, familyFits, familyOf, reachableFamilies } from '../shared/route.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
 } from '../shared/rendezvous.js';
@@ -85,6 +86,20 @@ export function candidateCounts(sdp) {
 export function looksBlocked(answerSdp, iceServers) {
   if (!iceServers?.length || typeof answerSdp !== 'string') return false;
   return !/ typ (srflx|relay)\b/.test(answerSdp);
+}
+
+// The answer has public (or relay) addresses, but none in a family (IPv4, IPv6) the PC's offer can be reached in:
+// for example an iPhone on mobile data whose public IPv6 address came first, with the PC on IPv4 only
+// (shared/route.js). A direct connection can't work, so the relay goes at once rather than after NO_REPLY_MS of silence.
+export function noFittingAddress(answerSdp, offerSdp) {
+  const families = reachableFamilies(offerSdp);
+  const open = candidatesOf(answerSdp).filter(c => c.type === 'srflx' || c.type === 'relay');
+  return !!families && open.length > 0 && !open.some(c => familyFits(c.family, families));
+}
+
+// An RTCIceCandidate's family ('4', '6', or null): from its candidate line, or its address field.
+function familyOfCandidate(c) {
+  return candidatesOf(c?.candidate)[0]?.family ?? familyOf(c?.address) ?? null;
 }
 
 const RELAY_PING_MS = 25000;
@@ -245,6 +260,13 @@ export class Connection {
         this.relayWhy = { reason: 'blocked', cands: candidateCounts(this.answerSdp) };
         this.onNetwork(true);
         this._dropPeerConnection({ listen: true });
+        await this._answerRelay();
+      } else if (this.relayOffer && this.transport === 'auto' && noFittingAddress(this.answerSdp, this.offerSdp) && !(await this._nearby())) {
+        // STUN got through, but only in a family the PC has none of: not a blocked network, so the next sign-in
+        // waits for addresses as usual.
+        this.log('no public address of a kind the PC can reach (IPv4 or IPv6): using the PC’s Worker relay');
+        this.relayWhy = { reason: 'unmatched', cands: candidateCounts(this.answerSdp) };
+        this._dropPeerConnection();
         await this._answerRelay();
       } else if (/ typ srflx\b/.test(this.answerSdp)) {
         this.onNetwork(false);
@@ -415,13 +437,16 @@ export class Connection {
         // On the PC's own network (nearby.js) this device's own addresses are all a direct connection needs: no
         // waiting for a public one (an iPhone's STUN answer can take a second and more, host.log December 2026).
         let local = false;
+        const families = reachableFamilies(this.offerSdp);
         const home = () => {
           if (grace === null && local && sameNetwork(this.nearIp, this.offerSdp)) grace = setTimeout(done, GATHER_ENOUGH_GRACE_MS);
         };
         if (this.publicAddress) Promise.resolve(this.publicAddress).then(ip => { this.nearIp = ip; home(); }, () => {});
         pc.addEventListener('icecandidate', ev => {
           const type = ev.candidate?.type ?? /typ (\w+)/.exec(ev.candidate?.candidate ?? '')?.[1];
-          if (grace === null && type === (relayed ? 'relay' : 'srflx')) grace = setTimeout(done, GATHER_ENOUGH_GRACE_MS);
+          // Only an address the PC can reach is enough: a public IPv6 one, where the PC has only IPv4, isn't.
+          const family = familyOfCandidate(ev.candidate);
+          if (grace === null && type === (relayed ? 'relay' : 'srflx') && familyFits(family, families)) grace = setTimeout(done, GATHER_ENOUGH_GRACE_MS);
           if (type === 'host') { local = true; home(); }
         });
       });
@@ -628,7 +653,10 @@ export class Connection {
     if (!listen) return close();
     pc.addEventListener('icecandidate', ev => {
       const type = ev.candidate?.type ?? /typ (\w+)/.exec(ev.candidate?.candidate ?? '')?.[1];
-      if (type === 'srflx') { this.log('a public address turned up after all: next time, waiting for it as usual'); this.onNetwork(false); close(); }
+      if (type !== 'srflx' || !familyFits(familyOfCandidate(ev.candidate), reachableFamilies(this.offerSdp))) return;
+      this.log('a public address turned up after all: next time, waiting for it as usual');
+      this.onNetwork(false);
+      close();
     });
     pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') close(); });
   }
