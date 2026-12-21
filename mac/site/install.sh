@@ -34,6 +34,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# An update always goes to the newest release. PERCH_VERSION (a version asked for by name, as for a test build) must
+# not carry over: `open` hands its environment to the app, so a Perch opened by an install that named a version
+# kept PERCH_VERSION, and its own Update then installed that same version again, every time (fixed December 2026).
+[ "$UPDATE" = 1 ] && unset PERCH_VERSION
+
 say() { [ "$UPDATE" = 1 ] || printf '%s\n' "$*"; }
 fail() { printf 'Perch install failed: %s\n' "$*" >&2; exit 1; }
 
@@ -147,6 +152,7 @@ xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
 
 say "Perch ${TAG#v} is installed in $DEST_DIR."
 if [ "$OPEN" = 1 ]; then
-  open "$DEST"
+  # Without this installer's own settings: `open` would pass them on to Perch, and to every update it runs.
+  env -u PERCH_VERSION -u PERCH_RELEASES_API open "$DEST"
   say "Perch is starting: look for its icon in the menu bar. Setup opens in your browser the first time."
 fi

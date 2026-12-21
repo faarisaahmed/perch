@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  checkForUpdate, installUpdate, parseVersion, compareVersions, LATEST_RELEASE_API, INSTALL_COMMAND,
+  checkForUpdate, checkLatest, installUpdate, parseVersion, compareVersions, LATEST_RELEASE_API, INSTALL_COMMAND,
 } from '../src/updater.mjs';
 
 const release = (over = {}) => ({
@@ -81,6 +81,18 @@ test('the same or an older release is no update', async () => {
   assert.equal(await checkForUpdate('v0.2.0', { fetchImpl: fakeFetch(release()), log: quiet }), null);
   assert.equal(await checkForUpdate('0.3.0', { fetchImpl: fakeFetch(release()), log: quiet }), null);
   assert.equal(await checkForUpdate('1.0.0', { fetchImpl: fakeFetch(release({ tag_name: 'v0.10.0' })), log: quiet }), null);
+});
+
+test('checkLatest tells "this is the newest" apart from "couldn\'t find out"', async () => {
+  assert.deepEqual(await checkLatest('0.2.0', { fetchImpl: fakeFetch(release()), log: quiet }), { answered: true, update: null });
+  assert.deepEqual(await checkLatest('0.3.0', { fetchImpl: fakeFetch(release()), log: quiet }), { answered: true, update: null });
+  const newer = await checkLatest('0.1.0', { fetchImpl: fakeFetch(release()), log: quiet });
+  assert.equal(newer.answered, true);
+  assert.equal(newer.update.version, '0.2.0');
+  const offline = async () => { throw new TypeError('fetch failed'); };
+  assert.deepEqual(await checkLatest('0.2.0', { fetchImpl: offline, log: quiet }), { answered: false, update: null });
+  assert.deepEqual(await checkLatest('0.2.0', { fetchImpl: fakeFetch(release({ tag_name: 'nightly' })), log: quiet }),
+    { answered: false, update: null });
 });
 
 test('drafts and pre-releases are ignored', async () => {
@@ -170,6 +182,25 @@ test('installUpdate starts the install script detached and lets go of it', () =>
   assert.equal(spawned[0].opts.detached, true);
   assert.equal(spawned[0].opts.stdio, 'ignore');
   assert.equal(unrefs, 1);
+});
+
+test('installUpdate drops a version this copy was opened with, so the update goes to the newest release', () => {
+  // `open` hands its environment to the app: a Perch opened by `PERCH_VERSION=0.5.2 install.sh` kept the variable, and
+  // every Update then installed 0.5.2 again (December 2026).
+  const saved = { v: process.env.PERCH_VERSION, api: process.env.PERCH_RELEASES_API };
+  process.env.PERCH_VERSION = '0.5.2';
+  process.env.PERCH_RELEASES_API = 'http://127.0.0.1:9/releases';
+  try {
+    let opts;
+    installUpdate({ spawnImpl: (cmd, args, o) => { opts = o; return { unref() {}, on() {} }; }, log: quiet });
+    assert.equal(opts.env.PERCH_VERSION, undefined);
+    assert.equal(opts.env.PERCH_RELEASES_API, undefined);
+    assert.equal(opts.env.PATH, process.env.PATH);
+  } finally {
+    for (const [k, v] of [['PERCH_VERSION', saved.v], ['PERCH_RELEASES_API', saved.api]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
 });
 
 test('installUpdate copes with whatever the caller hands it', () => {

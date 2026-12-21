@@ -110,6 +110,11 @@ struct MenuModel: Equatable {
             entries.append(.item(title: "Update to \(v)…", command: .event("update"), enabled: live, checked: nil, key: "", tip: nil,
                                  symbol: "arrow.down.circle.fill"))
         } else if Self.restartVersion(status) == nil {
+            // The last check found nothing newer: say so here, as the notification it also sends may be turned off.
+            if let v = Self.upToDateVersion(status) {
+                entries.append(.item(title: "Perch \(v) Is Up to Date", command: .none, enabled: false, checked: nil, key: "",
+                                     tip: "GitHub has no newer Perch.", symbol: "checkmark.circle"))
+            }
             entries.append(.item(title: "Check for Updates…", command: .event("check-updates"), enabled: live, checked: nil, key: "",
                                  tip: nil, symbol: "arrow.triangle.2.circlepath"))
         }
@@ -141,6 +146,12 @@ struct MenuModel: Equatable {
     /// `restart` is `{version}`: the version installed on disk, when it isn't the one running.
     private static func restartVersion(_ status: [String: Any]) -> String? {
         guard let v = JSONValue.object(status["restart"]).flatMap({ JSONValue.string($0["version"]) }), !v.isEmpty else { return nil }
+        return String(v.prefix(32))
+    }
+
+    /// `upToDate` is `{version}`: the host's last check found that this is the newest Perch.
+    private static func upToDateVersion(_ status: [String: Any]) -> String? {
+        guard let v = JSONValue.object(status["upToDate"]).flatMap({ JSONValue.string($0["version"]) }), !v.isEmpty else { return nil }
         return String(v.prefix(32))
     }
 

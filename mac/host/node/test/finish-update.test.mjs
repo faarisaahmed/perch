@@ -33,6 +33,10 @@ async function rig({ autoUpdate = false } = {}) {
     installedVersion: async () => disk.version,
     signerOf: async () => disk.signer,
     checkForUpdate: async () => { latest.checks++; return latest.release; },
+    checkLatest: async () => {
+      latest.checks++;
+      return latest.offline ? { answered: false, update: null } : { answered: true, update: latest.release };
+    },
     installUpdate: () => { installs.push(t); return { started: true }; },
   };
   const rendezvous = { connectedCount: 1, status: () => [] };
@@ -52,6 +56,35 @@ test('the app bundle is found only when running from inside one', () => {
   assert.equal(appBundleOf('/Users/x/Applications/Perch.app/Contents/Helpers/node'), '/Users/x/Applications/Perch.app');
   assert.equal(appBundleOf('/opt/homebrew/bin/node'), null);
   assert.equal(appBundleOf('Perch.app/Contents/Helpers/node'), null, 'relative paths are not trusted');
+});
+
+test('a check that finds nothing newer makes the menu bar say Perch is up to date', async () => {
+  const r = await rig();
+  assert.equal(r.c.statusCommand().upToDate, undefined, 'not before anyone has checked');
+  await r.c.checkForUpdates();
+  assert.deepEqual(r.c.statusCommand().upToDate, { version: '0.3.2' });
+  assert.equal(r.c.state().upToDate.version, '0.3.2');
+
+  // No answer from GitHub: nothing is claimed either way.
+  r.latest.offline = true;
+  await r.c.checkForUpdates();
+  assert.equal(r.c.statusCommand().upToDate, undefined);
+
+  // A newer release: offered, and not "up to date".
+  r.latest.offline = false;
+  r.latest.release = { version: '0.3.3', url: 'https://github.com/Just-Rice/perch/releases/tag/v0.3.3', notes: '' };
+  await r.c.checkForUpdates();
+  assert.equal(r.c.statusCommand().upToDate, undefined);
+  assert.equal(r.c.statusCommand().update.version, '0.3.3');
+
+  // Up to date again, but a newer copy is already on disk: the menu offers the restart instead.
+  r.latest.release = null;
+  await r.c.checkForUpdates();
+  r.disk.version = '0.3.3';
+  await r.c.refreshInstalled();
+  assert.equal(r.c.statusCommand().upToDate, undefined);
+  assert.deepEqual(r.c.statusCommand().restart, { version: '0.3.3' });
+  r.done();
 });
 
 test('nothing to finish while the copy on disk is the one running', async () => {

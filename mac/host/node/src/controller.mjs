@@ -96,6 +96,7 @@ export class Controller {
     this.fatal = null;
     this.setupUrl = null;
     this.update = null;
+    this.upToDate = null; // {version, at}: the last check found this is the newest Perch
     this.onQuit = () => {};
     // What the app has told us (HELLO and events).
     this.appInfo = null;
@@ -213,6 +214,7 @@ export class Controller {
         transport: a.transport, path: a.path ?? null } : null,
       activity: s.config.log.slice(-ACTIVITY_SHOWN).reverse(),
       update: this.update,
+      upToDate: this.upToDate ?? null,
       soundTap: !!this.appInfo?.soundTap,
       restart: this.installed ? { version: this.installed.version, running: this.hv, sameSigner: this.installed.sameSigner,
         autoAfterMs: IDLE_BEFORE_AUTO_MS } : null,
@@ -227,6 +229,7 @@ export class Controller {
       state, text: this.stateText(state), macName: this.store.macName, setupUrl: this.setupUrl,
       settings: { ...this.store.settings }, ...(this.update ? { update: this.update } : {}),
       ...(this.installed ? { restart: { version: this.installed.version } } : {}),
+      ...(this.upToDate && !this.update && !this.installed ? { upToDate: { version: this.upToDate.version } } : {}),
     };
   }
 
@@ -1206,7 +1209,12 @@ export class Controller {
     const log = this.log.child('updater');
     this.lastUpdateCheckAt = this.now();
     try {
-      this.update = (await this.updater.checkForUpdate(this.hv, { log: m => log.info(m) })) ?? null;
+      const opts = { log: m => log.info(m) };
+      const r = this.updater.checkLatest ? await this.updater.checkLatest(this.hv, opts)
+        : { answered: false, update: (await this.updater.checkForUpdate(this.hv, opts)) ?? null };
+      this.update = r.update ?? null;
+      // GitHub said this is the newest Perch: the menu bar says so (a check that couldn't get an answer says nothing).
+      this.upToDate = r.answered && !this.update ? { version: this.hv, at: new Date(this.now()).toISOString() } : null;
     } catch (e) {
       log.warn(`update check failed: ${e.message}`);
       throw new Error('Couldn’t check for updates. Check the internet connection and try again.');

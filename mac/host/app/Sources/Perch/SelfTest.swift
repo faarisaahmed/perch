@@ -568,6 +568,14 @@ enum SelfTest {
         check("menu: an available update offers Update to x.y.z… in place of Check for Updates…",
               i["Update to 0.2.0…"]?.command == .event("update") && i["Check for Updates…"] == nil)
         check("menu: no update item without an update", items(M(status: ready, viewer: nil, problem: nil)).keys.allSatisfy { !$0.hasPrefix("Update to") })
+        var fresh = ready
+        fresh["upToDate"] = ["version": "0.1.0"]
+        let f = items(M(status: fresh, viewer: nil, problem: nil))
+        check("menu: after a check found nothing newer, a grey line says Perch is up to date, above Check for Updates…",
+              f["Perch 0.1.0 Is Up to Date"]?.enabled == false && f["Perch 0.1.0 Is Up to Date"]?.command == MenuModel.Command.none
+                && f["Check for Updates…"]?.command == .event("check-updates"))
+        check("menu: no up-to-date line before a check has said so", items(M(status: ready, viewer: nil, problem: nil)).keys.allSatisfy { !$0.hasSuffix("Up to Date") })
+        check("menu: no up-to-date line while an update is offered", i.keys.allSatisfy { !$0.hasSuffix("Up to Date") })
         s["restart"] = ["version": "0.2.0"]
         i = items(M(status: s, viewer: nil, problem: nil))
         check("menu: a newer copy on disk offers Restart to Finish Updating instead of Update",

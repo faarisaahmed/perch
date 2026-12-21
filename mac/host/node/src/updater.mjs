@@ -68,11 +68,18 @@ function releasePage(release, tag) {
 }
 
 // Resolves to {version, url, notes} when GitHub's latest release is newer than `currentVersion`, otherwise null.
-export async function checkForUpdate(currentVersion, { fetchImpl = globalThis.fetch, log = defaultLog, timeoutMs = TIMEOUT_MS } = {}) {
+export async function checkForUpdate(currentVersion, opts) {
+  return (await checkLatest(currentVersion, opts)).update;
+}
+
+// The same, saying whether GitHub gave an answer: {answered: true, update: null} means "this is the newest Perch",
+// {answered: false, update: null} that it couldn't be found out (no network, GitHub's limit, a strange answer).
+export async function checkLatest(currentVersion, { fetchImpl = globalThis.fetch, log = defaultLog, timeoutMs = TIMEOUT_MS } = {}) {
+  const none = { answered: false, update: null };
   const current = parseVersion(currentVersion);
   if (!current) {
     log(`updater: this copy's version "${currentVersion}" isn't a version number; not checking`);
-    return null;
+    return none;
   }
   let release;
   try {
@@ -88,29 +95,32 @@ export async function checkForUpdate(currentVersion, { fetchImpl = globalThis.fe
     if (!res.ok) {
       // 404 means no release has been published yet; 403/429 means GitHub's hourly limit for this address.
       log(`updater: GitHub answered ${res.status}`);
-      return null;
+      return none;
     }
     release = await res.json();
   } catch (e) {
     log(`updater: couldn't check for updates (${e?.name === 'TimeoutError' ? 'timed out' : e?.message || e})`);
-    return null;
+    return none;
   }
   if (!release || typeof release !== 'object' || Array.isArray(release)) {
     log('updater: GitHub sent something that isn\'t a release');
-    return null;
+    return none;
   }
-  if (release.draft || release.prerelease) return null;
+  if (release.draft || release.prerelease) return none;
   const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
   const latest = parseVersion(tag);
   if (!latest) {
     log(`updater: the latest release's tag "${tag.slice(0, 40)}" isn't a version number`);
-    return null;
+    return none;
   }
-  if (compareVersions(latest, current) <= 0) return null;
+  if (compareVersions(latest, current) <= 0) return { answered: true, update: null };
   return {
-    version: tag.replace(/^v/, '').replace(/\+.*$/, ''),
-    url: releasePage(release, tag),
-    notes: shortNotes(release.body),
+    answered: true,
+    update: {
+      version: tag.replace(/^v/, '').replace(/\+.*$/, ''),
+      url: releasePage(release, tag),
+      notes: shortNotes(release.body),
+    },
   };
 }
 
@@ -121,7 +131,12 @@ export async function checkForUpdate(currentVersion, { fetchImpl = globalThis.fe
 // needs nothing about the update; `options` may carry {log} (and {spawnImpl} in tests), and anything else is ignored.
 export function installUpdate(options) {
   const { spawnImpl = spawn, log = defaultLog } = options ?? {};
-  const child = spawnImpl('/bin/bash', ['-c', INSTALL_COMMAND], { detached: true, stdio: 'ignore', cwd: '/' });
+  // Without the installer's own settings: a PERCH_VERSION this copy was opened with (by an install that named a version)
+  // would make the update install that same version again instead of the newest.
+  const env = { ...process.env };
+  delete env.PERCH_VERSION;
+  delete env.PERCH_RELEASES_API;
+  const child = spawnImpl('/bin/bash', ['-c', INSTALL_COMMAND], { detached: true, stdio: 'ignore', cwd: '/', env });
   child.on?.('error', (e) => log(`updater: couldn't start the update (${e.message})`));
   child.unref();
   log('updater: update started');
