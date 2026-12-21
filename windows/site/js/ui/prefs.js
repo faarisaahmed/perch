@@ -36,6 +36,10 @@ export function defaultPrefs({ apple = false } = {}) {
   };
 }
 
+// Kept for this visit only, never saved: sound switched off stayed off on every visit after, without a word, and to
+// the person it looked as if sound had stopped working (December 2026). Each visit starts with sound on.
+export const VISIT_ONLY = ['muted'];
+
 export class Prefs {
   constructor({ storage = safeStorage(), apple = false } = {}) {
     this.storage = storage;
@@ -71,11 +75,19 @@ export class Prefs {
         if (Number.isFinite(saved.mouseSpeed)) this.values.mouseSpeed = Math.min(2, Math.max(0.2, saved.mouseSpeed));
       }
     } catch { /* keep the defaults */ }
+    for (const k of VISIT_ONLY) { delete this.chosen[k]; this.values[k] = defaultPrefs({ apple })[k]; }
   }
   get(k) { return this.values[k]; }
+
+  // What is written to storage: everything chosen but VISIT_ONLY.
+  _saved() {
+    const out = { ...this.chosen };
+    for (const k of VISIT_ONLY) delete out[k];
+    return out;
+  }
   set(k, v) {
     this.values[k] = v;
     this.chosen[k] = v;
-    try { this.storage.setItem(PREFS_KEY, JSON.stringify(this.chosen)); } catch { /* not remembered, that's all */ }
+    try { this.storage.setItem(PREFS_KEY, JSON.stringify(this._saved())); } catch { /* not remembered, that's all */ }
   }
 }

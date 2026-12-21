@@ -161,7 +161,7 @@ test('Prefs: defaults depend on the keyboard; saved values are checked', () => {
   assert.equal(p.get('quality'), 'balanced', 'unknown preset ignored');
   assert.equal(p.get('swapCtrlCmd'), true, 'non-boolean ignored');
   assert.equal(p.get('volume'), 1, 'clamped');
-  assert.equal(p.get('muted'), true);
+  assert.equal(p.get('muted'), false, 'sound off is for one visit only: each starts with sound on');
   assert.equal(p.get('backupName').length, 40);
   p.set('quality', 'sharp');
   assert.equal(new Prefs({ storage: st }).get('quality'), 'sharp');
@@ -195,4 +195,15 @@ test('Prefs: each Mac keeps its own quality, shape and speeds; a new Mac starts 
   r.useMac('A');
   assert.equal(r.get('quality'), 'sharp');
   assert.doesNotThrow(() => r.set('shape', 'fill'));
+});
+
+test('sound switched off lasts for this visit only: it is never saved', () => {
+  const st = memStorage();
+  const p = new Prefs({ storage: st });
+  p.set('muted', true);
+  assert.equal(p.get('muted'), true, 'off for now');
+  assert.equal(JSON.parse(st.getItem(PREFS_KEY)).muted, undefined, 'not saved');
+  p.set('volume', 0.5);
+  assert.equal(JSON.parse(st.getItem(PREFS_KEY)).muted, undefined);
+  assert.equal(new Prefs({ storage: st }).get('muted'), false, 'the next visit starts with sound on');
 });

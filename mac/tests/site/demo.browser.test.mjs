@@ -689,16 +689,15 @@ test('desktop: displays — the map, and holding the pointer at an edge moves to
   assert.deepEqual(ids, [2, 1, 2]);
 });
 
-test('sound switched off (a setting kept between visits): "Tap for sound" shows for a moment at the start, then goes', async () => {
+test('sound switched off by an earlier visit is not kept: the next visit starts with sound on (or "Tap for sound")', async () => {
   const page = await openPage(stack, demoUrl({ sound: 'on' }));
   await ready(page);
   await page.eval(`localStorage.setItem('perch.prefs.v1', JSON.stringify({ ...JSON.parse(localStorage.getItem('perch.prefs.v1') || '{}'), muted: true }))`);
   await page.goto(demoUrl({ sound: 'on' }));
   await ready(page);
-  assert.equal(await page.eval(`document.getElementById('video').muted`), true, 'still off: only a tap turns it on');
-  assert.equal(await page.eval(`!document.getElementById('soundPrompt').hidden`), true, 'says sound is off');
-  await page.waitFor(`document.getElementById('soundPrompt').hidden`, { what: 'the prompt to go by itself', timeoutMs: 8000 });
-  assert.equal(await page.eval(`document.getElementById('video').muted`), true);
+  assert.equal(await page.eval(`window.__perch.viewer.prefs.get('muted')`), false, 'an old page\'s saved "off" is ignored');
+  // Sound plays, or (a browser that wants a tap first) the button to start it shows: never silent without a word.
+  assert.equal(await page.eval(`!document.getElementById('video').muted || !document.getElementById('soundPrompt').hidden`), true);
   await page.eval(`localStorage.removeItem('perch.prefs.v1')`);
 });
 

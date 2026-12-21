@@ -97,6 +97,10 @@ const CHECKS = {
   keyRemap: v => (v && typeof v === 'object' && !Array.isArray(v) ? v : undefined), // cleaned where it's used (cleanRemap)
 };
 
+// Kept for this visit only, never saved: sound switched off stayed off on every visit after, without a word, and to
+// the person it looked as if sound had stopped working (December 2026). Each visit starts with sound on.
+export const VISIT_ONLY = ['muted'];
+
 export class Prefs {
   constructor({ storage = safeStorage(), apple = false } = {}) {
     this.storage = storage;
@@ -115,11 +119,19 @@ export class Prefs {
         }
       }
     } catch { /* keep the defaults */ }
+    for (const k of VISIT_ONLY) { delete this.chosen[k]; this.values[k] = defaultPrefs({ apple })[k]; }
     // The Mac-dependent ones before any Mac is chosen: what a Mac with no choices of its own starts from.
     this.base = Object.fromEntries(PER_MAC.map(k => [k, this.values[k]]));
   }
 
   get(k) { return this.values[k]; }
+
+  // What is written to storage: everything chosen but VISIT_ONLY.
+  _saved() {
+    const out = { ...this.chosen };
+    for (const k of VISIT_ONLY) delete out[k];
+    return out;
+  }
 
   set(k, v) {
     this.values[k] = v;
@@ -133,7 +145,7 @@ export class Prefs {
         for (const id of old) delete macs[id];
       }
     }
-    try { this.storage.setItem(PREFS_KEY, JSON.stringify(this.chosen)); } catch { /* not remembered, that's all */ }
+    try { this.storage.setItem(PREFS_KEY, JSON.stringify(this._saved())); } catch { /* not remembered, that's all */ }
   }
 
   // The Mac this viewer is on (an id that stays the same for it), or null: its own choices come in for PER_MAC.
