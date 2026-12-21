@@ -69,6 +69,17 @@ export function startDemo(app) {
   requestAnimationFrame(draw);
 
   const stream = canvas.captureStream(30);
+  // ?sound=on: a (silent) sound track too, as a computer that sends sound gives, for tests of the sound controls.
+  if (params.get('sound') === 'on') {
+    try {
+      const ac = new AudioContext(), dest = ac.createMediaStreamDestination(), quiet = ac.createGain();
+      quiet.gain.value = 0;
+      const tone = ac.createOscillator();
+      tone.connect(quiet).connect(dest);
+      tone.start();
+      for (const t of dest.stream.getAudioTracks()) stream.addTrack(t);
+    } catch {}
+  }
   const list = document.getElementById('demoList');
   const messages = [];
   app.demoMessages = messages;
@@ -89,7 +100,7 @@ export function startDemo(app) {
 
   const ready = {
     t: 'ready', name: 'demo-mac-0000', hv: 'demo', display: { id: display.id, width: display.width, height: display.height },
-    displays: DISPLAYS, quality: 'balanced', audio: params.get('sound') === 'blocked', input: params.get('viewonly') !== '1',
+    displays: DISPLAYS, quality: 'balanced', audio: params.get('sound') === 'blocked' || params.get('sound') === 'on', input: params.get('viewonly') !== '1',
     locked: params.get('locked') === '1',
     levels: { speakers: 1, stream: 1, speakersAvailable: true },
     hide: { on: false, sound: params.get('hidesound') !== '0' },

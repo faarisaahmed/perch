@@ -48,6 +48,9 @@ const CLIP_PART = 48 * 1024;             // base64 characters per piece of a pic
 const CLIP_BACKLOG = 2 * 1024 * 1024;    // pieces wait while this much is still queued on the connection
 const PASTE_WAIT_MS = 400;               // after ⌘V, how long the browser's paste event gets before the Mac pastes its own
 
+// How long "Tap for sound" shows at the start of a visit when sound is switched off.
+const MUTED_HINT_MS = 5000;
+
 export class Viewer {
   constructor({ root, session, hi, ready, prefs, env, apple, touchFirst, log = () => {}, onLeave, onReconnect, onHome }) {
     Object.assign(this, { root, session, hi, ready, prefs, env, apple, touchFirst, log, onLeave, onReconnect, onHome });
@@ -932,6 +935,14 @@ export class Viewer {
       clearInterval(this.soundCheck);
       this.soundCheck = setInterval(check, 500);
       this.timers.push(this.soundCheck);
+    }
+    // Sound switched off (the setting is kept from one visit to the next, and a shortcut ring can switch it): say so
+    // for a moment at the start, with the same button to turn it back on. Without this, sound stayed off for good
+    // without a word: every report from a phone said "sound muted in the viewer" while it seemed broken.
+    if (hasAudio && this.prefs.get('muted') && !this.mutedShown) {
+      this.mutedShown = true;
+      this.$('soundPrompt').hidden = false;
+      this.timers.push(setTimeout(() => { if (this.prefs.get('muted')) this.$('soundPrompt').hidden = true; }, MUTED_HINT_MS));
     }
     this._soundUi();
   }
