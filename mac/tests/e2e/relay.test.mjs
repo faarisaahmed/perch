@@ -205,6 +205,37 @@ test('signing in again over the relay: the pinned Mac’s signed offer, passkey,
   assert.deepEqual(page.problems(), []);
 });
 
+test('a browser with no Opus decoder of its own (an iPhone’s): the page decodes the relay’s sound itself', { skip }, async () => {
+  // Safari has no WebCodecs AudioDecoder for Opus, so over the relay an iPhone heard nothing (December 2026).
+  const page = await openPage(stack, null, { name: 'relay-no-audiodecoder' });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: 'delete globalThis.AudioDecoder;' });
+  await page.goto(`${stack.base}connect.html?${testParams()}`);
+  assert.equal(await page.eval(`typeof AudioDecoder`), 'undefined');
+  await page.waitScreen('home');
+  await page.click('#macList button');
+  await page.waitScreen(['code', 'passkey'], { timeoutMs: 20000 });
+  if ((await page.screen()) === 'passkey') await page.click('#btnPasskeyGo');
+  await enterCode(page);
+  await assertPlaying(page);
+  assert.equal(await page.eval(`window.__perch.conn.via`), 'relay');
+  assert.equal(await page.eval(`!!window.__perch.conn.media.audio.opus`), true, 'the page’s own decoder');
+  // Decoded sound is queued to play, not only counted.
+  await page.waitFor(`(a => a.waiting.length > 0 && a.playAt > a.ac.currentTime)(window.__perch.conn.media.audio)`,
+    { what: 'decoded sound queued to play' });
+  // The stand-in Mac's test sound, as decoded here: not silence.
+  const heard = await page.eval(`(async () => {
+    const m = window.__perch.conn.media, play = m._playPlanes.bind(m); let peak = 0;
+    m._playPlanes = (planes, rate) => { for (const p of planes) for (const v of p) peak = Math.max(peak, Math.abs(v)); return play(planes, rate); };
+    await new Promise(r => setTimeout(r, 1000));
+    m._playPlanes = play;
+    return peak;
+  })()`);
+  assert.ok(heard > 0.01, `the decoded sound isn’t silent (peak ${heard})`);
+  await page.click('#tbBye');
+  await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
+  assert.deepEqual(page.problems(), []);
+});
+
 test('the relay is a rendezvous broker: Perch’s own MQTT client meets there, on Perch’s topics only', { skip }, async () => {
   const url = relayBroker(relayUrl);
   const a = new MqttClient(url), b = new MqttClient(url);

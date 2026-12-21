@@ -1,4 +1,7 @@
 // Video and sound that came over the Worker relay (shared/wsrelay.js), turned into an ordinary MediaStream, so the
+
+// A WebAssembly Opus decoder, loaded only by a browser without its own (see _startDecoder).
+const OPUS_JS = new URL('../vendor/opus-decoder.min.js', import.meta.url).href;
 // viewer (viewer/viewer.js) shows it exactly as it shows a WebRTC stream.
 //
 // Video: H.264 access units → WebCodecs VideoDecoder → a MediaStreamTrackGenerator (or, without one, a canvas →
@@ -105,7 +108,7 @@ export class RelayMedia {
     this.closed = false;
     this.stats = { frames: 0, decoded: 0, skipped: 0, audio: 0, bytes: 0 };
     this.audio = null;
-    if (typeof globalThis.AudioDecoder === 'function' && typeof globalThis.AudioContext === 'function') {
+    if (typeof globalThis.AudioContext === 'function') {
       try { this._startAudio(); } catch (e) { this.log(`relay sound unavailable: ${e.message}`); this.audio = null; }
     }
   }
@@ -117,19 +120,43 @@ export class RelayMedia {
     try { if (globalThis.navigator?.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     const ac = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
     const dest = ac.createMediaStreamDestination();
-    const decoder = new AudioDecoder({
-      output: d => this._play(d),
-      error: e => this.log(`relay sound: ${e.message}`),
-    });
-    decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
     // waiting: sounds scheduled and not over; least: the least that waited (s) since `since`; spare: how much to leave out.
-    this.audio = { ac, dest, decoder, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0 };
+    // decoder: WebCodecs' AudioDecoder, or for a browser without one for Opus, `opus` (vendor/opus-decoder.min.js).
+    this.audio = { ac, dest, decoder: null, opus: null, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0 };
+    this._startDecoder().catch(e => this.log(`relay sound unavailable: ${e.message}`));
     this.stream.addTrack(dest.stream.getAudioTracks()[0]);
     // Browsers start an audio context paused until the person taps, clicks or types, and a paused one plays nothing:
     // the sound came through the relay but was never heard. Start it now if allowed, and on the first touch otherwise.
     this.resume();
     this._onGesture = () => this.resume();
     for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, this._onGesture, true);
+  }
+
+  // The browser's own Opus decoder if it has one; else a WebAssembly build of libopus. Safari (and so every browser on
+  // an iPhone) has no AudioDecoder for Opus: over the relay an iPhone played no sound at all ("no sound: this browser
+  // can't decode it" in the Mac's log, December 2026), while a direct connection's sound, decoded by WebRTC, played.
+  // Packets that come before it's ready are let go.
+  async _startDecoder() {
+    const config = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
+    let native = false;
+    if (typeof globalThis.AudioDecoder === 'function') {
+      try { native = !!(await AudioDecoder.isConfigSupported(config)).supported; } catch {}
+    }
+    if (this.closed || !this.audio) return;
+    if (native) {
+      const decoder = new AudioDecoder({ output: d => this._play(d), error: e => this.log(`relay sound: ${e.message}`) });
+      decoder.configure(config);
+      this.audio.decoder = decoder;
+      return;
+    }
+    await import(OPUS_JS);
+    const { OpusDecoder } = globalThis['opus-decoder'] ?? {};
+    if (typeof OpusDecoder !== 'function') throw new Error('no Opus decoder');
+    const opus = new OpusDecoder({ channels: 2, sampleRate: 48000 });
+    await opus.ready;
+    if (this.closed || !this.audio) { opus.free(); return; }
+    this.audio.opus = opus;
+    this.log('relay sound: decoded here (this browser has no Opus decoder of its own)');
   }
 
   // Starts the sound if the browser paused it. Safe to call any time (the viewer calls it when sound is turned on).
@@ -252,9 +279,16 @@ export class RelayMedia {
   // A batch of Opus packets: [{ptsUs, data}].
   audioPackets(packets) {
     if (this.closed || !this.audio) return;
+    const { decoder, opus } = this.audio;
+    if (!decoder && !opus) return; // not ready yet
     for (const p of packets) {
       try {
-        this.audio.decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: p.ptsUs, data: p.data }));
+        if (opus) {
+          const out = opus.decodeFrame(p.data instanceof Uint8Array ? p.data : new Uint8Array(p.data));
+          if (out?.samplesDecoded > 0) this._playPlanes(out.channelData.map(c => c.slice(0, out.samplesDecoded)), out.sampleRate);
+        } else {
+          decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: p.ptsUs, data: p.data }));
+        }
         this.stats.audio++;
       } catch (e) {
         this.log(`relay sound: ${e.message}`);
@@ -263,17 +297,30 @@ export class RelayMedia {
     }
   }
 
+  // An AudioData from the browser's decoder.
   _play(data) {
     try {
-      const a = this.audio;
-      if (!a || this.closed) return;
-      const now = a.ac.currentTime;
-      let planes = [];
+      if (!this.audio || this.closed) return;
+      const planes = [];
       for (let c = 0; c < data.numberOfChannels; c++) {
         const plane = new Float32Array(data.numberOfFrames);
         data.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
         planes.push(plane);
       }
+      this._playPlanes(planes, data.sampleRate);
+    } catch (e) {
+      this.log(`relay sound: ${e.message}`);
+    } finally {
+      data.close();
+    }
+  }
+
+  // Decoded sound, one Float32Array a channel, played after what's already waiting.
+  _playPlanes(planes, sampleRate) {
+    try {
+      const a = this.audio;
+      if (!a || this.closed || !planes.length || !planes[0].length) return;
+      const now = a.ac.currentTime;
       const ahead = a.playAt - now;
       if (ahead < 0.005) {
         a.playAt = now + AUDIO_LEAD_S;
@@ -290,10 +337,10 @@ export class RelayMedia {
         if (now - a.since >= AUDIO_WATCH_S) { a.spare = a.least - AUDIO_SPARE_S; a.least = Infinity; a.since = now; }
       }
       if (a.spare > 0) {
-        const short = shorten(planes, data.sampleRate);
-        if (short) { a.spare -= (planes[0].length - short[0].length) / data.sampleRate; planes = short; a.least = Infinity; a.since = now; }
+        const short = shorten(planes, sampleRate);
+        if (short) { a.spare -= (planes[0].length - short[0].length) / sampleRate; planes = short; a.least = Infinity; a.since = now; }
       }
-      const buffer = a.ac.createBuffer(planes.length, planes[0].length, data.sampleRate);
+      const buffer = a.ac.createBuffer(planes.length, planes[0].length, sampleRate);
       planes.forEach((plane, c) => buffer.copyToChannel(plane, c));
       const src = a.ac.createBufferSource();
       src.buffer = buffer;
@@ -304,8 +351,6 @@ export class RelayMedia {
       a.playAt += buffer.duration;
     } catch (e) {
       this.log(`relay sound: ${e.message}`);
-    } finally {
-      data.close();
     }
   }
 
@@ -318,7 +363,8 @@ export class RelayMedia {
     }
     try { if (this.decoder && this.decoder.state !== 'closed') this.decoder.close(); } catch {}
     if (this.audio) {
-      try { if (this.audio.decoder.state !== 'closed') this.audio.decoder.close(); } catch {}
+      try { if (this.audio.decoder && this.audio.decoder.state !== 'closed') this.audio.decoder.close(); } catch {}
+      try { this.audio.opus?.free(); } catch {}
       try { this.audio.ac.close(); } catch {}
     }
     if (this.writer) this.writer.close().catch(() => {});

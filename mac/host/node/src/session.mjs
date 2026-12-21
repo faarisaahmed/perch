@@ -635,7 +635,7 @@ export class Session {
     const SOUND = { on: 'sound playing', paused: 'sound paused by the browser until a tap', none: 'no sound: this browser can\'t decode it', muted: 'sound muted in the viewer' };
     if (typeof msg.snd === 'string' && SOUND[msg.snd]) {
       const got = n(msg.sndN, 1e6);
-      parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets)` : ''}`);
+      parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets${msg.sndW === true ? ', decoded by the page' : ''})` : ''}`);
     }
     this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
   }

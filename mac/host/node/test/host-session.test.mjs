@@ -1404,12 +1404,16 @@ test('over the relay, the line says whether the viewer hears the sound', async (
   seen(40000, { snd: 'none' });
   seen(60000, { snd: 'muted' });
   seen(80000, { snd: '<b>loud</b>', sndN: -1 });
+  seen(100000, { snd: 'on', sndN: 50, sndW: true });
+  seen(120000, { snd: 'on', sndN: 50, sndW: 'yes' });
   assert.deepEqual(lines.map(l => l.replace('viewer showed (20 s): 30 fps, 900 kbit/s', '')), [
     ', sound playing (1000 packets)',
     ', sound paused by the browser until a tap',
     ', no sound: this browser can\'t decode it',
     ', sound muted in the viewer',
     '',
+    ', sound playing (50 packets, decoded by the page)',
+    ', sound playing (50 packets)',
   ]);
 });
 

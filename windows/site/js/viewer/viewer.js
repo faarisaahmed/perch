@@ -815,16 +815,17 @@ export class Viewer {
     if (report) { this.session.send({ ...report, ...this.legs, ...this._soundState() }); this.legs = null; }
   }
 
-  // For the report: whether sound over the relay is heard here ('on', 'paused' by the browser until a tap, 'none': this
-  // browser can't decode it, 'muted' here), and how many sound packets were played since the last report.
+  // For the report: whether sound over the relay is heard here ('on', 'paused' by the browser until a tap, 'none': no
+  // decoder, 'muted' here), how many sound packets were played since the last report, and sndW when the page decodes
+  // the sound itself (relaymedia.js: the WebAssembly decoder, for a browser without its own, as on an iPhone).
   _soundState() {
     const m = this.session.via === 'relay' ? this.session.media : null;
     if (!m) return {};
     if (this.prefs.get('muted')) return { snd: 'muted' };
-    if (!m.audio) return { snd: 'none' };
+    if (!m.audio || (!m.audio.decoder && !m.audio.opus)) return { snd: 'none' };
     const played = m.stats?.audio ?? 0, was = this.sndFrom ?? 0;
     this.sndFrom = played;
-    return { snd: m.soundPaused ? 'paused' : 'on', sndN: Math.max(0, played - was) };
+    return { snd: m.soundPaused ? 'paused' : 'on', sndN: Math.max(0, played - was), ...(m.audio.opus ? { sndW: true } : {}) };
   }
 
   async _stats() {
