@@ -105,10 +105,15 @@ final class CaptureSession: @unchecked Sendable {
     /// Windows left out of the picture (the privacy curtain). Set before start(); change later with setExcluded.
     var excluded: [CGWindowID] = []
 
-    func setExcluded(_ ids: [CGWindowID]) async {
+    /// False when the running stream didn't take it.
+    func setExcluded(_ ids: [CGWindowID]) async -> Bool {
         excluded = ids
-        do { try await capturer?.setExcluded(ids) } catch { log("could not update the capture filter: \(error)") }
+        do { try await capturer?.setExcluded(ids); return true }
+        catch { log("could not update the capture filter: \(error.localizedDescription)"); return false }
     }
+
+    /// Tests: changes to the made-up capture go unanswered, as ScreenCaptureKit's sometimes do (Answered.swift).
+    static var pretendChangesHang = false
 
     private let videoQueue: DispatchQueue
     private let audioQueue: DispatchQueue
@@ -270,14 +275,20 @@ final class CaptureSession: @unchecked Sendable {
             }
         }
         if !synthetic { try await capturer?.update(width: w, height: h, sourceRect: r, fps: rate) }
+        else if Self.pretendChangesHang { try await ScreenCapturer.change("a test") { try await Task.sleep(nanoseconds: 60_000_000_000) } }
     }
 
     /// The window being followed moved without changing size: show the same-sized part of the display, elsewhere.
-    func move(to r: CGRect) async {
-        whereLock.withLock { shownRegion = r }
-        if synthetic { return }
-        do { try await capturer?.update(width: width, height: height, sourceRect: r) }
-        catch { log("could not follow the window: \(error)") }
+    /// False when the running stream didn't take it.
+    func move(to r: CGRect) async -> Bool {
+        let was = whereLock.withLock { () -> CGRect? in defer { shownRegion = r }; return shownRegion }
+        if synthetic { return true }
+        do { try await capturer?.update(width: width, height: height, sourceRect: r); return true }
+        catch {
+            log("could not follow the window: \(error.localizedDescription)")
+            whereLock.withLock { shownRegion = was }
+            return false
+        }
     }
 
     /// How long the parts of start() took, for the log.
@@ -525,6 +536,12 @@ public final class CaptureController: @unchecked Sendable {
 
     public init(synthetic: Bool) { self.synthetic = synthetic }
 
+    /// Tests only: changes to a running made-up capture are never answered (and a hang seen before is forgotten).
+    public static func pretendCaptureChangesHang(_ on: Bool) {
+        CaptureSession.pretendChangesHang = on
+        ScreenCapturer.changesHang = false
+    }
+
     /// The display being captured, if any (input coordinates map onto it).
     public var displayID: UInt32? { lock.withLock { current?.display.id } }
     /// When one window is being shown: the part of the screen in the picture, in global points. Input maps onto it.
@@ -577,7 +594,7 @@ public final class CaptureController: @unchecked Sendable {
             pendingSize = nil
             enqueue { [self] in
                 guard isLatest(gen) else { return }
-                await cur.move(to: target)
+                if await !cur.move(to: target) { await start(request, generation: gen) }
             }
         } else if pendingSize == target.size {
             pendingSize = nil
@@ -606,7 +623,11 @@ public final class CaptureController: @unchecked Sendable {
     public func setExcludedWindows(_ ids: [CGWindowID], done: @escaping () -> Void = {}) {
         lock.withLock { excludedWindows = ids }
         enqueue { [self] in
-            await lock.withLock({ current })?.setExcluded(ids)
+            if let cur = lock.withLock({ current }), await !cur.setExcluded(ids) {
+                // A new stream leaves them out from its start.
+                let (request, gen) = lock.withLock { (lastRequest, generation) }
+                if let request { await start(request, generation: gen, afresh: true) }
+            }
             done()
         }
     }
@@ -641,7 +662,8 @@ public final class CaptureController: @unchecked Sendable {
     /// A command already followed by a newer one is skipped: only the newest capture setting matters.
     private func isLatest(_ gen: Int) -> Bool { lock.withLock { gen == generation } }
 
-    private func start(_ request: CaptureRequest, generation gen: Int) async {
+    /// `afresh`: a new stream even where the running one could be kept.
+    private func start(_ request: CaptureRequest, generation gen: Int, afresh: Bool = false) async {
         guard isLatest(gen) else { return }
         guard var display = Displays.find(request.displayID, synthetic: synthetic) else {
             if !synthetic && Displays.lidClosed {
@@ -672,7 +694,7 @@ public final class CaptureController: @unchecked Sendable {
             }
         }
         let size = CaptureSession.outputSize(display: display, region: region, maxEdge: request.maxEdge)
-        if let cur = lock.withLock({ current }), cur.display.id == display.id, cur.width == size.width, cur.height == size.height,
+        if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id, cur.width == size.width, cur.height == size.height,
            cur.region == region, cur.request.fps == request.fps, cur.request.audio == request.audio, cur.request.high == request.high {
             // Same picture: keep the stream running, take the new bitrate (and detail cap), and send a keyframe so
             // whoever asked can start at once.
@@ -685,7 +707,7 @@ public final class CaptureController: @unchecked Sendable {
             emitStarted(cur)
             return
         }
-        if let cur = lock.withLock({ current }), cur.display.id == display.id,
+        if !afresh, !ScreenCapturer.changesHang, let cur = lock.withLock({ current }), cur.display.id == display.id,
            cur.request.audio == request.audio, cur.request.high == request.high {
             // Same display, new size or frame rate (the viewer's window changed, or the link got faster or slower):
             // a new encoder on the running stream, so the sound carries on.
@@ -696,7 +718,7 @@ public final class CaptureController: @unchecked Sendable {
                 emitStarted(cur)
                 return
             } catch {
-                log("could not resize capture (\(error)); restarting it")
+                log("could not resize capture (\(error.localizedDescription)); restarting it")
             }
         }
         if !synthetic && !CGPreflightScreenCaptureAccess() {

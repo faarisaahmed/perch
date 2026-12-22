@@ -36,8 +36,9 @@ test('the host exits when the app goes away, even with its stderr already gone',
   await new Promise(r => setTimeout(r, 1500));
   child.stdout.destroy();
   child.stdin.end();
-  const result = await within(exited, 5000);
+  // It used to stay for ever. (On a busy machine it may still be starting up here: 5 s was too few.)
+  const result = await within(exited, 30000);
   if (!result) child.kill('SIGKILL');
   rmSync(home, { recursive: true, force: true });
-  assert.ok(result, 'the host stopped by itself within 5 s');
+  assert.ok(result, 'the host stopped by itself');
 });

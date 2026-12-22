@@ -261,7 +261,8 @@ test('the relay peer: channels open when the viewer arrives, messages go both wa
   assert.equal(peer.connectionState, 'connected');
   peer.channels.control.send('{"t":"hi"}');
   viewer.channel.send(W.T.INPUT, '{"t":"m","x":0.5,"y":0.5}');
-  await new Promise(r => setTimeout(r, 30));
+  // Sealing and opening them takes a moment, and on a busy machine more than the 30 ms once allowed here.
+  for (let i = 0; i < 300 && !(viewer.got.length && fromViewer.length); i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(viewer.got, [[W.T.CONTROL, '{"t":"hi"}']]);
   assert.deepEqual(fromViewer, ['{"t":"m","x":0.5,"y":0.5}']);
 

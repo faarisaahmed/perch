@@ -39,6 +39,22 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// How long start() waits for a sleeping display to wake up and become capturable.
     public static let displayWakeTimeout: TimeInterval = 10
 
+    /// How long macOS gets to answer (Answered.swift). A change takes 5 to 40 ms, a start 60 to 90, a stop less.
+    static let changeLimit: TimeInterval = 1.5, startLimit: TimeInterval = 8, stopLimit: TimeInterval = 2
+    /// Once a change to a running stream went unanswered the next ones most likely will too: for this long, streams are
+    /// started afresh instead (about a tenth of a second), without waiting changeLimit each time.
+    static let changesOffFor: TimeInterval = 600
+    private static let hungLock = NSLock()
+    private static var hungAt: Date?
+    static var changesHang: Bool {
+        get { hungLock.withLock { hungAt.map { Date().timeIntervalSince($0) < changesOffFor } ?? false } }
+        set { hungLock.withLock { hungAt = newValue ? Date() : nil } }
+    }
+    static func change(_ what: String, _ ask: @escaping () async throws -> Void) async throws {
+        if changesHang { throw NoAnswer(what: "\(what), not asked: it hung before", seconds: 0) }
+        do { try await answered(what, within: changeLimit, ask) } catch let e as NoAnswer { changesHang = true; throw e }
+    }
+
     public init(videoQueue: DispatchQueue, audioQueue: DispatchQueue) {
         self.videoQueue = videoQueue
         self.audioQueue = audioQueue
@@ -58,7 +74,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// The whole display, minus any of the given windows (the privacy curtain) that exist.
     private static func filter(displayID: UInt32, excluding ids: [CGWindowID]) async throws -> SCContentFilter? {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let content = try await answered("list of windows", within: startLimit) {
+            try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        }
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else { return nil }
         let windows = content.windows.filter { ids.contains($0.windowID) }
         return windows.isEmpty ? SCContentFilter(display: display, excludingApplications: [], exceptingWindows: [])
@@ -68,7 +86,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Changes which windows are left out, on the running stream.
     public func setExcluded(_ ids: [CGWindowID]) async throws {
         guard let s = stream, let f = try await Self.filter(displayID: displayID, excluding: ids) else { return }
-        try await s.updateContentFilter(f)
+        try await Self.change("which windows are left out") { try await s.updateContentFilter(f) }
     }
 
     /// `sourceRect` (the display's own points, top-left origin) shows just that part of the display.
@@ -101,7 +119,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let s = SCStream(filter: filter, configuration: c, delegate: self)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: videoQueue)
         if audio { try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue) }
-        try await s.startCapture()
+        // Started after all once given up on: nobody would ever stop it.
+        do { try await answered("start", within: Self.startLimit, late: { try? await s.stopCapture() }) { try await s.startCapture() } }
+        catch { if error is NoAnswer { Task.detached { try? await s.stopCapture() } }; throw error }
         stream = s
         config = c
         startSteps = "display \(Int(t1.timeIntervalSince(t0) * 1000))\(excluding.isEmpty ? "" : " less \(excluding.count) windows"), startCapture \(Int(Date().timeIntervalSince(t1) * 1000))"
@@ -118,7 +138,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let whole = CGRect(origin: .zero, size: displayPointSize)
         c.sourceRect = sourceRect ?? whole
         Self.setDetail(c, retina: CGFloat(width) > (sourceRect ?? whole).width)
-        try await s.updateConfiguration(c)
+        try await Self.change("new size or frame rate") { try await s.updateConfiguration(c) }
     }
 
     /// Full Retina detail or the display's size in points. `captureResolution` is macOS 14+; on macOS 13 there is no
@@ -130,7 +150,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public func stop() async {
         guard let s = stream else { return }
         stream = nil
-        try? await s.stopCapture()
+        do { try await answered("stop", within: Self.stopLimit) { try await s.stopCapture() } }
+        catch { if error is NoAnswer { log("stopping the capture: \(error.localizedDescription)") } }
     }
 
     /// The display as ScreenCaptureKit knows it. If it isn't listed (asleep), wake it the way a key press would and
@@ -145,7 +166,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         defer { if wake != 0 { IOPMAssertionRelease(wake) } }
         let started = Date()
         while true {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let content = try await answered("list of displays", within: Self.startLimit) {
+                try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            }
             if let d = content.displays.first(where: { $0.displayID == id }) {
                 if asked { log("display \(id) became capturable after \(Int(Date().timeIntervalSince(started) * 1000)) ms") }
                 return d

@@ -31,8 +31,74 @@ enum SelfTest {
         syntheticPattern()
         menuModel()
         captureStopWithoutError()
+        captureUnanswered()
         print("selftest: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
+    }
+
+    // MARK: a capture service that doesn't answer
+
+    /// Runs `op` to its end from this (main) thread, which the capture controller's callbacks may need.
+    private static func finish(_ seconds: TimeInterval, _ op: @escaping () async -> Void) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { await op(); done.signal() }
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if done.wait(timeout: .now()) == .success { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        return false
+    }
+
+    private static func captureUnanswered() {
+        var value = 0, gaveUp = false, passedOn = false, late = false
+        var waited: TimeInterval = 0
+        let ended = finish(5) {
+            value = (try? await answered("quick", within: 1) { 7 }) ?? 0
+            do { try await answered("failing", within: 1) { throw CocoaError(.fileNoSuchFile) } } catch { passedOn = error is CocoaError }
+            let t0 = Date()
+            do { try await answered("slow", within: 0.2, late: { late = true }) { try await Task.sleep(nanoseconds: 500_000_000) } }
+            catch { gaveUp = error is NoAnswer }
+            waited = Date().timeIntervalSince(t0)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+        }
+        check("a request is waited for, but not for ever", ended && value == 7 && passedOn && gaveUp && waited < 0.45 && late,
+              "value \(value), error passed on \(passedOn), gave up \(gaveUp) after \(waited) s, late answer told \(late)")
+
+        // The whole way: a change that is never answered, then the stop at the end of the session, and the next session.
+        let c = CaptureController(synthetic: true)
+        let lock = NSLock()
+        var events: [String] = [], lines: [String] = []
+        c.onEvent = { e in lock.withLock { events.append("\(e["e"] ?? "")\(e["fps"].map { " \($0)" } ?? "")") } }
+        c.log = { l in lock.withLock { lines.append(l) } }
+        func settled(_ s: TimeInterval) -> Bool {
+            var ok = false
+            c.whenSettled { lock.withLock { ok = true } }
+            let end = Date().addingTimeInterval(s)
+            while Date() < end, !lock.withLock({ ok }) { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            return lock.withLock { ok }
+        }
+        var r = CaptureRequest(maxEdge: 640, fps: 30, kbps: 1000, audio: false)
+        c.capture(r)
+        let first = settled(10)
+        CaptureController.pretendCaptureChangesHang(true)
+        r.fps = 60
+        c.capture(r)
+        let changed = settled(10)
+        // Known to hang now: straight to a new stream, without the wait.
+        r.fps = 30
+        let t0 = Date()
+        c.capture(r)
+        let again = settled(10)
+        let secondWait = Date().timeIntervalSince(t0)
+        c.stop(reason: "test")
+        let stopped = settled(10) && !c.isCapturing
+        CaptureController.pretendCaptureChangesHang(false)
+        let got = lock.withLock { events }
+        check("a change of frame rate that is never answered: a new stream has it, and the stop still comes",
+              first && changed && again && stopped && secondWait < 1.4
+              && got == ["capture-started 30", "capture-started 60", "capture-started 30", "capture-stopped"],
+              "\(got), second change \(secondWait) s, \(lock.withLock { lines })")
     }
 
     // MARK: key map
