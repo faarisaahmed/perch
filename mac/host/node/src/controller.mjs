@@ -553,7 +553,7 @@ export class Controller {
     if (!old && this.now() - this.hideLeftAt > HIDE_KEPT_MS) this.hideNow = null;
     this.hideFailed = false;
     if (old && old !== session) old.end('signed-in-elsewhere');
-    const quality = Object.hasOwn(QUALITY, this.store.settings.quality) ? this.store.settings.quality : DEFAULT_QUALITY;
+    const quality = session.earlyQuality ?? (Object.hasOwn(QUALITY, this.store.settings.quality) ? this.store.settings.quality : DEFAULT_QUALITY);
     const display = this._display(old?.display);
     session.quality = quality;
     session.display = display.id;
@@ -621,6 +621,8 @@ export class Controller {
 
   captureChanged(session) {
     if (session !== this.leader) return;
+    // The first picture still waits for the viewer's size (_firstCapture): it goes with everything said by then.
+    if (this.firstCaptureTimer && session.viewEdge == null) return;
     clearTimeout(this.firstCaptureTimer);
     this.firstCaptureTimer = null;
     this._sendCapture(session);

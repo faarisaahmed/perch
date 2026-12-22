@@ -2,7 +2,7 @@
 // real prefs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { earlyView, rememberView, linkHint, viewGeometry, LINK_HINT_MS } from '../../site/js/viewer/lastview.js';
+import { earlyView, signInView, rememberView, linkHint, viewGeometry, LINK_HINT_MS } from '../../site/js/viewer/lastview.js';
 import { Prefs, PREFS_KEY } from '../../site/js/ui/prefs.js';
 
 function memStorage() {
@@ -34,4 +34,13 @@ test('the size told last time goes with the next sign-in, only to the same compu
   // Junk in storage is dropped.
   storage.setItem(PREFS_KEY, JSON.stringify({ lastView: { name: 'studio', geo: viewGeometry(prefs), edge: 'big' } }));
   assert.equal(earlyView(new Prefs({ storage }), 'studio', 'webrtc'), null);
+});
+
+test('the quality chosen here goes with the sign-in, with or without a size', () => {
+  Object.assign(globalThis, { innerWidth: 1440, innerHeight: 900, devicePixelRatio: 2 });
+  const prefs = new Prefs({ storage: memStorage() });
+  assert.deepEqual(signInView(prefs, 'studio', 'relay'), { quality: 'balanced' });
+  prefs.set('quality', 'fast'); // Smooth's old name
+  rememberView(prefs, 'studio', 1200);
+  assert.deepEqual(signInView(prefs, 'studio', 'relay'), { edge: 1200, quality: 'smooth' });
 });

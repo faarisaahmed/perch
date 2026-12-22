@@ -241,6 +241,8 @@ export class Session {
     // the moment the sign-in completes rather than a round trip later, when the viewer's own 'view' comes.
     const v = msg.view;
     if (v && typeof v === 'object' && Number.isFinite(v.edge)) this.earlyView = { edge: v.edge, ...(Number.isFinite(v.kbps) ? { kbps: v.kbps } : {}) };
+    // And the quality it is set to: sent after the sign-in, it had the first picture made twice.
+    if (v && typeof v === 'object' && typeof v.quality === 'string' && Object.hasOwn(QUALITY, v.quality)) this.earlyQuality = v.quality;
     const expect = { assert: 'assert', opaque1: 'opaque1', opaque3: 'opaque3', pair1: 'pair1', 'pair-cred': 'pair-cred', code: 'code',
       guest1: 'guest1' }[this.step];
     if (msg.t !== expect && !(this.step === 'opaque3' && msg.t === 'opaque-fail')) return this._protocol(`${msg.t} during ${this.step}`);

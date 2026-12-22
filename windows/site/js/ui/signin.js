@@ -11,7 +11,7 @@ import { getAssertion, createPasskey, webauthnErrorKind } from './passkey.js';
 import { deniedMessage } from './messages.js';
 import { bindProof } from '../shared/bind.js';
 import { toB64url, fromB64url, concat } from '../shared/bytes.js';
-import { earlyView } from '../viewer/lastview.js';
+import { signInView } from '../viewer/lastview.js';
 
 const REPLY_MS = 30000; // how long the Mac may take to answer one sign-in message
 
@@ -30,8 +30,8 @@ const deniedError = m => new RoostError('denied', { reason: m.reason, retryAfter
 export async function signIn(conn, ctx, ui) {
   const hi = await conn.open();
   // A message that may complete the sign-in also says how big the picture will be on this screen, as last time
-  // (lastview.js): the picture then starts at once. A PC without 'view' would refuse nothing, but has no use for it.
-  const view = ctx.route !== 'guest' && conn.caps?.includes('view') ? earlyView(ctx.prefs, hi.name, conn.via) : null;
+  // and at what quality (lastview.js): the picture then starts at once. A PC without 'view' would refuse nothing, but has no use for it.
+  const view = ctx.route !== 'guest' && conn.caps?.includes('view') ? signInView(ctx.prefs, hi.name, conn.via) : null;
   ctx.withView = msg => (view ? { ...msg, view } : msg);
   if (hi.route && hi.route !== ctx.route) throw new RoostError('protocol', { message: `PC answered for ${hi.route}` });
   ctx.onHi?.(hi);

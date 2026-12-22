@@ -69,6 +69,8 @@ Messages (all carry `sid`, a random 16-byte base64url session id chosen by the v
 3. viewer → topic: `{t:"answer", sid, sdp, view?}` — the answer, sent when ICE gathering finishes, 50 ms after the
    first STUN (or, on the relay, TURN) address, or after 3 s. `view: 1`: this viewer sends `{t:"view", edge}` as soon
    as it is signed in, so the first picture waits for it (up to 400 ms); an older viewer's starts at once.
+   The message that completes the sign-in may carry it already, as `view: {edge?, kbps?, quality?}`: the size and the
+   link as last time, and the quality chosen there (then `ready` says that quality).
 
 The viewer refuses a Mac whose `pv < MIN_PEER_PROTO` ("Update Perch on your Mac"); the Mac refuses a viewer whose
 `pv < minPv` ("version"), and the page then tells the user to reload. The Mac rate-limits hellos (20 a minute) and

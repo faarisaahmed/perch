@@ -1086,6 +1086,41 @@ test('a screen size sent with the sign-in (as last time) starts the picture the 
   assert.equal(ctx2.app.commands.slice(since2).filter(c => c.c === 'capture' && c.on).length, 0, 'still waiting for the real one');
 });
 
+test('a viewer with a quality of its own: one start, at its size and quality, however the two arrive', async (t) => {
+  // host.log, December 2026: a Chromebook on Smooth. Its quality came right after the sign-in, just before its screen
+  // size: the picture started 1920 pixels wide, and again at 1280 some 30 ms later, both full pictures on their way.
+  const starts = (app, since) => app.commands.slice(since).filter(c => c.c === 'capture' && c.on).map(c => [c.maxEdge, c.kbps]);
+  const smooth = QUALITY.smooth.kbps;
+  const ctx = await pairedHost(t);
+  let since = ctx.app.commands.length;
+  const { v, end } = await passkey(t, ctx, { answerExtra: { view: 1 } });
+  assert.equal(end.quality, 'balanced');
+  v.send({ t: 'quality', preset: 'smooth' });
+  await sleep(100);
+  assert.deepEqual(starts(ctx.app, since), [], 'still waiting for the size');
+  v.send({ t: 'view', edge: 1170 });
+  await sleep(600);
+  t.diagnostic(`quality, then size: ${JSON.stringify(starts(ctx.app, since))}`);
+  assert.deepEqual(starts(ctx.app, since), [[1280, smooth]]);
+  // With the sign-in, as a newer viewer says both: one start, and 'ready' says the quality is the viewer's already.
+  const ctx2 = await pairedHost(t);
+  since = ctx2.app.commands.length;
+  const two = await passkey(t, ctx2, { answerExtra: { view: 1 }, codeExtra: { view: { edge: 1170, quality: 'smooth' } } });
+  assert.equal(two.end.quality, 'smooth');
+  await sleep(600);
+  assert.deepEqual(starts(ctx2.app, since), [[1280, smooth]]);
+  // The quality alone (a window not seen before), and one that doesn't exist.
+  const ctx3 = await pairedHost(t);
+  since = ctx3.app.commands.length;
+  const three = await passkey(t, ctx3, { answerExtra: { view: 1 }, codeExtra: { view: { quality: 'smooth' } } });
+  assert.equal(three.end.quality, 'smooth');
+  three.v.send({ t: 'view', edge: 1170 });
+  await sleep(600);
+  assert.deepEqual(starts(ctx3.app, since), [[1280, smooth]]);
+  const ctx4 = await pairedHost(t);
+  assert.equal((await passkey(t, ctx4, { codeExtra: { view: { edge: 1170, quality: 'toString' } } })).end.quality, 'balanced');
+});
+
 test('an added site: pairing and signing in there work; removing the site removes its devices', async (t) => {
   const app = await host(t);
   await app.setupTotp();
