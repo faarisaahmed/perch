@@ -1,0 +1,45 @@
+// A page left open keeps the version it was loaded with, and signing in again from it uses that: fixes to the site didn't
+// reach a tab open for days until someone happened to reload it. So on the sign-in screens, when the last look is
+// LOOK_EVERY_MS old, the page asks its own website which version is there now (<meta name="perch-build">, core/preload.mjs)
+// and loads itself again if it is another, as long as nobody has typed anything and nothing is connecting. Once for each version:
+// a website that says one thing and serves another mustn't keep a page reloading.
+export const LOOK_EVERY_MS = 10 * 60 * 1000;
+const KEY = 'perch.fresh.v1'; // {build, screen}, for this tab
+
+export const buildOf = html => /<meta name="perch-build" content="([0-9a-f]+)">/.exec(html)?.[1] ?? null;
+
+function tabStorage() {
+  try { return globalThis.sessionStorage ?? null; } catch { return null; }
+}
+function read(store) {
+  try { return JSON.parse(store.getItem(KEY)) ?? {}; } catch { return {}; }
+}
+
+export class Fresh {
+  // idle(): nothing typed, nothing going on; screen(): which screen is up, to show again (reopened, below).
+  constructor({ build, idle, screen, everyMs = LOOK_EVERY_MS, store = tabStorage(), reload = () => location.reload(), now = () => Date.now(),
+    page = () => fetch(location.pathname + location.search, { cache: 'no-cache', signal: AbortSignal.timeout(4000) }).then(r => (r.ok ? r.text() : '')) }) {
+    Object.assign(this, { build, idle, screen, everyMs, store, reload, now, page });
+    this.at = now(); // just loaded
+  }
+
+  async look() {
+    if (!this.build || !this.store || this.now() - this.at < this.everyMs || !this.idle()) return false;
+    this.at = this.now();
+    let there = null;
+    try { there = buildOf(await this.page()); } catch { /* offline: next time */ }
+    if (!there || there === this.build || read(this.store).build === there || !this.idle()) return false;
+    try { this.store.setItem(KEY, JSON.stringify({ build: there, screen: this.screen() })); } catch { return false; }
+    this.reload();
+    return true;
+  }
+}
+
+// The screen a page that has just loaded itself again was showing, once; null otherwise.
+export function reopened(store = tabStorage()) {
+  if (!store) return null;
+  const { build, screen } = read(store);
+  if (!screen) return null;
+  try { store.setItem(KEY, JSON.stringify({ build })); } catch { return null; }
+  return screen;
+}

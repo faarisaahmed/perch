@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'e1fd7898888d4dea',
+    'version': '3c2199ac9168a8ed',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -23,7 +23,7 @@ const PAGES = {
       'img/touch-v5-152.png': '217991f253ad4310',
       'img/touch-v5-120.png': '90b5318f37b8dae4',
       'js/connect.js': 'b53b04c02fef0253',
-      'js/ui/app.js': 'ac5a766fa1062a70',
+      'js/ui/app.js': '23176f91ad17d12d',
       'js/ui/env.js': '37da3d0532bac448',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
       'js/ui/prefs.js': 'bf420b6c7dc5cc13',
@@ -41,6 +41,7 @@ const PAGES = {
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
       'js/shared/wsrelay.js': '4b5a60bcc0971cab',
+      'js/ui/fresh.js': 'fb81cd7dcd180bd1',
       'js/ui/warm.js': '1221a28bc4400d9c',
       'js/ui/decoderwarm.js': '93b6ee5c2433ad72',
       'js/shared/cipher.js': 'fd8d8723d7950af1',
@@ -60,7 +61,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': 'fdbe8f11dfaf1f53',
       'js/platform.js': '0c5a35b6260841e4',
-      'js/viewer/viewer.js': '2527cba94b910e43',
+      'js/viewer/viewer.js': 'e0bbb44effa1ba64',
       'js/viewer/pointer.js': 'ea620ba7414ba68c',
       'js/viewer/keyboard.js': '61fe5d8b72403dd5',
       'js/viewer/banners.js': '42f614e439e7d757',
@@ -86,13 +87,13 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '83ea1a0f87907c5b',
+    'version': '63146b6f8852478b',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
       'windows/js/connect.js': '6eb45117cf16950d',
-      'windows/js/ui/app.js': 'b7b0a0fa9b763e17',
+      'windows/js/ui/app.js': 'd1636d2a358f53a8',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': 'e71731168e9c2759',
       'windows/js/ui/prefs.js': 'caefae42e1d25df9',
@@ -110,6 +111,7 @@ const PAGES = {
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
       'windows/js/shared/wsrelay.js': '4b5a60bcc0971cab',
+      'windows/js/ui/fresh.js': 'fb81cd7dcd180bd1',
       'windows/js/ui/warm.js': '1221a28bc4400d9c',
       'windows/js/ui/decoderwarm.js': '93b6ee5c2433ad72',
       'windows/js/shared/ember.js': 'c90f2286f3e05cfe',
@@ -130,7 +132,7 @@ const PAGES = {
       'windows/css/viewer.css': 'a783358c958f1a5f',
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
-      'windows/js/viewer/viewer.js': 'bf9631d7a8be1e70',
+      'windows/js/viewer/viewer.js': '88ae46da0d587c4f',
       'windows/js/viewer/pointer.js': '935f7eaa3c655570',
       'windows/js/viewer/keyboard.js': 'ce9f72d89720e5f5',
       'windows/js/viewer/banners.js': 'df730be026f13468',

@@ -864,7 +864,8 @@ export class Viewer {
   // For the report: whether sound over the relay is heard here ('on', 'paused' by the browser until a tap, 'none': no
   // decoder, 'muted' here), how many sound packets were played since the last report, and sndW when the page decodes
   // the sound itself (relaymedia.js: the WebAssembly decoder, for a browser without its own, as on an iPhone). sndG: how
-  // often it ran out (a gap), sndC: how many packets were shortened to catch up.
+  // often it ran out (a gap), sndC: how many packets were shortened to catch up. sndH: how much is
+  // kept waiting (ms, relaymedia.js _learnHold).
   _soundState() {
     const m = this.session.via === 'relay' ? this.session.media : null;
     if (!m) return {};
@@ -875,6 +876,7 @@ export class Viewer {
     const gaps = m.audio.gaps ?? 0, cuts = m.audio.cuts ?? 0, before = this.sndBad ?? { gaps: 0, cuts: 0 };
     this.sndBad = { gaps, cuts };
     return { snd: m.soundPaused ? 'paused' : 'on', sndN: Math.max(0, played - was), ...(m.audio.opus ? { sndW: true } : {}),
+      ...(m.audio.hold ? { sndH: Math.round(m.audio.hold * 1000) } : {}),
       ...(gaps > before.gaps ? { sndG: gaps - before.gaps } : {}), ...(cuts > before.cuts ? { sndC: cuts - before.cuts } : {}) };
   }
 

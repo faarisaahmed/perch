@@ -59,3 +59,38 @@ test('later visits come from the copy; a new version of the website is used at o
   assert.equal(await page.eval(`import('./js/ui/messages.js').then(m => String(m.RELEASED))`), '2');
   assert.deepEqual(page.problems(), []);
 });
+
+// A tab left open on the sign-in screens while the website changes (js/ui/fresh.js); ?fresh=0: at every look.
+test('a page left open on a sign-in screen takes up a new version, on the same screen, but not under a half-typed password', async () => {
+  const page = await openPage(stack, null, { name: 'fresh' });
+  await page.goto(`${stack.base}connect.html?test=1&sw=1&fresh=1`);
+  await page.waitFor(HOME, { what: 'the home screen' });
+  await page.click('#btnBackup');
+  await page.waitScreen('backup');
+  await page.eval(`window.__old = 1`);
+  const release = n => {
+    appendFileSync(path.join(site, 'js/ui/messages.js'), `\nexport const LATER${n} = ${n};\n`);
+    const b = build(site);
+    writeFileSync(path.join(site, 'connect.html'), withStamp(readFileSync(path.join(site, 'connect.html'), 'utf8'), b.version));
+    writeFileSync(path.join(site, 'sw.js'), serviceWorker({ mac: b }));
+    return b.version;
+  };
+  const seen = () => page.eval(`document.dispatchEvent(new Event('visibilitychange'))`);
+  const v = release(1);
+  await page.click('#password');
+  await page.type('half');
+  await seen();
+  await sleep(700);
+  assert.equal(await page.eval(`String(window.__old)`), '1', 'left alone while a password is being typed');
+  await page.eval(`document.getElementById('password').value = ''`);
+  await seen();
+  await page.waitFor(`window.__old === undefined && document.querySelector('meta[name="perch-build"]').content === '${v}' && !!window.__perch`, { what: 'the new version' });
+  await page.waitScreen('backup');
+  assert.equal(await page.eval(`import('./js/ui/messages.js').then(m => String(m.LATER1))`), '1');
+  // Nothing newer: it stays.
+  await page.eval(`window.__old = 2`);
+  await seen();
+  await sleep(700);
+  assert.equal(await page.eval(`String(window.__old)`), '2');
+  assert.deepEqual(page.problems(), []);
+});

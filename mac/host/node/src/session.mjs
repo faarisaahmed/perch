@@ -649,8 +649,8 @@ export class Session {
     // Sound over the relay, as the viewer hears it (viewer.js _soundState).
     const SOUND = { on: 'sound playing', paused: 'sound paused by the browser until a tap', none: 'no sound: this browser can\'t decode it', muted: 'sound muted in the viewer' };
     if (typeof msg.snd === 'string' && SOUND[msg.snd]) {
-      const got = n(msg.sndN, 1e6), gaps = n(msg.sndG, 1e4), cuts = n(msg.sndC, 1e4);
-      parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets${msg.sndW === true ? ', decoded by the page' : ''}${gaps ? `, ran out ${gaps}×` : ''}${cuts ? `, ${cuts} shortened` : ''})` : ''}`);
+      const got = n(msg.sndN, 1e6), gaps = n(msg.sndG, 1e4), cuts = n(msg.sndC, 1e4), hold = n(msg.sndH, 1e4);
+      parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets${msg.sndW === true ? ', decoded by the page' : ''}${gaps ? `, ran out ${gaps}×` : ''}${cuts ? `, ${cuts} shortened` : ''}${hold ? `, ${hold} ms kept waiting` : ''})` : ''}`);
     }
     this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
   }

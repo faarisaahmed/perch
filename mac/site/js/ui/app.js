@@ -17,6 +17,7 @@ import { openInBlankTab } from '../blank.js';
 import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { normalizeMacName, isMacName } from '../shared/rendezvous.js';
 import { relayBase, relayBroker } from '../shared/wsrelay.js';
+import { Fresh, reopened } from './fresh.js';
 import { WarmRendezvous } from './warm.js';
 import { Rendezvous } from '../shared/rendezvous.js';
 import { warmDecoder } from './decoderwarm.js';
@@ -53,6 +54,17 @@ export function start() {
   // Asked once, straight away: is this copy of the site served by a Mac owner's own relay (core/relay/)?
   app.ownBroker = ownRelayBroker(env);
   app.warm = new WarmRendezvous({ log: app.log });
+  // A newer version of the site, taken up by a page left open (ui/fresh.js).
+  app.fresh = new Fresh({
+    build: document.querySelector('meta[name="perch-build"]')?.content, screen: () => app.ui.current,
+    ...(env.test && env.params.get('fresh') ? { everyMs: Number(env.params.get('fresh')) } : {}),
+    idle: () => !env.demo && !app.conn && !app.viewer && !app.run && !app.asking && ['home', 'backup'].includes(app.ui.current) && !$('password').value
+      && $('macName').value === (app.ui.current === 'backup' ? app.prefs.get('backupName') ?? '' : $('macName').value)
+      && !$('backupError').textContent && !$('homeStatus').textContent
+      // (A relay only the address named, which went with it, and this browser hasn't kept: a new load wouldn't have it.)
+      && !(app.hints?.relay && app.hints.relay !== app.prefs.get('backupRelay')?.relay),
+  });
+  document.addEventListener('visibilitychange', () => app.fresh.look());
   // The picture's decoder, started now so the first picture doesn't wait for it (ui/decoderwarm.js).
   if (!env.demo) setTimeout(() => warmDecoder(), 0);
   // The viewer (a third of the page's scripts) is only needed once signed in: fetched now, after the first screen is
@@ -90,7 +102,8 @@ export function start() {
   app.passkeyFriendly.then(ok => {
     // A device that can't easily keep a passkey goes straight to the backup sign-in, unless it already knows a Mac by
     // its passkey. The home page (Back) still offers a passkey.
-    if ((!ok || app.hints.mac) && app.macs.list().length === 0) showBackup(app);
+    const was = reopened();
+    if (was ? was === 'backup' : (!ok || app.hints.mac) && app.macs.list().length === 0) showBackup(app);
     else showHome(app);
   });
 }
@@ -154,6 +167,7 @@ function showHome(app, { status } = {}) {
   app.ui.showError('homeStatus', status || '');
   app.ui.show('home');
   warmUp(app);
+  app.fresh.look();
 }
 
 function macItem(app, mac) {
@@ -209,7 +223,8 @@ async function discover(app) {
   // (Safari only allows passkey requests straight from one).
   const q = await prepareQuick();
   const request = q ? await quickRequest(q) : { challenge: randomBytes(32), proof: null };
-  getAssertion({ challenge: request.challenge, rpId: app.env.rpId }).then(cred => {
+  app.asking = true; // a passkey: nothing may load the page again under it (fresh.js)
+  getAssertion({ challenge: request.challenge, rpId: app.env.rpId }).finally(() => { app.asking = false; }).then(cred => {
     const ids = parseUserHandle(cred.userHandle);
     if (!ids) return showMessage(app, failureMessage('not-perch-passkey'), null);
     const mac = app.macs.save({
@@ -237,6 +252,7 @@ function showBackup(app, { error, name } = {}) {
   app.ui.show('backup', { focus: field.value ? 'password' : 'macName' });
   loadOpaque().catch(() => {}); // fetch the password library while they type
   warmUp(app);
+  app.fresh.look();
 }
 
 function submitBackup(app) {
