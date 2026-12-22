@@ -41,15 +41,24 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// How long macOS gets to answer (Answered.swift). A change takes 5 to 40 ms, a start 60 to 90, a stop less.
     static let changeLimit: TimeInterval = 1.5, startLimit: TimeInterval = 8, stopLimit: TimeInterval = 2
-    /// Once a change to a running stream went unanswered the next ones most likely will too: for this long, streams are
-    /// started afresh instead (about a tenth of a second), without waiting changeLimit each time.
-    static let changesOffFor: TimeInterval = 600
+    /// macOS's capture service (replayd) has lost track of this process's streams, for as long as the process lives. When the
+    /// disk is nearly full macOS asks its services to make room, and replayd then stops every stream ("stopped without
+    /// giving a reason") and forgets whose they are (system log, 22 December 2026: every later request from Perch finds
+    /// "stream=0x0"). A stream started after that gives pictures, but no change to it is ever answered, and a stop says there
+    /// is no such stream (-3808) while macOS goes on capturing for nobody until it is restarted itself. Starting afresh for
+    /// every change left 19 of those behind in one morning, a whole processor core's work. So once this is known: as few new streams
+    /// as can be (CaptureSession.resize adapts the pictures of the one there is), and Perch opens again when nobody
+    /// is connected (the host, on capture-forgotten), which macOS takes for a new program.
     private static let hungLock = NSLock()
-    private static var hungAt: Date?
+    private static var hung = false
     static var changesHang: Bool {
-        get { hungLock.withLock { hungAt.map { Date().timeIntervalSince($0) < changesOffFor } ?? false } }
-        set { hungLock.withLock { hungAt = newValue ? Date() : nil } }
+        get { hungLock.withLock { hung } }
+        set { hungLock.withLock { hung = newValue } }
     }
+    /// Pictures a second asked of a stream that can't be changed later.
+    static let fullRate = 60
+    /// This stream ended by itself (videoQueue or the framework's own thread; hungLock).
+    private var ended = false
     static func change(_ what: String, _ ask: @escaping () async throws -> Void) async throws {
         if changesHang { throw NoAnswer(what: "\(what), not asked: it hung before", seconds: 0) }
         do { try await answered(what, within: changeLimit, ask) } catch let e as NoAnswer { changesHang = true; throw e }
@@ -151,7 +160,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let s = stream else { return }
         stream = nil
         do { try await answered("stop", within: Self.stopLimit) { try await s.stopCapture() } }
-        catch { if error is NoAnswer { log("stopping the capture: \(error.localizedDescription)") } }
+        catch {
+            if error is NoAnswer { log("stopping the capture: \(error.localizedDescription)") }
+            else if !Self.hungLock.withLock({ ended }), Self.isUnknownStream(error) {
+                log("macOS doesn't know the capture it was asked to stop")
+                Self.changesHang = true
+            }
+        }
     }
 
     /// The display as ScreenCaptureKit knows it. If it isn't listed (asleep), wake it the way a key press would and
@@ -215,7 +230,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// it instead.
     @objc(perchStream:stoppedWithError:)
     func streamDidStop(_ stream: SCStream?, error: NSError?) {
+        Self.hungLock.withLock { ended = true }
+        if error == nil { Self.changesHang = true }
         onStop?(error ?? Self.stoppedWithoutReason)
+    }
+
+    /// "Attempted to stop a stream that is not running", which this one was.
+    static func isUnknownStream(_ error: Error) -> Bool {
+        let e = error as NSError
+        return e.domain == SCStreamErrorDomain && e.code == -3808
     }
 
     private static let installStopHandler: Void = {

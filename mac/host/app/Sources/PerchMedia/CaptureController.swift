@@ -88,6 +88,12 @@ final class CaptureSession: @unchecked Sendable {
     let display: DisplayInfo
     private(set) var width: Int
     private(set) var height: Int
+    /// What the source gives: the same, unless it can't be changed any more (ScreenCapturer.changesHang). Then the encoder
+    /// scales its pictures, and those over request.fps are left out (video queue).
+    private var sourceWidth: Int
+    private var sourceHeight: Int
+    private var sourceFPS: Int
+    private var nextDue: UInt64 = 0
     /// The part of the display being shown (its own points, top-left origin) when following one window; nil for all.
     /// Read from other threads too (input maps onto it), so it sits behind its own lock.
     var region: CGRect? { whereLock.withLock { shownRegion } }
@@ -183,6 +189,9 @@ final class CaptureSession: @unchecked Sendable {
         let size = Self.outputSize(display: display, region: region, maxEdge: request.maxEdge)
         width = size.width
         height = size.height
+        sourceWidth = size.width
+        sourceHeight = size.height
+        sourceFPS = ScreenCapturer.changesHang ? max(ScreenCapturer.fullRate, request.fps) : request.fps
         encoder = try H264Encoder(width: width, height: height, fps: request.fps, bitsPerSecond: request.kbps * 1000, high: request.high,
                                   maxQP: request.maxQP)
         shownProfile = Self.name(encoder)
@@ -248,6 +257,12 @@ final class CaptureSession: @unchecked Sendable {
     func resize(width w: Int, height h: Int, kbps: Int, region r: CGRect? = nil, windowID wid: UInt32? = nil, fps: Int? = nil,
                 maxQP: Int?) async throws {
         let rate = fps ?? request.fps
+        // Whether what the source gives now will do: no bigger, no more often, the same part of the screen.
+        let (was, adapts) = videoQueue.sync { () -> ((Int, Int, Int), Bool) in
+            ((sourceWidth, sourceHeight, sourceFPS), r == region && w <= sourceWidth && h <= sourceHeight && rate <= sourceFPS)
+        }
+        let fixed = ScreenCapturer.changesHang
+        if fixed && !adapts { throw NoAnswer(what: "a change it can't make: it lost track of the capture", seconds: 0) }
         let fresh = try H264Encoder(width: w, height: h, fps: rate, bitsPerSecond: kbps * 1000, high: request.high, maxQP: maxQP)
         fresh.warmUp(ptsMicros: hostMicros())
         wire(fresh)
@@ -258,24 +273,37 @@ final class CaptureSession: @unchecked Sendable {
             encoder = fresh
             width = w
             height = h
+            if !fixed { sourceWidth = w; sourceHeight = h; sourceFPS = rate }
+            nextDue = 0
             request.kbps = kbps
             request.fps = rate
             request.maxQP = maxQP
             qpRelaxed = false
             dropLock.withLock { keyframeDrops = 0 }
             whereLock.withLock { shownRegion = r; shownWindow = r == nil ? nil : wid; shownProfile = Self.name(fresh) }
-            lastPixelBuffer = nil // the old size; a picture of the new size arrives in a moment
             gate.request()
             old.invalidate()
-            if synthetic {
+            if fixed {
+                if let pb = lastPixelBuffer { encode(pb, pts: hostMicros()) } // the same pictures as before, encoded anew
+                return
+            }
+            lastPixelBuffer = nil // the old size; a picture of the new size arrives in a moment
+            if synthetic && !Self.pretendChangesHang {
                 videoTimers.forEach { $0.cancel() }
                 videoTimers = []
                 startPattern()
                 startRepeats()
             }
         }
-        if !synthetic { try await capturer?.update(width: w, height: h, sourceRect: r, fps: rate) }
-        else if Self.pretendChangesHang { try await ScreenCapturer.change("a test") { try await Task.sleep(nanoseconds: 60_000_000_000) } }
+        if fixed { return }
+        do {
+            if !synthetic { try await capturer?.update(width: w, height: h, sourceRect: r, fps: rate) }
+            else if Self.pretendChangesHang { try await ScreenCapturer.change("a test") { try await Task.sleep(nanoseconds: 60_000_000_000) } }
+        } catch {
+            guard adapts, error is NoAnswer else { throw error }
+            log("\(error.localizedDescription): going on with the capture there is")
+            videoQueue.sync { (sourceWidth, sourceHeight, sourceFPS) = was }
+        }
     }
 
     /// The window being followed moved without changing size: show the same-sized part of the display, elsewhere.
@@ -312,7 +340,7 @@ final class CaptureSession: @unchecked Sendable {
             cap.onStop = { [weak self] error in self?.onFailure?(error) }
             cap.log = log
             let t1 = Date()
-            try await cap.start(displayID: display.id, width: width, height: height, fps: request.fps, audio: request.audio,
+            try await cap.start(displayID: display.id, width: width, height: height, fps: sourceFPS, audio: request.audio,
                                 excluding: excluded, sourceRect: region)
             capturer = cap
             startSteps = "sound \(Int(t1.timeIntervalSince(t0) * 1000)), \(cap.startSteps)"
@@ -350,9 +378,15 @@ final class CaptureSession: @unchecked Sendable {
 
     private func frameArrived(_ pb: CVPixelBuffer, pts: UInt64) {
         // Right after a size change a few pictures of the old size are still on their way: skip them.
-        guard CVPixelBufferGetWidth(pb) == width, CVPixelBufferGetHeight(pb) == height else { return }
+        guard CVPixelBufferGetWidth(pb) == sourceWidth, CVPixelBufferGetHeight(pb) == sourceHeight else { return }
         lastPixelBuffer = pb
         lastNewPicture = hostMicros()
+        // More pictures than asked for, from a source that can't be told: the ones between are left out (4 ms early is on time).
+        // The last of a movement still goes, by startRepeats.
+        if sourceFPS > request.fps {
+            guard pts + 4_000 >= nextDue else { return }
+            nextDue = max(nextDue, pts) + 1_000_000 / UInt64(request.fps)
+        }
         noteCounts(lastNewPicture)
         encode(pb, pts: pts)
     }
@@ -383,7 +417,8 @@ final class CaptureSession: @unchecked Sendable {
             let now = hostMicros()
             let idle = now &- self.lastEncode
             let dropped = self.dropLock.withLock { self.newestWasDropped }
-            let sharpening = now &- self.lastNewPicture < Self.sharpenForMicros
+            // (At a picture a second, for nobody looking, nothing is sharpened either.)
+            let sharpening = self.request.fps > 5 && now &- self.lastNewPicture < Self.sharpenForMicros
             if idle >= Self.repeatAfterMicros
                 || (self.gate.isAwaiting && idle >= Self.keyframeRetryMicros)
                 || (dropped && idle >= Self.dropRetryMicros)
@@ -396,8 +431,8 @@ final class CaptureSession: @unchecked Sendable {
     }
 
     private func startPattern() {
-        let pattern = SyntheticVideoSource(width: width, height: height)
-        let fps = request.fps
+        let pattern = SyntheticVideoSource(width: sourceWidth, height: sourceHeight)
+        let fps = sourceFPS
         let start = hostMicros()
         var lastIndex = -1
         let t = DispatchSource.makeTimerSource(queue: videoQueue)
@@ -658,6 +693,8 @@ public final class CaptureController: @unchecked Sendable {
         chain = Task { await previous?.value; await op() }
     }
 
+    private var toldForgotten = false
+
     private func nextGeneration() -> Int { lock.withLock { generation += 1; return generation } }
     /// A command already followed by a newer one is skipped: only the newest capture setting matters.
     private func isLatest(_ gen: Int) -> Bool { lock.withLock { gen == generation } }
@@ -707,7 +744,7 @@ public final class CaptureController: @unchecked Sendable {
             emitStarted(cur)
             return
         }
-        if !afresh, !ScreenCapturer.changesHang, let cur = lock.withLock({ current }), cur.display.id == display.id,
+        if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id,
            cur.request.audio == request.audio, cur.request.high == request.high {
             // Same display, new size or frame rate (the viewer's window changed, or the link got faster or slower):
             // a new encoder on the running stream, so the sound carries on.
@@ -772,6 +809,13 @@ public final class CaptureController: @unchecked Sendable {
     private func teardown() async {
         guard let s = lock.withLock({ () -> CaptureSession? in defer { current = nil }; return current }) else { return }
         await s.stop()
+        // macOS lost track of Perch's captures (ScreenCapturer.changesHang): the host opens Perch again once nobody is connected.
+        let tell = lock.withLock { () -> Bool in
+            guard !synthetic, !toldForgotten, ScreenCapturer.changesHang else { return false }
+            toldForgotten = true
+            return true
+        }
+        if tell { onEvent?(["e": "capture-forgotten"]) }
     }
 
     /// ScreenCaptureKit ended the stream on its own (permission taken away, display unplugged...).

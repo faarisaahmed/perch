@@ -281,6 +281,12 @@ export class Controller {
         };
         this.active?.sendStatus();
         break;
+      case 'capture-forgotten':
+        // macOS's capture service lost track of this copy of Perch (ScreenCapture.swift, changesHang): each new capture from
+        // here on is one it can't stop. A copy opened again is new to it (tick).
+        this.captureForgotten = true;
+        this.log.info('macOS lost track of Perch\u2019s captures (it does when the disk is nearly full): Perch opens again once nobody is connected');
+        break;
       case 'windows':
         // The answer to a viewer's "which windows are there?": only for the owner's own viewer, if still here.
         if (this.windowAsker && this.windowAsker === this.active) this.windowAsker.sendWindows(cleanWindows(ev.list));
@@ -1274,7 +1280,16 @@ export class Controller {
     await this.refreshInstalled();
     if (this._busy() || this.now() - this.lastBusyAt < IDLE_BEFORE_AUTO_MS) return null;
     if (this.installed) return this._autoRestart();
-    if (this.update && this.store.settings.autoUpdate) return this._autoUpdate(this.update.version);
+    if (this.update && this.store.settings.autoUpdate) {
+      const did = await this._autoUpdate(this.update.version);
+      if (did) return did;
+    }
+    if (this.captureForgotten) {
+      this.captureForgotten = false; // once: it is only said again after another session
+      this.log.info('opening Perch again: macOS had lost track of its captures');
+      this.app.command('relaunch', {});
+      return 'restart';
+    }
     return null;
   }
 

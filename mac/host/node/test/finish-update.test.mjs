@@ -127,6 +127,24 @@ test('a newer copy on disk: offered at once, done by itself only after two quiet
   r.done();
 });
 
+test('macOS lost track of its captures: opened again once, after two quiet minutes, never under a viewer', async () => {
+  const r = await rig();
+  r.c.handleEvent({ e: 'capture-forgotten' });
+  const viewer = {};
+  r.c.sessions.add(viewer);
+  r.advance(30 * MIN);
+  assert.equal(await r.c.tick(), null, 'someone is connected');
+  r.c.sessions.delete(viewer);
+  r.advance(IDLE_BEFORE_AUTO_MS / 2);
+  assert.equal(await r.c.tick(), null, 'they only just left');
+  r.advance(IDLE_BEFORE_AUTO_MS / 2);
+  assert.equal(await r.c.tick(), 'restart');
+  r.advance(30 * MIN);
+  assert.equal(await r.c.tick(), null, 'once');
+  assert.deepEqual(r.commands.filter(x => x === 'relaunch'), ['relaunch']);
+  r.done();
+});
+
 test('a copy signed differently is offered (with a warning) but never restarted into by itself', async () => {
   const r = await rig();
   r.disk.version = '0.3.3';

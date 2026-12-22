@@ -2,6 +2,7 @@
 // PASS/FAIL line per check and exits non-zero if any failed. (Command Line Tools have no XCTest, so this is the
 // unit-test suite.) Nothing here posts input, prompts for anything or touches the network.
 import Foundation
+import CoreMedia
 import CoreGraphics
 import CoreVideo
 import AppKit
@@ -66,6 +67,7 @@ enum SelfTest {
               "value \(value), error passed on \(passedOn), gave up \(gaveUp) after \(waited) s, late answer told \(late)")
 
         // The whole way: a change that is never answered, then the stop at the end of the session, and the next session.
+        CaptureController.pretendCaptureChangesHang(false) // (the test of a stop without a reason says macOS lost track)
         let c = CaptureController(synthetic: true)
         let lock = NSLock()
         var events: [String] = [], lines: [String] = []
@@ -78,27 +80,74 @@ enum SelfTest {
             while Date() < end, !lock.withLock({ ok }) { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
             return lock.withLock { ok }
         }
+        var frames: [EncodedFrame] = []
+        c.onVideo = { f in lock.withLock { frames.append(f) } }
+        // How many new captures were started, and what the pictures of the last `secs` were.
+        func started() -> Int { lock.withLock { lines.filter { $0.hasPrefix("capture started") }.count } }
+        func pictures(_ secs: TimeInterval) -> (rate: Double, width: Int) {
+            lock.withLock { frames = [] }
+            c.keyframe()
+            RunLoop.main.run(until: Date().addingTimeInterval(secs))
+            let got = lock.withLock { frames }
+            return (Double(got.count) / secs, got.first(where: \.isKeyframe).map(pictureWidth) ?? 0)
+        }
         var r = CaptureRequest(maxEdge: 640, fps: 30, kbps: 1000, audio: false)
         c.capture(r)
         let first = settled(10)
         CaptureController.pretendCaptureChangesHang(true)
+        // Fewer pictures than the capture gives: it goes on, and some are left out.
+        r.fps = 10
+        c.capture(r)
+        let fewer = settled(10), at10 = pictures(1), afterFewer = started()
+        // More than it gives: one new capture, at full rate, which every later change makes do with.
         r.fps = 60
         c.capture(r)
-        let changed = settled(10)
-        // Known to hang now: straight to a new stream, without the wait.
-        r.fps = 30
+        let more = settled(10), at60 = pictures(1), afterMore = started()
         let t0 = Date()
+        r.fps = 30
+        r.maxEdge = 320
         c.capture(r)
-        let again = settled(10)
-        let secondWait = Date().timeIntervalSince(t0)
+        let small = settled(10), secondWait = Date().timeIntervalSince(t0), at30 = pictures(1)
+        r.fps = 1
+        c.capture(r)
+        let rest = settled(10), at1 = pictures(2)
+        r.fps = 60
+        r.maxEdge = 640
+        c.capture(r)
+        let back = settled(10), atEnd = pictures(1), afterAll = started()
         c.stop(reason: "test")
         let stopped = settled(10) && !c.isCapturing
         CaptureController.pretendCaptureChangesHang(false)
         let got = lock.withLock { events }
-        check("a change of frame rate that is never answered: a new stream has it, and the stop still comes",
-              first && changed && again && stopped && secondWait < 1.4
-              && got == ["capture-started 30", "capture-started 60", "capture-started 30", "capture-stopped"],
-              "\(got), second change \(secondWait) s, \(lock.withLock { lines })")
+        check("changes that are never answered: a fresh capture only for more than there is, and the stop still comes",
+              first && fewer && more && small && rest && back && stopped && secondWait < 1.4
+              && afterFewer == 1 && afterMore == 2 && afterAll == 2
+              && got == ["capture-started 30", "capture-started 10", "capture-started 60", "capture-started 30", "capture-started 1", "capture-started 60", "capture-stopped"],
+              "captures \(afterFewer), \(afterMore), \(afterAll); \(got), second change \(secondWait) s, \(lock.withLock { lines })")
+        // (Loosely: a busy Mac gives fewer.)
+        check("a capture that can't be changed gives the size and rate asked for all the same",
+              at10.rate <= 14 && at30.rate <= 36 && at60.rate > at30.rate && at1.rate <= 4
+              && at10.width == 640 && at60.width == 640 && at30.width == 320 && at1.width == 320 && atEnd.width == 640,
+              "10: \(at10), 60: \(at60), 30 small: \(at30), 1: \(at1), 60 again: \(atEnd)")
+    }
+
+    /// The width a decoder reads from a keyframe's parameter sets.
+    private static func pictureWidth(_ f: EncodedFrame) -> Int {
+        var sets: [[UInt8]] = [], unit: [UInt8] = []
+        let bytes = [UInt8](f.annexB)
+        var i = 0
+        func end() { if let t = unit.first, t & 0x1f == 7 || t & 0x1f == 8 { sets.append(unit) }; unit = [] }
+        while i < bytes.count {
+            if i + 3 < bytes.count, bytes[i] == 0, bytes[i + 1] == 0, bytes[i + 2] == 0, bytes[i + 3] == 1 { end(); i += 4 } else { unit.append(bytes[i]); i += 1 }
+        }
+        end()
+        guard sets.count >= 2 else { return 0 }
+        var fd: CMFormatDescription?
+        sets[0].withUnsafeBufferPointer { a in sets[1].withUnsafeBufferPointer { b in
+            _ = CMVideoFormatDescriptionCreateFromH264ParameterSets(allocator: nil, parameterSetCount: 2,
+                parameterSetPointers: [a.baseAddress!, b.baseAddress!], parameterSetSizes: [a.count, b.count], nalUnitHeaderLength: 4, formatDescriptionOut: &fd)
+        } }
+        return fd.map { Int(CMVideoFormatDescriptionGetDimensions($0).width) } ?? 0
     }
 
     // MARK: key map

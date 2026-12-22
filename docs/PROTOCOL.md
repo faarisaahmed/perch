@@ -421,7 +421,7 @@ typing, from Accessibility; test runs pretend the top half of the screen is a te
 `mic {on, ok, error?}`, `mic-level {packets, frames, late, rms}` (test runs only, which decode but never play),
 `windows {list}`, `window-gone {window}` (the window being shown left the screen; the app is already showing the
 whole display), `window-fit {window, ok, error?}`,
-`capture-stopped {reason}`, `capture-error {code, message}`, `lock {locked}`, `login-item {on, status, error?}`,
+`capture-stopped {reason}`, `capture-forgotten` (macOS lost track of the app's captures: restart it when nobody is connected), `capture-error {code, message}`, `lock {locked}`, `login-item {on, status, error?}`,
 `menu {action}` (`pause | resume | disconnect | backup-on | backup-off | keep-awake-on | keep-awake-off |
 login-item-on | login-item-off | check-updates | update | restart | quit`), `input-echo {ev}` (only with `--echo-input`),
 `log {level, message}`.
