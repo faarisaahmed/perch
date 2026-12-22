@@ -493,7 +493,7 @@ export class Controller {
       on: true, display: this._display(session.display).id,
       // The size the link and the viewer's screen call for, and the bitrate the link is carrying right now (not the
       // preset's starting value, which would undo what bitrate control has learned).
-      maxEdge: session.captureEdge?.() ?? preset.maxEdge, fps: session.captureFps?.() ?? preset.fps,
+      maxEdge: session.captureEdge?.() ?? preset.maxEdge, fps: (this.slowed = this._allResting()) ? 1 : session.captureFps?.() ?? preset.fps,
       kbps: session.media?.bitrate.target ?? preset.kbps, audio: true,
       ...(session.window ? { window: session.window } : {}),
       ...(maxQp ? { maxQp } : {}),
@@ -501,6 +501,20 @@ export class Controller {
       // One picture goes to every viewer: High only when all of them agreed to it.
       profile: (this.lastProfile = this._captureProfile()),
     });
+  }
+
+  // Every viewer's page has been out of sight for a while (session.mjs REST_AFTER_MS).
+  _allResting() {
+    const viewers = [this.active, ...this.guests].filter(Boolean);
+    return viewers.length > 0 && viewers.every(s => s.resting);
+  }
+
+  // One more viewer out of sight, or one back: the capture slows down with the last of them, and speeds up with the first.
+  // True when it did either.
+  restChanged() {
+    if (!this.captureOn || !this.leader || this._allResting() === !!this.slowed) return false;
+    this._sendCapture(this.leader);
+    return true;
   }
 
   _captureProfile() {
@@ -656,8 +670,9 @@ export class Controller {
     if (!leader && this.guests.size === 1) {
       this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: false });
       this._sendCapture(session);
-    } else if (this._captureProfile() !== this.lastProfile) {
-      // This guest's browser can't decode the High profile the others were getting: everyone gets Baseline now.
+    } else if (this._captureProfile() !== this.lastProfile || this.slowed) {
+      // This guest's browser can't decode the High profile the others were getting: everyone gets Baseline now. Or the
+      // others were all out of sight, and the capture slowed down.
       this._sendCapture(this.leader);
     } else {
       this.app.command('keyframe', {});

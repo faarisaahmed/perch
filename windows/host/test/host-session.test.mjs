@@ -1562,6 +1562,50 @@ test('a viewer out of sight gets no picture, only sound; back, the picture start
   assert.equal(v.media.kinds[f0], 'K', 'the first frame back is a keyframe');
 });
 
+test('out of sight for a while: the screen is captured once a second, and at full speed again the moment the viewer is back', async (t) => {
+  const { REST_AFTER_MS } = await import('../src/session.mjs');
+  const ctx = await pairedHost(t);
+  const { v } = await passkey(t, ctx);
+  await v.waitForMedia(m => m.keyframes >= 1 && m.frames >= 5);
+  await sleep(600);
+  const captures = () => ctx.app.commands.filter(c => c.c === 'capture' && c.on);
+  const n = captures().length, full = captures().at(-1).fps;
+  assert.ok(full >= 30);
+  // A glance at another tab changes nothing.
+  v.send({ t: 'away', on: true });
+  await sleep(500);
+  v.send({ t: 'away', on: false });
+  await sleep(REST_AFTER_MS + 500);
+  assert.equal(captures().filter(c => c.fps === 1).length, 0, 'a glance');
+  v.send({ t: 'away', on: true });
+  await sleep(REST_AFTER_MS + 500);
+  assert.equal(captures().at(-1).fps, 1);
+  const f0 = v.media.frames;
+  v.send({ t: 'away', on: false });
+  await v.waitForMedia(m => m.frames >= f0 + 5);
+  assert.ok(captures().at(-1).fps >= 30, `back at ${captures().at(-1).fps}`);
+  assert.equal(v.media.kinds[f0], 'K');
+  assert.ok(n >= 1);
+});
+
+test('the capture slows down only when every viewer is out of sight, and speeds up for the first one back', async () => {
+  const { Controller } = await import('../src/controller.mjs');
+  const P = Controller.prototype, sent = [];
+  const owner = { resting: false }, guest = { resting: false };
+  const hub = { captureOn: true, active: owner, guests: new Set([guest]), leader: owner, slowed: false, _allResting: P._allResting,
+    _sendCapture() { this.slowed = this._allResting(); sent.push(this.slowed); } };
+  const set = (s, on) => { s.resting = on; P.restChanged.call(hub); };
+  set(owner, true);
+  assert.deepEqual(sent, [], 'a guest still watches');
+  set(guest, true);
+  set(guest, false);
+  set(owner, false);
+  assert.deepEqual(sent, [true, false]);
+  hub.captureOn = false;
+  set(owner, true); set(guest, true);
+  assert.deepEqual(sent, [true, false], 'nothing is captured');
+});
+
 test('a viewer silent for a minute is taken as gone; not one out of sight, nor one that never pinged', async () => {
   const { Session, SILENT_CHECKS, AWAY_SILENT_CHECKS } = await import('../src/session.mjs');
   const make = over => ({ state: 'ready', away: false, pinged: true, heard: false, silent: 0, ended: null, sent: [], _send(m) { this.sent.push(m.t); },

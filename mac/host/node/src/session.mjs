@@ -39,6 +39,10 @@ export const SILENT_CHECKS = 6;
 // (an echo, which needs no timer of its own there). Not checked at all, a laptop shut just after its page went out of
 // sight kept the screen captured for nobody for over 20 minutes (host.log, 22 December 2026).
 export const AWAY_SILENT_CHECKS = 60;
+// The page out of sight this long (not a glance at another tab): nobody sees the picture, so the screen is captured once
+// a second until it is back (controller.mjs captureFps). Before, 60 pictures a second were captured, encoded and thrown
+// away: 54 of 225 minutes of real sessions went by so (host.log, 18 to 22 December 2026).
+export const REST_AFTER_MS = 5000;
 export const MAX_CODE_TRIES = 3;
 export const BYE_REASONS = ['signed-in-elsewhere', 'paused', 'quit', 'idle', 'removed', 'disconnected'];
 const ROUTE_TEXT = { passkey: 'passkey', backup: 'backup password', pair: 'pairing', guest: 'guest link' };
@@ -75,6 +79,7 @@ export class Session {
     this.lastInputAt = 0;
     this.viewEdge = null;       // the longest edge of the picture on the viewer's screen, in its pixels (if it said)
     this.away = false;          // the viewer's page is out of sight: no picture sent ('away')
+    this.resting = false;       // away for REST_AFTER_MS: the capture may slow down
     this.needKey = false;       // back from away: nothing sent until a keyframe
     this.pinged = false;        // this viewer pings (older ones may not)
     this.heard = false;         // anything from it since the last check (_checkSilent)
@@ -777,10 +782,22 @@ export class Session {
         this.away = on;
         this.silent = 0;
         this.log?.info(on ? 'viewer out of sight: picture paused, sound goes on' : 'viewer back: picture resumed');
-        if (!on) {
-          this.needKey = true;
-          this.media?.askKeyframe('viewer back');
+        clearTimeout(this.restTimer);
+        if (on) {
+          this.restTimer = setTimeout(() => {
+            if (this.state !== 'ready' || !this.away) return;
+            this.resting = true;
+            this.hub.restChanged(this);
+          }, REST_AFTER_MS);
+          this.restTimer.unref?.();
+          return;
         }
+        this.needKey = true;
+        const rested = this.resting;
+        this.resting = false;
+        // A capture back at full speed starts with a keyframe of its own. (One asked for as well came from an encoder set for a
+        // picture a second, so a big one: 50 ms more on a 4 Mbit/s relay.)
+        if (!rested || !this.hub.restChanged(this)) this.media?.askKeyframe('viewer back');
         return;
       }
       case 'update':
@@ -895,6 +912,7 @@ export class Session {
   end(reason, { sendBye = true } = {}) {
     if (this.state === 'ended') return;
     const wasReady = this.state === 'ready';
+    clearTimeout(this.restTimer);
     // Answered, but the connection never came up: said in host.log, as two reconnects in a row that went nowhere (the
     // third went by the Worker relay, 35 s after the drop) left no line at all to tell why (December 2026).
     if (this.state === 'connecting') {

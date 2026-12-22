@@ -297,13 +297,13 @@ async function measureScroll(page, n = 20) {
 
 // Back on the page after being away (another tab): the viewer says 'away', then 'back', as visibilitychange does; the
 // time from 'back' to the first new picture (decoded over the relay, shown over WebRTC).
-async function measureBack(page, n = 5) {
+async function measureBack(page, n = 5, awayMs = 1500) {
   const out = [];
   for (let i = 0; i < n; i++) {
     const ms = await page.eval(`(async () => {
       const c = window.__perch.conn, v = document.querySelector('video');
       c.send({ t: 'away', on: true });
-      await new Promise(r => setTimeout(r, 1500));
+      await new Promise(r => setTimeout(r, ${awayMs}));
       const relay = !!c.media && !c.pc, before = relay ? c.media.stats.decoded : 0;
       const t0 = performance.now();
       c.send({ t: 'away', on: false });
@@ -512,6 +512,15 @@ try {
   if (process.env.PERCH_BENCH_BACK) {
     const b = await measureBack(page);
     console.log(`back      'back' to the first new picture: ${b.join(', ')} ms`);
+    // The same after longer away, when the capture has slowed down (session.mjs REST_AFTER_MS), and what being away costs.
+    const long = await measureBack(page, 3, 8000);
+    await page.eval(`window.__perch.conn.send({ t: 'away', on: true })`);
+    await sleep(7000);
+    const c0 = cpuSeconds(), w0 = Date.now();
+    await sleep(10000);
+    const c1 = cpuSeconds(), w = (Date.now() - w0) / 1000;
+    await page.eval(`window.__perch.conn.send({ t: 'away', on: false })`);
+    console.log(`          after 8 s away: ${long.join(', ')} ms; CPU while away: app ${((c1.app - c0.app) / w * 100).toFixed(1)}%, host ${((c1.host - c0.host) / w * 100).toFixed(1)}%`);
   }
   if (process.env.PERCH_BENCH_AGAIN) {
     // Signing in again from the home screen (a remembered Mac), as people mostly do, with the meeting point that far

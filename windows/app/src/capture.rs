@@ -45,6 +45,9 @@ const SHARPEN_EVERY: Duration = Duration::from_millis(120);
 /// after this many in a row the cap is lifted until one gets through.
 const KEYFRAME_DROPS_BEFORE_RELAX: u32 = 2;
 
+/// The capture loop looks for commands at least this often.
+const LONGEST_SLEEP: Duration = Duration::from_millis(20);
+
 /// When the next picture may be taken, for at most `fps` a second on average. The time counts from when a picture came
 /// off the screen, not from when it had been converted: that work came on top of the interval, and a real screen asked
 /// for 60 gave 30. It is ready a little early, so on a 60 Hz screen each picture is taken the moment it is shown.
@@ -409,6 +412,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                     match enc.resized(w, h, f, kbps, q) {
                         Ok(()) => {
                             fps = f;
+                            pacer = Pacer { due: Instant::now() }; // not the old rate's next turn, up to a second away
                             max_qp = q;
                             relaxed = false;
                             region = r;
@@ -427,7 +431,9 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
         // At most `fps` pictures a second.
         let interval = Duration::from_micros(1_000_000 / fps.max(1) as u64);
         let wait = pacer.wait(Instant::now());
-        if !wait.is_zero() { std::thread::sleep(wait); }
+        // (In short sleeps: at one a second, for a viewer out of sight, a command to speed up again mustn't wait for it.)
+        if !wait.is_zero() { std::thread::sleep(wait.min(LONGEST_SLEEP)); }
+        if wait > LONGEST_SLEEP { continue; }
 
         let got = match source.next(&mut pic, Duration::from_millis(40)) {
             Ok(g) => { lost_since = None; g }
