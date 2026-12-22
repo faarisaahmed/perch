@@ -21,7 +21,8 @@ import { RelayMedia, relayMediaSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
-import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS } from './deadpath.js';
+import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS,
+  QUIET_MS, QUIET_AGAIN_MS, HANDOVER_MS, HANDOVER_AGAIN_MS } from './deadpath.js';
 import { candidatesOf, familyFits, familyOf, reachableFamilies, selectedRoute } from '../shared/route.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
@@ -135,11 +136,16 @@ export class Connection {
   constructor({ route, hostId, sigKey, macName, pairId, guestId = null, guestSecret = null, label, brokers, iceServers, pin = null,
     certificate = null, log = () => {}, onStage = () => {}, PeerConnection = globalThis.RTCPeerConnection,
     transport = 'auto', allowLocalRelay = false, WebSocketImpl = globalThis.WebSocket, early = null,
-    blockedBefore = false, onNetwork = () => {}, deadBefore = false, onDirect = () => {}, rendezvous = null, publicAddress = null }) {
+    blockedBefore = false, onNetwork = () => {}, deadBefore = false, onDirect = () => {}, rendezvous = null, publicAddress = null,
+    makeSpare = null, isSpare = false }) {
     // early: {hello(), offer(first)} for a sign-in that starts at the meeting point (signin.js backupEarly): more for the
     // hello, and a look at the offer before connecting that may throw (a wrong password), which cancels with the PC.
     Object.assign(this, { route, hostId, sigKey, macName, pairId, guestId, guestSecret, label, brokers, iceServers, pin, certificate,
-      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork, deadBefore, onDirect, rendezvous, publicAddress });
+      log, onStage, PeerConnection, transport, allowLocalRelay, WebSocketImpl, early, blockedBefore, onNetwork, deadBefore, onDirect, rendezvous, publicAddress, makeSpare, isSpare });
+    // makeSpare: makes the same sign-in's connection by the relay, for a direct attempt that hears nothing (_raceRelay);
+    // isSpare: this is that one.
+    this.spare = null;
+    this.gotHi = false;
     // rendezvous: broker connections already made for this sign-in (ui/warm.js), to use instead of connecting now.
     // blockedBefore: the last sign-in found this network blocking direct connections; onNetwork(blocked) is told what
     // this one found, for the next. publicAddress: a promise of this browser's public address, as the PC's relay
@@ -179,7 +185,12 @@ export class Connection {
   }
 
   // Runs steps 1–3. Resolves to the PC's hi message, with this.bind ready.
-  async open() {
+  open() {
+    this._opening ??= this._open();
+    return this._opening;
+  }
+
+  async _open() {
     const { route } = this;
     this.onStage('finding');
     const topic = route === 'backup' ? await nameTopic(this.macName) : route === 'guest' ? await guestTopic(this.guestId)
@@ -220,6 +231,8 @@ export class Connection {
       // its side of the relay room while it makes the offer, rather than after the answer.
       ...(this.transport === 'relay' || this.blockedBefore ? { relay: 1 } : {}),
     }, { lateMs: OFFER_TIMEOUT_MS });
+    // A spare let go before its answer says so too (_shutdown), so the PC doesn't keep a place for it.
+    if (this.isSpare) this._answeredOn = { topic, key };
     // While the offer is on its way: WebRTC's own start (ui/rtcwarm.js).
     if (this.transport !== 'relay') warmRtc({ PC: this.PeerConnection });
     // With the message services this page used, so the message can say whether the network looks like the problem.
@@ -251,7 +264,7 @@ export class Connection {
 
     this.onStage('connecting');
     if (this.relayOffer && this.transport === 'relay') {
-      this.relayWhy = { reason: 'asked' };
+      this.relayWhy = { reason: this.isSpare ? 'silent' : 'asked' };
       await early?.();
       await this._answerRelay();
     } else {
@@ -283,8 +296,13 @@ export class Connection {
     else this._closeEarlyRelay();
 
     this.onStage('checking');
-    if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto') this._watchForReply();
+    if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto') {
+      this._watchForReply();
+      this._raceRelay();
+    }
     const hi = await this._awaitHi();
+    this.gotHi = true;
+    this.takeSpare()?.close(); // direct it is
     // A direct connection over the internet worked: the next attempt from here gets the usual wait again. One on the
     // PC's own network says nothing about the next one away from it.
     if (this.via !== 'relay' && !this.near) {
@@ -777,6 +795,45 @@ export class Connection {
     if (this.closed) throw this._closedError || new RoostError('cancelled');
   }
 
+  // A direct attempt that has heard nothing yet: the relay is made ready beside it, up to its hi, and taken when that is
+  // in and there is still silence (this one ends, and app.js goes on with takeSpare()). A direct path that answers
+  // meanwhile is kept, and the spare let go.
+  _raceRelay() {
+    const pc = this.pc;
+    if (!this.makeSpare || !pc) return;
+    const stats = async () => { try { return await pc.getStats(); } catch { return null; } };
+    const over = () => this.closed || this.pc !== pc || this.gotHi;
+    setTimeout(async () => {
+      if (over() || noReplyYet(await stats()) !== true || over()) return;
+      const spare = await this.makeSpare();
+      if (over()) { spare.close(); return; }
+      this.spare = spare;
+      this.log('nothing heard on the direct connection yet: getting the relay ready beside it');
+      try {
+        await spare.open();
+      } catch (e) {
+        this.log(`the relay beside it: ${e?.kind ?? e?.message}`);
+        if (this.spare === spare) this.spare = null; // the usual waits, and the usual second try
+        return;
+      }
+      await sleep(this._answeredAt + (this.deadBefore ? HANDOVER_AGAIN_MS : HANDOVER_MS) - Date.now());
+      for (; !over() && this.spare === spare && !spare.closed; await sleep(150)) {
+        const heard = await stats();
+        if (over() || !heard || !silentSoFar(heard)) continue;
+        this.log('still nothing, and the relay is ready: going by it');
+        this.onDirect(true);
+        this._shutdown(new RoostError('webrtc', { message: 'no reply to direct connection checks' }));
+      }
+    }, this.deadBefore ? QUIET_AGAIN_MS : QUIET_MS);
+  }
+
+  // The connection by the relay made ready beside this one, if any: the caller's from now on.
+  takeSpare() {
+    const spare = this.spare;
+    this.spare = null;
+    return spare?.closed ? null : spare;
+  }
+
   _fail(err) {
     this._shutdown(err);
     return err;
@@ -787,12 +844,13 @@ export class Connection {
     this.closed = true;
     clearTimeout(this.ackTimer);
     this._closedError = err;
+    if (err.kind !== 'webrtc') this.takeSpare()?.close(); // (else app.js goes on with it)
     clearTimeout(this._lostTimer);
     for (const w of this.waiters.splice(0)) { clearTimeout(w.timer); w.reject(err); }
     this._rejectFailed(err);
     const rdv = this.rdv;
     this.rdv = null;
-    if (rdv && this._answeredOn && !this.live && err.kind !== 'denied') {
+    if (rdv && this._answeredOn && !this.live && err.kind !== 'denied' && err.kind !== 'refuse') {
       // Answered but never connected (a direct attempt that heard nothing back, before going by the relay; or given
       // up): say so, so the PC frees the place this sign-in holds among those it lets wait, rather than for the 2
       // minutes a sign-in may take. Then the rendezvous closes.

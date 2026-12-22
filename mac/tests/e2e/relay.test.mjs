@@ -205,6 +205,28 @@ test('signing in again over the relay: the pinned Mac’s signed offer, passkey,
   assert.deepEqual(page.problems(), []);
 });
 
+// An iPhone away from home (host.log, 20 to 22 December 2026): its passkey, and a direct path where nothing gets through.
+test('signing in with a passkey where nothing gets through directly: by the relay made ready beside it', { skip: skip || !!DEPLOYED }, async (t) => {
+  const page = await openPage(stack, null, { name: 'signin-silent' });
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: NOTHING_GETS_THROUGH });
+  await page.goto(`${stack.base}connect.html?${testParams().replace(/&?transport=relay/, '')}`);
+  await page.waitScreen('home');
+  await page.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered Mac' });
+  const t0 = Date.now();
+  await page.click('#macList button');
+  await page.waitScreen(['code', 'passkey'], { timeoutMs: 20000 });
+  t.diagnostic(`silent path, passkey: ${Date.now() - t0} ms to the passkey or the code`);
+  if ((await page.screen()) === 'passkey') await page.click('#btnPasskeyGo');
+  await enterCode(page);
+  await assertPlaying(page);
+  assert.equal(await page.eval(`window.__perch.conn.via`), 'relay');
+  assert.equal(await page.eval(`window.__perch.conn.isSpare`), true, 'the one made beside the direct attempt');
+  assert.equal(await page.eval(`starts`), 1, 'one start on the screen');
+  await page.click('#tbBye');
+  await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
+  assert.deepEqual(page.problems(), []);
+});
+
 test('a browser with no Opus decoder of its own (an iPhone’s): the page decodes the relay’s sound itself', { skip }, async () => {
   // Safari has no WebCodecs AudioDecoder for Opus, so over the relay an iPhone heard nothing (December 2026).
   const page = await openPage(stack, null, { name: 'relay-no-audiodecoder' });
@@ -366,7 +388,7 @@ test('saving the relay made its address one of this Mac\u2019s sign-in sites, an
 // A Mac with its own relay, whose every packet goes through a pretend link (PERCH_TEST_NETEM): the backup sign-in
 // (as on a Chromebook, without the 6-digit code), timed from the password to the picture, and the way it went.
 // `script` runs in the page before its own.
-async function signInThrough(netem, name, script = '') {
+async function signInThrough(netem, name, script = '', { again = false } = {}) {
   const ownRelay = await startRelay();
   const mac = await startHost({
     broker: stack.broker.url, origin: `http://localhost:${stack.port}`, rpId: 'localhost', site: `${stack.base}connect.html`,
@@ -385,7 +407,10 @@ async function signInThrough(netem, name, script = '') {
     await mac.call('updateSettings', { codeWithBackup: false });
     const { macName } = await mac.call('state');
     const page = await openPage(stack, null, { name });
-    if (script) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    script = `for (const k of Object.keys(localStorage)) if (/prefs/.test(k)) localStorage.removeItem(k);
+${again ? `localStorage.setItem('perch.prefs.v1', JSON.stringify({ directDead: Date.now() }));` : ''}
+${script}`;
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
     await page.goto(`${stack.base}connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}`);
     await page.waitScreen('home');
     await page.click('#btnBackup');
@@ -402,13 +427,14 @@ async function signInThrough(netem, name, script = '') {
     const ms = Date.now() - t0;
     const via = await page.eval(`window.__perch.conn.via`);
     const linkMs = await page.eval(`window.__perch.conn.linkMs ?? null`);
+    const starts = await page.eval(`globalThis.starts ?? null`);
     const transport = (await mac.call('state')).session?.transport;
     // A direct attempt given up before the relay: how the Mac ended it, and how long after its hello.
     const m = /never connected directly \((\w+), ([\d.]+) s after the hello\)/.exec(mac.log);
     const gaveUp = m ? { reason: m[1], s: Number(m[2]) } : null;
     await page.click('#tbBye');
     await mac.waitFor(async () => !(await mac.call('state')).session, { what: 'session over' });
-    return { ms, via, transport, gaveUp, linkMs };
+    return { ms, via, transport, gaveUp, linkMs, starts, offers: (mac.log.match(/offer \S{6}:/g) ?? []).length };
   } finally {
     await mac.stop();
     ownRelay.proc.kill();
@@ -436,22 +462,28 @@ test('a direct path that hears nothing back: by the relay in about 5 s, not 20',
 
 // The commoner one (host.log, 22 December 2026, a new network: 5 s of silence, then the relay): not even the checks get
 // through, either way. Here each side is given a wrong port for the other (a high one: Chrome never tries those under
-// 1024). Known for dead after SILENT_MS, 2.5 s, with no memory of an earlier silent one (that has its own 2 s).
+// 1024). The relay is made ready beside it meanwhile and taken after HANDOVER_MS, 1.5 s from the answer, with no memory of
+// an earlier silent one (that has HANDOVER_AGAIN_MS, 1 s); 2.5 s and the relay's own start after that before.
 const NOTHING_GETS_THROUGH = `{
+  // How often the progress screen started from the top (its title set).
+  addEventListener('DOMContentLoaded', () => {
+    globalThis.starts = 0;
+    new MutationObserver(() => { starts++; }).observe(document.getElementById('h-progress'), { childList: true });
+  });
   const wrong = sdp => sdp.replace(/^(a=candidate:\\S+ \\d+ \\S+ \\d+ \\S+) \\d+/gm, '$1 64999');
-  for (const k of Object.keys(localStorage)) if (/prefs/.test(k)) localStorage.removeItem(k);
   const Real = globalThis.RTCPeerConnection;
   globalThis.RTCPeerConnection = class extends Real {
     setRemoteDescription(d) { return super.setRemoteDescription({ type: d.type, sdp: wrong(d.sdp) }); }
     get localDescription() { const d = super.localDescription; return d && { type: d.type, sdp: wrong(d.sdp) }; }
   };
 }`;
-test('a direct path where nothing at all gets through: by the relay in about 2.5 s, not 5', { skip: skip || !!DEPLOYED }, async (t) => {
+test('a direct path where nothing at all gets through: by the relay made ready beside it, in about 1.5 s', { skip: skip || !!DEPLOYED }, async (t) => {
   const r = await signInThrough('', 'silentpath', NOTHING_GETS_THROUGH);
   t.diagnostic(`silent direct path: ${r.ms} ms from the password to the picture, by the ${r.via}; the direct attempt ended: ${JSON.stringify(r.gaveUp)}`);
   assert.equal(r.via, 'relay');
   assert.equal(r.gaveUp?.reason, 'cancelled');
-  assert.ok(r.gaveUp.s >= 2.3 && r.gaveUp.s < 4.5, `${r.gaveUp.s} s after its hello`);
+  assert.equal(r.starts, 1, 'one start on the screen: the relay goes on where the direct attempt was');
+  assert.ok(r.gaveUp.s >= 1.4 && r.gaveUp.s < 3.5, `${r.gaveUp.s} s after its hello`);
 });
 
 // ...but a slow direct path that works stays direct: 150 ms each way and jitter, the Mac's relay there all the same.
@@ -462,4 +494,23 @@ test('a slow direct path that works stays direct, though the Mac has a relay', {
   // Well inside the 2 s a direct attempt gets where the last one from here heard nothing back (deadpath.js).
   assert.ok(r.linkMs < 1000, `link up ${r.linkMs} ms after the answer`);
   assert.equal(r.transport, 'webrtc');
+});
+
+// The same two where the last direct attempt from this browser was silent too (an iPhone away from home, most of its
+// sign-ins): the relay is started sooner beside it...
+test('nothing gets through, as last time: by the relay in about a second', { skip: skip || !!DEPLOYED }, async (t) => {
+  const r = await signInThrough('', 'silentagain', NOTHING_GETS_THROUGH, { again: true });
+  t.diagnostic(`silent again: ${r.ms} ms from the password to the picture, by the ${r.via}; the direct attempt ended: ${JSON.stringify(r.gaveUp)}`);
+  assert.equal(r.via, 'relay');
+  assert.equal(r.starts, 1);
+  assert.ok(r.gaveUp.s >= 0.9 && r.gaveUp.s < 2.5, `${r.gaveUp.s} s after its hello`);
+});
+
+// ...and a direct path that turns out to work wins, with the relay's own attempt let go.
+test('a slow direct path that works, after a silent one: direct, and the relay beside it let go', { skip: skip || !!DEPLOYED }, async (t) => {
+  const r = await signInThrough('delay=400,jitter=20', 'slowagain', '', { again: true });
+  t.diagnostic(`slow, after a silent one: ${r.ms} ms to the picture, ${r.via}; ${r.offers} offers made; ended: ${JSON.stringify(r.gaveUp)}`);
+  assert.equal(r.via, 'webrtc', 'direct');
+  assert.equal(r.transport, 'webrtc');
+  assert.equal(r.offers, 2, 'the relay was being made ready');
 });

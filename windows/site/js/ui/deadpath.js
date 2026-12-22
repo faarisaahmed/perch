@@ -25,6 +25,16 @@ export const NO_REPLY_AGAIN_MS = 2000;
 // with the encrypted link still to come. Perch host.log, 22 December 2026: a first direct attempt on a new network, 5 s
 // of silence, then the relay in a fraction of a second. By now a browser has sent dozens of checks.
 export const SILENT_MS = 2500;
+// Where the computer has a relay, that way is made ready beside a direct attempt that has heard nothing yet, and taken
+// once it is up if there is still silence (connection.js _raceRelay): the relay used to be started only after the waits
+// above. Perch host.log, 20 to 22 December 2026: 9 of an iPhone's 10 direct attempts were silent, each 2.2 s or more before
+// the relay was even asked for. A direct path that works is up in about 0.6 s with 300 ms there and back.
+// From the answer: the relay is started after QUIET_MS, and taken after HANDOVER_MS at the soonest; the AGAIN ones
+// where the last direct attempt from this browser was silent too.
+export const QUIET_MS = 800;
+export const QUIET_AGAIN_MS = 300;
+export const HANDOVER_MS = 1500;
+export const HANDOVER_AGAIN_MS = 1000;
 const SILENT_CHECKS = 5; // fewer sent than this says nothing yet
 
 // Nothing at all has come back, neither checks nor the encrypted link, though enough checks went out. False where the

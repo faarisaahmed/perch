@@ -121,7 +121,9 @@ the binding protects it, as below. A viewer that uses the relay answers `{t:"ans
 
 The viewer uses the relay when the Mac offers one and its browser has WebCodecs `VideoDecoder`, and either its answer
 has no `srflx` or `relay` candidate although STUN servers were asked (UDP is blocked: WebRTC can't work), or a WebRTC
-attempt failed before `hi` (it then connects again, over the relay). On the relay the viewer leaves out the `quick`
+attempt failed before `hi` (it then connects again, over the relay). While a WebRTC attempt has heard nothing
+yet, the viewer may make that second connection ready beside it, with a `sid` of its own, as far as `hi`; the one it does
+not go on with ends with a `cancel` or `bye`. On the relay the viewer leaves out the `quick`
 and `mic` caps: one-tap sign-in is tied to a WebRTC certificate, and there is no microphone line.
 
 **Keys.** `shared = ECDH(eph_mac, eph_viewer)`; `salt = SHA-256("perch ws salt v1" ‖ SHA-256(offerText) ‖

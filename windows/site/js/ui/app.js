@@ -314,13 +314,15 @@ async function signInBrokers(app) {
   return [...new Set([own, ...named.map(relay), ...env.brokers].filter(Boolean))];
 }
 
-async function runSession(app, target) {
+async function runSession(app, { spare: ready = null, ...target }) {
+  // ready: the connection by the relay made beside a direct attempt that heard nothing (connection.js _raceRelay).
   closeCurrent(app);
   const { env, ui } = app;
   const { route, mac, pair } = target;
   const shownName = mac?.label || mac?.name || target.macName || '';
   ui.setMacName(shownName || 'your PC');
-  ui.progress(route === 'pair' ? 'Pairing with your PC' : route === 'guest' ? 'Joining as a guest'
+  // (With one ready it is the same sign-in going on, not a new start on the screen.)
+  if (!ready) ui.progress(route === 'pair' ? 'Pairing with your PC' : route === 'guest' ? 'Joining as a guest'
     : shownName ? `Connecting to ${shownName}` : 'Connecting to your PC');
 
   const ids = route === 'pair' ? { hostId: pair.hostId, sigKey: pair.sigKey }
@@ -332,7 +334,7 @@ async function runSession(app, target) {
   // relay the PC named last time, then the public brokers.
   const run = app.run = {};
   const own = await app.ownBroker;
-  if (app.run !== run) return; // cancelled, or another session started, while we waited
+  if (app.run !== run) { ready?.close(); return; } // cancelled, or another session started, while we waited
   // (For the backup sign-in, the relay the PC of that name named last time.)
   const lastBackup = route === 'backup' ? app.prefs.get('backupRelay') : null;
   const named = mac?.relay ?? (lastBackup && lastBackup.name === target.macName ? lastBackup.relay : null);
@@ -340,27 +342,34 @@ async function runSession(app, target) {
   // And the relay a launcher or pairing link named (pairlink.js parseHints), checked there already.
   const hinted = app.hints?.relay ? relayBroker(app.hints.relay) : null;
   const brokers = [...new Set([own, known, hinted, ...env.brokers].filter(Boolean))];
-  const rendezvous = app.warm.take(brokers);
+  const rendezvous = ready ? null : app.warm.take(brokers);
   // This browser's public address, as the relay serving this page sees it, asked for now: a sign-in that finds no
   // public address can still go direct on the PC's own network (nearby.js), and by the time the answer is made this
   // is in. (Only this page's own relay: the page may fetch from its own address alone.)
-  const publicAddr = own ? publicAddress(location.origin) : null;
+  const publicAddr = own && !ready ? publicAddress(location.origin) : null;
   // Backup sign-in: the password is checked at the meeting point, before connecting (signin.js backupEarly). If the
   // password library can't be had right now, it is checked over the connection instead, as before.
-  const early = route === 'backup' && target.password
-    ? await backupEarly(target.password).catch(e => { app.log(`early password check unavailable: ${e?.message}`); return null; })
-    : null;
-  if (app.run !== run) return;
-  const conn = new Connection({
+  const earlyCheck = async () => (route === 'backup' && target.password
+    ? backupEarly(target.password).catch(e => { app.log(`early password check unavailable: ${e?.message}`); return null; })
+    : null);
+  const early = ready ? null : await earlyCheck();
+  if (app.run !== run) { ready?.close(); return; }
+  const options = {
     route, ...ids, macName: target.macName, pairId: pair?.pairId, label: app.label, pin,
     guestId: target.guest?.guestId, guestSecret: target.guest?.guestSecret,
-    certificate: target.quick?.cert ?? null,
-    brokers, iceServers: env.iceServers, log: app.log, onStage: s => ui.stage(s),
-    transport: target.transport ?? env.transport, allowLocalRelay: env.allowLocalRelay, early,
-    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, rendezvous, publicAddress: publicAddr,
+    brokers, iceServers: env.iceServers, log: app.log,
+    allowLocalRelay: env.allowLocalRelay,
+    blockedBefore: Date.now() - app.prefs.get('netBlocked') < NET_BLOCKED_MS, publicAddress: publicAddr,
     onNetwork: blocked => app.prefs.set('netBlocked', blocked ? Date.now() : 0),
     deadBefore: Date.now() - app.prefs.get('directDead') < DIRECT_DEAD_MS,
     onDirect: dead => app.prefs.set('directDead', dead ? Date.now() : 0),
+  };
+  // The same sign-in by the relay, beside a direct attempt that hears nothing (connection.js _raceRelay). A password
+  // is checked afresh for it: each check belongs to one hello.
+  const makeSpare = async () => new Connection({ ...options, transport: 'relay', isSpare: true, early: await earlyCheck() });
+  const conn = ready ?? new Connection({
+    ...options, onStage: s => ui.stage(s), certificate: target.quick?.cert ?? null, transport: target.transport ?? env.transport,
+    early, rendezvous, makeSpare,
   });
   app.conn = conn;
   // The picture's player is made once the Mac has said hi (see primeVideo), or as the picture's track comes after that.
@@ -369,7 +378,7 @@ async function runSession(app, target) {
   if (env.test && env.params.get('tonemic') === '1') conn.micSource = toneMicrophone;
   let saved = mac || null;
   const ctx = {
-    route, rpId: env.rpId, label: app.label, credentialId: mac?.credentialId, password: target.password, pair, early, prefs: app.prefs,
+    route, rpId: env.rpId, label: app.label, credentialId: mac?.credentialId, password: target.password, pair, early: conn.early, prefs: app.prefs,
     guest: target.guest ?? null,
     quick: target.quick ?? null,
     alwaysTap: env.params.get('tap') === '1',
@@ -404,9 +413,11 @@ async function runSession(app, target) {
     if (app.conn !== conn) return;
     startViewer(app, conn, hi, ready, again, Viewer);
   } catch (e) {
-    if (app.conn !== conn) return;
+    const spare = conn.takeSpare();
+    if (app.conn !== conn) { spare?.close(); return; }
     app.conn = null;
     conn.close({ bye: true });
+    if (e?.kind !== 'webrtc') spare?.close();
     if (!(e instanceof RoostError)) {
       app.log(e);
       return showFailure(app, new RoostError('unexpected', { message: e.message }), target);
@@ -415,7 +426,7 @@ async function runSession(app, target) {
     // (One-tap sign-in is tied to the direct connection, so the passkey is asked for again over the relay.)
     if (e.kind === 'webrtc' && conn.relayOffer && conn.via !== 'relay' && target.transport !== 'relay') {
       app.log('the direct connection failed: trying the PC’s Worker relay');
-      return runSession(app, { ...target, transport: 'relay', quick: null });
+      return runSession(app, { ...target, transport: 'relay', quick: null, spare });
     }
     if (e.kind === 'cancelled') return showHome(app);
     if (e.kind === 'use-backup') return showPairChoice(app, target, e.name);

@@ -228,6 +228,7 @@ export class Signaling {
       const w = msg.why && typeof msg.why === 'object' ? msg.why : {};
       const n = (k) => (Number.isInteger(w.cands?.[k]) ? Math.min(99, Math.max(0, w.cands[k])) : '?');
       const reason = w.reason === 'blocked' ? 'its network looked blocked' : w.reason === 'asked' ? 'a direct connection had failed or it was asked to'
+        : w.reason === 'silent' ? 'a direct connection was hearing nothing'
         : w.reason === 'unmatched' ? 'its public addresses were all IPv4 or all IPv6, and this PC can only be reached in the other' : 'no reason given';
       this.log?.info(`answer ${msg.sid.slice(0, 6)}: over the Worker relay (${reason}; viewer addresses: host ${n('host')}, ` +
         `STUN ${n('srflx')}, TURN ${n('relay')})`);
