@@ -10,6 +10,7 @@ import { searchActions, matches, ACTIONS, tilesOf, BAR_BUTTONS, barHideOf, ringO
 import { GamePad } from './gamepad-ui.js';
 import { Ring } from './ring.js';
 import { GESTURES, MOUSE_BUTTONS, bindingOf, clicksFor, comboOf, hotkeysOf } from './bindings.js';
+import { edgeFor, middleFor, stepFrom } from './bar.js';
 import { ControlsEditor } from './controls-editor.js';
 import { HelpUi } from './help-ui.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport } from './stats.js';
@@ -311,7 +312,7 @@ export class Viewer {
     this.$('tbKeys').setAttribute('aria-pressed', 'false');
     this._inviteKeyboard(null);
     // The browser says the mouse is let go only after these listeners are gone: don't leave the pointer hidden.
-    this.root.classList.remove('tb-on', 'zoomed', 'captured', 'touchpad', 'tb-pinned', 'tb-vertical', 'nocursor', ...EDGES.map(e => `tb-${e}`),
+    this.root.classList.remove('tb-on', 'zoomed', 'captured', 'touchpad', 'tb-pinned', 'tb-vertical', 'tb-mini', 'tb-dragging', 'nocursor', ...EDGES.map(e => `tb-${e}`),
       ...SHAPES.map(s => `shape-${s}`));
     this.root.hidden = true;
     document.body.classList.remove('viewing');
@@ -1585,7 +1586,8 @@ export class Viewer {
   _actionAvailable(a) {
     if (a.quality) return !this.guest;
     // With the dock there's no bar to hide, and the keyboard opens with its own button (a real tap on a text field).
-    if (this.phone && (a.id === 'hideBar' || a.id === 'keyboard')) return false;
+    if (this.phone && (a.id === 'hideBar' || a.id === 'shrinkBar' || a.id === 'keyboard')) return false;
+    if (a.id === 'hideBar' && this.prefs.get('tbMini')) return false; // the bird stays
     const el = this.$(a.target);
     return !!el && !el.hidden && !el.disabled && !el.closest('[hidden]:not(#moreMenu)');
   }
@@ -1634,6 +1636,7 @@ export class Viewer {
     else if (kind === 'swipe') this._swipe(id === 'next' ? 1 : -1, 'touch');
     else if (kind === 'mac') { if (this.inputAllowed) this._pressId(id); }
     else if (kind === 'act' && id === 'toolbar') {
+      if (!this.phone && this.prefs.get('tbMini')) this._shrinkBar(false);
       this._showToolbar();
       (this.phone ? this.$('birdFab') : this.$('tbQuality')).focus();
     } else if (kind === 'act' && id === 'search') {
@@ -1677,7 +1680,7 @@ export class Viewer {
     const $ = this.$;
     $('birdFab').hidden = !on;
     $('dockWrap').hidden = !(this.touchFirst && small && !this.guest);
-    $('edgeWrap').hidden = $('autoHideWrap').hidden = on;
+    $('edgeWrap').hidden = $('autoHideWrap').hidden = $('miniWrap').hidden = on;
     if (on !== was && !$('moreMenu').hidden) { this._panelTiles(); this._sectionHeads($('moreMenu')); this._panelNav(); }
   }
 
@@ -1810,6 +1813,10 @@ export class Viewer {
     bird.classList.remove('good', 'fair', 'poor');
     bird.classList.add(q);
     bird.setAttribute('aria-label', `Perch: ${QUALITY_WORDS[q].toLowerCase()}. Open the controls`);
+    const mini = this.$('tbBird');
+    mini.classList.remove('good', 'fair', 'poor');
+    mini.classList.add(q);
+    mini.setAttribute('aria-label', `Perch: ${QUALITY_WORDS[q].toLowerCase()}. Open the bar`);
     const conn = this.$('panelConn');
     conn.classList.remove('good', 'fair', 'poor');
     conn.classList.add(q);
@@ -1994,7 +2001,7 @@ export class Viewer {
     const edge = $('optEdge'), auto = $('optAutoHide');
     edge.value = prefs.get('tbEdge');
     auto.checked = this._autoHide();
-    this._on(edge, 'change', () => { prefs.set('tbEdge', edge.value); prefs.set('tbPos', 0.5); this._placeToolbar(); this._showToolbar(); });
+    this._on(edge, 'change', () => { prefs.set('tbEdge', edge.value); prefs.set('tbPos', 0.5); prefs.set('tbBirdPos', 0.5); this._placeToolbar(); this._showToolbar(); });
     this._on(auto, 'change', () => { prefs.set('tbAutoHide', auto.checked); this._placeToolbar(); this._showToolbar(); });
     // Hide it now: the bar then tucks itself away when not in use, and the small tab (or the edge) brings it back.
     this._on($('tbHide'), 'click', () => {
@@ -2015,45 +2022,77 @@ export class Viewer {
       }
     });
 
-    // Drag the grip: the bar jumps to whichever edge the pointer is nearest, at the pointer's place along it.
-    const grip = $('tbGrip');
-    let dragging = null;
-    this._on(grip, 'pointerdown', e => {
+    // Shrink the bar to the bird, where the bird is on it; a press on the bird opens the bar again.
+    const bird = $('tbBird');
+    bird.replaceChildren($('dot').querySelector('svg').cloneNode(true));
+    this._on($('tbShrink'), 'click', () => this._shrinkBar(true));
+    this._on($('optMini'), 'change', e => this._shrinkBar(e.target.checked));
+    $('optMini').checked = !!prefs.get('tbMini');
+
+    // Drag the grip (or the bird): it glides along its edge under the pointer, and changes edge once pulled well clear
+    // of it (viewer/bar.js).
+    const grip = $('tbGrip'), tb = $('toolbar');
+    let drag = null;
+    const start = e => {
       if (e.button !== 0) return;
       e.preventDefault();
-      dragging = e.pointerId;
-      try { grip.setPointerCapture(e.pointerId); } catch {}
-      this.root.classList.add('tb-dragging');
-    });
+      const el = e.currentTarget, box = tb.getBoundingClientRect();
+      drag = { id: e.pointerId, el, x: e.clientX, y: e.clientY, moved: false, grab: this._barUpright() ? e.clientY - box.top : e.clientX - box.left };
+      try { el.setPointerCapture(e.pointerId); } catch {}
+    };
+    this._on(grip, 'pointerdown', start);
+    this._on(bird, 'pointerdown', start);
     this._on(window, 'pointermove', e => {
-      if (e.pointerId !== dragging) return;
+      if (!drag || e.pointerId !== drag.id) return;
+      // A press on the bird that wobbles a little is still a press.
+      if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < (drag.el === bird ? 6 : 1)) return;
+      drag.moved = true;
+      this.root.classList.add('tb-dragging');
       const box = this.root.getBoundingClientRect();
       const x = e.clientX - box.left, y = e.clientY - box.top;
-      const dist = { top: y, bottom: box.height - y, left: x, right: box.width - x };
-      const near = EDGES.reduce((a, b) => (dist[b] < dist[a] ? b : a));
-      prefs.values.tbEdge = near;
-      prefs.values.tbPos = Math.min(1, Math.max(0, near === 'top' || near === 'bottom' ? x / box.width : y / box.height));
+      const was = this._barUpright(), edge = edgeFor(prefs.get('tbEdge'), x, y, box.width, box.height);
+      if (edge !== prefs.get('tbEdge')) {
+        prefs.values.tbEdge = edge;
+        this._placeToolbar();
+        // Turned on its side, it's held by the middle of the grip.
+        const upright = this._barUpright();
+        if (upright !== was) {
+          const g = drag.el.getBoundingClientRect(), b = tb.getBoundingClientRect();
+          drag.grab = upright ? g.top + g.height / 2 - b.top : g.left + g.width / 2 - b.left;
+        }
+      }
+      const up = this._barUpright();
+      this._setBarPos(middleFor(up ? y : x, drag.grab, up ? tb.offsetHeight : tb.offsetWidth, up ? box.height : box.width));
       this._placeToolbar();
     });
     const drop = e => {
-      if (e.pointerId !== dragging) return;
-      dragging = null;
+      if (!drag || e.pointerId !== drag.id) return;
+      const { moved } = drag;
+      drag = null;
+      if (!moved) return;
+      // The click that follows a drag of the bird mustn't open the bar.
+      this.barDragged = true;
+      setTimeout(() => { this.barDragged = false; }, 0);
       this.root.classList.remove('tb-dragging');
-      prefs.set('tbEdge', prefs.get('tbEdge'));
-      prefs.set('tbPos', Math.round(prefs.get('tbPos') * 1000) / 1000);
+      for (const k of ['tbEdge', 'tbPos', 'tbBirdPos']) prefs.set(k, prefs.get(k));
       $('optEdge').value = prefs.get('tbEdge');
       this._showToolbar();
     };
     this._on(window, 'pointerup', drop, true);
     this._on(window, 'pointercancel', drop, true);
+    this._on(bird, 'click', () => { if (!this.barDragged) this._shrinkBar(false); });
     // From the keyboard: the arrow keys slide it along its edge.
-    this._on(grip, 'keydown', e => {
+    const slide = e => {
       const step = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
       if (!step) return;
       e.preventDefault();
-      prefs.set('tbPos', Math.min(1, Math.max(0, prefs.get('tbPos') + step * 0.05)));
+      const up = this._barUpright(), pos = prefs.get(prefs.get('tbMini') ? 'tbBirdPos' : 'tbPos');
+      this._setBarPos(stepFrom(pos, step * 0.05, up ? tb.offsetHeight : tb.offsetWidth, up ? this.root.clientHeight : this.root.clientWidth));
+      for (const k of ['tbPos', 'tbBirdPos']) prefs.set(k, prefs.get(k));
       this._placeToolbar();
-    });
+    };
+    this._on(grip, 'keydown', slide);
+    this._on(bird, 'keydown', slide);
 
     // The bar, the keys bar and the window changing size all move things about.
     if ('ResizeObserver' in window) {
@@ -2064,6 +2103,32 @@ export class Viewer {
       for (const id of ['toolbar', 'keysBar', 'viewer']) this.resizeObserver.observe($(id));
     }
     this._placeToolbar();
+  }
+
+  _barUpright() { return ['left', 'right'].includes(this.prefs.get('tbEdge')); }
+
+  // Moving the bird takes the bar's place along: that's where it opens. Moving the bar leaves the bird's alone, since
+  // shrinking puts the bird where it is on the bar. (Saved by the caller, once the move is over.)
+  _setBarPos(pos) {
+    const v = Math.round(pos * 1e4) / 1e4;
+    this.prefs.values.tbPos = v;
+    if (this.prefs.get('tbMini')) this.prefs.values.tbBirdPos = v;
+  }
+
+  // The bar shrunk to its bird, or opened again.
+  _shrinkBar(on) {
+    const { prefs, root } = this, dot = this.$('dot');
+    if (on && !prefs.get('tbMini') && dot.offsetWidth) {
+      const d = dot.getBoundingClientRect(), box = root.getBoundingClientRect();
+      const at = this._barUpright() ? (d.top + d.height / 2 - box.top) / box.height : (d.left + d.width / 2 - box.left) / box.width;
+      prefs.set('tbBirdPos', Math.min(1, Math.max(0, Math.round(at * 1e4) / 1e4)));
+    }
+    prefs.set('tbMini', !!on);
+    this.$('optMini').checked = !!on;
+    if (on) { this._toggleMenu(false); this._toggleDisplayMap(false); }
+    this._placeToolbar();
+    this._showToolbar();
+    if (on) this.surface.focus({ preventScroll: true });
   }
 
   // Unless chosen otherwise, the bar stays put with a mouse and hides itself on touch screens (small, and a tap on
@@ -2077,8 +2142,11 @@ export class Viewer {
     if (!this.root || this.root.hidden) return;
     this._dockMode();
     const root = this.root, tb = this.$('toolbar'), handle = this.$('handle');
-    const edge = this.prefs.get('tbEdge'), pos = this.prefs.get('tbPos');
-    const pinned = !this._autoHide();
+    // Shrunk to its bird, it floats over the picture: always there, and taking no strip of its own.
+    const mini = !!this.prefs.get('tbMini') && !this.phone;
+    root.classList.toggle('tb-mini', mini);
+    const edge = this.prefs.get('tbEdge'), pos = this.prefs.get(mini ? 'tbBirdPos' : 'tbPos');
+    const pinned = !this._autoHide() && !mini;
     const vertical = edge === 'left' || edge === 'right';
     for (const e of EDGES) root.classList.toggle(`tb-${e}`, e === edge);
     root.classList.toggle('tb-pinned', pinned);

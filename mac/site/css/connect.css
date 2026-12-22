@@ -156,6 +156,19 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .viewer.tb-vertical .tb-grip { width: 44px; height: 28px; }
 .viewer.tb-dragging .tb-grip { cursor: grabbing; }
 @media (prefers-reduced-motion: reduce) { .toolbar { transition: none; } }
+/* Shrunk to its bird: only that shows, always, over the picture. */
+.tb-bird { display: none; flex: none; place-items: center; width: 56px; height: 44px; padding: 0; border: 0; border-radius: 10px;
+  background: transparent; color: var(--bird-good); cursor: grab; touch-action: none; }
+.tb-bird svg { width: 44px; height: 21px; filter: drop-shadow(0 0 4px currentColor); }
+.tb-bird.fair { color: var(--bird-fair); }
+.tb-bird.poor { color: var(--bird-poor); }
+.tb-bird:hover { background: rgba(255, 255, 255, .1); }
+.viewer.tb-dragging .tb-bird { cursor: grabbing; }
+.viewer.tb-mini .toolbar { transform: none; padding-left: 4px; padding-right: 4px; }
+.viewer.tb-mini .toolbar > :not(.tb-bird) { display: none; }
+.viewer.tb-mini .tb-bird { display: grid; }
+.viewer.tb-mini .handle { display: none; }
+@media (max-width: 640px) { #tbShrink { display: none; } }
 .tb-mac { display: inline-flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; font-weight: 600; font-size: .95rem; max-width: 220px; }
 .tb-name { overflow: hidden; text-overflow: ellipsis; }
 /* On a phone the buttons take the room and the name gives way (down to its dot): the bar never scrolls sideways. */

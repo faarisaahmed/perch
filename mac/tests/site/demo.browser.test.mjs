@@ -1708,3 +1708,69 @@ test('First run on a computer, and the help from the keyboard: ⌃⌥⇧/ opens 
   assert.deepEqual(page.problems(), []);
   await page.close();
 });
+
+test('the bar glides along its edge under the pointer, and shrinks to the bird and back', { timeout: 120_000 }, async () => {
+  const page = await openPage(stack, demoUrl({ log: '0' }));
+  await ready(page);
+  await page.eval(`(() => { const v = window.__perch.viewer; v.prefs.set('tbAutoHide', false); v.prefs.set('tbEdge', 'top'); v.prefs.set('tbPos', 0.5);
+    for (const id of ['tbStats', 'tbFull', 'tbCapture']) document.getElementById(id).classList.add('user-hidden'); v._placeToolbar(); v._showToolbar(); })()`);
+  await sleep(300);
+  const rect = sel => page.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height }; })()`);
+  const has = c => page.eval(`document.getElementById('viewer').classList.contains(${JSON.stringify(c)})`);
+  const saved = k => page.eval(`JSON.parse(localStorage.getItem('perch.prefs.v1'))[${JSON.stringify(k)}]`);
+  const win = await page.eval(`({ w: innerWidth, h: innerHeight })`);
+
+  // Picked up by its grip: as far as the pointer goes, so does the bar, and it starts without a jump.
+  let was = await rect('#toolbar'), g = await page.center('#tbGrip');
+  assert.ok(was.left > 40, `room to move: ${JSON.stringify(was)}`);
+  await page.mouse('mouseMoved', g.x, g.y);
+  await page.mouse('mousePressed', g.x, g.y, { button: 'left', clickCount: 1 });
+  for (const dx of [-3, -11, -30, 17]) {
+    await page.mouse('mouseMoved', g.x + dx, g.y + 8, { buttons: 1 });
+    const now = await rect('#toolbar');
+    assert.ok(Math.abs(now.left - (was.left + dx)) <= 1, `moved ${dx}: from ${was.left} to ${now.left}`);
+  }
+  // Into the corner, a little below the edge: it stops at the end and stays on top.
+  await page.mouse('mouseMoved', 2, 60, { buttons: 1 });
+  assert.ok(await has('tb-top'), 'still on top in the corner');
+  assert.equal((await rect('#toolbar')).left, 0);
+  await page.mouse('mouseMoved', g.x - 25, 20, { buttons: 1 });
+  await page.mouse('mouseReleased', g.x - 25, 20, { button: 'left', clickCount: 1 });
+  assert.ok(Math.abs((await rect('#toolbar')).left - (was.left - 25)) <= 1, 'left where it was let go');
+
+  // Shrunk: the bird alone, where it was on the bar, and the picture has the bar's strip.
+  const dot = await page.center('#dot');
+  await page.click('#tbShrink');
+  await page.waitFor(`document.getElementById('viewer').classList.contains('tb-mini')`, { what: 'the bird alone' });
+  let bird = await rect('#tbBird');
+  assert.ok(Math.abs((bird.left + bird.right) / 2 - dot.x) <= 2, 'the bird stays where it was');
+  assert.ok((await rect('#toolbar')).w < 80);
+  assert.equal((await rect('#surface')).top, 0, 'the picture is the whole window');
+  assert.equal(await saved('tbMini'), true);
+  await page.shot('viewer-bar-bird');
+
+  // The bird drags along, and down the right side; letting go doesn't open the bar.
+  let b = await page.center('#tbBird');
+  await page.mouse('mousePressed', b.x, b.y, { button: 'left', clickCount: 1 });
+  await page.mouse('mouseMoved', b.x + 100, b.y, { buttons: 1 });
+  bird = await rect('#tbBird');
+  assert.ok(Math.abs((bird.left + bird.right) / 2 - (b.x + 100)) <= 1.5, 'under the pointer');
+  await page.mouse('mouseMoved', win.w - 10, 300, { buttons: 1 });
+  await page.mouse('mouseMoved', win.w - 10, 333, { buttons: 1 });
+  await page.mouse('mouseReleased', win.w - 10, 333, { button: 'left', clickCount: 1 });
+  assert.ok(await has('tb-right') && await has('tb-mini'), 'on the right, still a bird');
+  bird = await rect('#tbBird');
+  assert.ok(Math.abs((bird.top + bird.bottom) / 2 - 333) <= 2, `at the pointer: ${JSON.stringify(bird)}`);
+  assert.equal(await saved('tbEdge'), 'right');
+  await page.shot('viewer-bar-bird-right');
+
+  // A press opens the bar again.
+  await sleep(50);
+  await page.click('#tbBird');
+  await page.waitFor(`!document.getElementById('viewer').classList.contains('tb-mini')`, { what: 'the bar back' });
+  assert.ok((await rect('#toolbar')).h > 200);
+  assert.equal(await page.eval(`document.getElementById('optMini').checked`), false);
+  await page.shot('viewer-bar-back');
+  assert.deepEqual(page.problems(), []);
+  await page.close();
+});

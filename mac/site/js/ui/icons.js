@@ -7,6 +7,7 @@ const PATHS = {
   pointer: 'M5 3l14 8-6 1.5L10 19 5 3zM13 12.5l5 5',
   paste: 'M9 4h6v3H9zM8 5H5v16h14V5h-3M8 12h8M8 16h5',
   copy: 'M9 9h11v11H9zM5 15V4h11',
+  shrinkBar: 'M3 12h6M6 9l3 3-3 3M21 12h-6M18 9l-3 3 3 3M12 6v12',
   hideBar: 'M4 4h16M8 10l4 4 4-4M12 14V8M4 20h16',
   muted: 'M11 5 6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6',
   fullscreen: 'M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3',

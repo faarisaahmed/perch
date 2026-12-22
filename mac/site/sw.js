@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '033dfe5ffc189e11',
+    'version': 'aafa177c5b24333f',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -26,7 +26,7 @@ const PAGES = {
       'js/ui/app.js': '23176f91ad17d12d',
       'js/ui/env.js': '37da3d0532bac448',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
-      'js/ui/prefs.js': 'bf420b6c7dc5cc13',
+      'js/ui/prefs.js': '4efc0921c640581e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '088cb3159ff28633',
       'js/ui/connection.js': '3612b9b1e019a307',
@@ -36,7 +36,7 @@ const PAGES = {
       'js/ui/passkey.js': '542a1e96312b18e7',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
       'js/ui/messages.js': 'b71b05050c9da10f',
-      'js/ui/icons.js': 'aede03527aae64dc',
+      'js/ui/icons.js': '83ba8be387b54ae8',
       'js/blank.js': '5e5a8efe7b050cea',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
@@ -57,18 +57,19 @@ const PAGES = {
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
       'css/perch.css': '81c355e7df336556',
-      'css/connect.css': '9beab3fdd0ebcef9',
+      'css/connect.css': 'c40252a9a8dfcbbb',
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': 'fdbe8f11dfaf1f53',
       'js/platform.js': '0c5a35b6260841e4',
-      'js/viewer/viewer.js': '65a28ee61a9a5b22',
+      'js/viewer/viewer.js': '979fb3562ce62006',
       'js/viewer/pointer.js': 'ea620ba7414ba68c',
       'js/viewer/keyboard.js': '61fe5d8b72403dd5',
       'js/viewer/banners.js': '42f614e439e7d757',
-      'js/viewer/actions.js': '16264ffd07f3b7a7',
+      'js/viewer/actions.js': 'd0af838407a00c2d',
       'js/viewer/gamepad-ui.js': 'a281d114905f064e',
       'js/viewer/ring.js': '0ef87089ba95955e',
       'js/viewer/bindings.js': '70146d10247752f6',
+      'js/viewer/bar.js': '04e998ba4299c21e',
       'js/viewer/controls-editor.js': '744a6e8ffd4f439d',
       'js/viewer/help-ui.js': '07584496ea038407',
       'js/viewer/stats.js': 'd8f4146eda80c3bf',
@@ -83,7 +84,7 @@ const PAGES = {
       'js/viewer/touch.js': 'd67ae578199cd091',
       'js/viewer/clicks.js': 'fd48e60b52579f9b',
       'js/viewer/gamepad.js': 'ee8b3b8f5ec858cf',
-      'js/viewer/help.js': '06e13ffe93c0b34b'
+      'js/viewer/help.js': '86109a7ee4154954'
     }
   },
   'windows/connect.html': {

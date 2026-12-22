@@ -33,6 +33,8 @@ export function defaultPrefs({ apple = false } = {}) {
     // The toolbar: which edge it sits on, where along that edge (0..1), and whether it hides itself when not in use
     // (otherwise it stays put and the Mac's picture makes room for it).
     tbEdge: 'top', tbPos: 0.5, tbAutoHide: null, // null: hide on touch screens only
+    // Shrunk to just its bird, and where along the edge the bird sits then.
+    tbMini: false, tbBirdPos: 0.5,
     // On a phone: the bird button's side ('right' or 'left', or 'bar' for the bar instead) and height (0 top, 1 bottom).
     dock: 'right', dockY: 1,
     // Settings > Controls (viewer/bindings.js): what gestures and a mouse's extra buttons do ({id: binding}, only
@@ -73,6 +75,8 @@ const CHECKS = {
   updateNoted: v => (typeof v === 'string' ? v.slice(0, 48) : undefined),
   tbEdge: v => (['top', 'bottom', 'left', 'right'].includes(v) ? v : undefined),
   tbPos: range(0, 1),
+  tbMini: bool,
+  tbBirdPos: range(0, 1),
   dock: v => (['right', 'left', 'bar'].includes(v) ? v : undefined),
   dockY: range(0, 1),
   gestures: v => (v && typeof v === 'object' && !Array.isArray(v) ? v : undefined),

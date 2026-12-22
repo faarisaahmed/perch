@@ -93,6 +93,9 @@ final class CaptureSession: @unchecked Sendable {
     private var sourceWidth: Int
     private var sourceHeight: Int
     private var sourceFPS: Int
+    /// The size it gave before a change still on its way: the encoder scales those pictures too until the first of the new size
+    /// (video queue). Skipped, the picture stood still for as long as the change took: 1.5 s where macOS never answers one.
+    private var sourceWas: (width: Int, height: Int)?
     private var nextDue: UInt64 = 0
     /// The part of the display being shown (its own points, top-left origin) when following one window; nil for all.
     /// Read from other threads too (input maps onto it), so it sits behind its own lock.
@@ -273,7 +276,10 @@ final class CaptureSession: @unchecked Sendable {
             encoder = fresh
             width = w
             height = h
-            if !fixed { sourceWidth = w; sourceHeight = h; sourceFPS = rate }
+            if !fixed {
+                sourceWas = r == region ? (sourceWidth, sourceHeight) : nil // (another part of the screen: not the same picture)
+                sourceWidth = w; sourceHeight = h; sourceFPS = rate
+            }
             nextDue = 0
             request.kbps = kbps
             request.fps = rate
@@ -302,7 +308,7 @@ final class CaptureSession: @unchecked Sendable {
         } catch {
             guard adapts, error is NoAnswer else { throw error }
             log("\(error.localizedDescription): going on with the capture there is")
-            videoQueue.sync { (sourceWidth, sourceHeight, sourceFPS) = was }
+            videoQueue.sync { (sourceWidth, sourceHeight, sourceFPS) = was; sourceWas = nil }
         }
     }
 
@@ -377,8 +383,10 @@ final class CaptureSession: @unchecked Sendable {
     // MARK: video queue
 
     private func frameArrived(_ pb: CVPixelBuffer, pts: UInt64) {
-        // Right after a size change a few pictures of the old size are still on their way: skip them.
-        guard CVPixelBufferGetWidth(pb) == sourceWidth, CVPixelBufferGetHeight(pb) == sourceHeight else { return }
+        // Right after a size change a few pictures of the old size are still on their way: see sourceWas.
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        if w == sourceWidth && h == sourceHeight { sourceWas = nil }
+        else { guard let was = sourceWas, w == was.width, h == was.height else { return } }
         lastPixelBuffer = pb
         lastNewPicture = hostMicros()
         // More pictures than asked for, from a source that can't be told: the ones between are left out (4 ms early is on time).

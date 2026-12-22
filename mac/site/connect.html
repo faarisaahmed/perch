@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="033dfe5ffc189e11">
+<meta name="perch-build" content="aafa177c5b24333f">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -238,7 +238,9 @@
   <button type="button" id="handle" class="handle" aria-label="Show the toolbar"><span></span></button>
 
   <div id="toolbar" class="toolbar" role="toolbar" aria-label="Perch controls">
-    <button type="button" id="tbGrip" class="tb-btn tb-grip" title="Drag to move the bar to any edge" aria-label="Move the toolbar (arrow keys)"><span aria-hidden="true">⠿</span></button>
+    <button type="button" id="tbGrip" class="tb-btn tb-grip" title="Drag to slide the bar along, or to another edge" aria-label="Move the toolbar (arrow keys)"><span aria-hidden="true">⠿</span></button>
+    <!-- The bar shrunk to its bird (viewer.js _shrinkBar): the only thing on it then -->
+    <button type="button" id="tbBird" class="tb-bird good" title="Open the bar (drag to move the bird)" aria-label="Perch: good connection. Open the bar"></button>
     <span class="tb-mac">
       <span id="dot" class="dot good" role="img" aria-label="Good connection" title="Good connection"><svg class="finch" viewBox="6 7 114 52" aria-hidden="true"><path d="M52 40 10 49l3 4-4 3 41-8z"/><path class="shade" d="M52 40 10 49l3 4-4 3 41-8z"/><path d="M92 24C90 17 83 13 77 14 70 15 66 20 62 26 56 33 50 37 44 41.6c3 8 12 15 20 15 12-1 22-9 26-19 1-3 2-6 2-8z"/><path class="breast" d="M90 33c-2 12-12 21-26 22 8-5 16-13 20-22z"/><path class="shade" d="M41 45C50 31 66 29 76 36 70 45 58 49 41 45z"/><path class="beak" d="M91 21.5 101.5 19 92 26zM92 27l8.5 4.5-9.5-1z"/><circle class="eye" cx="83" cy="22" r="2.9"/><path class="song song-1" d="M105.9 20.2a9 9 0 0 1 0 11.6"/><path class="song song-2" d="M111.3 15.7a16 16 0 0 1 0 20.6"/><path class="song song-3" d="M116.6 11.2a23 23 0 0 1 0 29.6"/></svg></span>
       <span id="tbName" class="tb-name">your Mac</span>
@@ -268,6 +270,7 @@
     <button type="button" id="tbFull" class="tb-btn" data-icon="fullscreen" title="Full screen" aria-label="Full screen"></button>
     <button type="button" id="tbCapture" class="tb-btn" data-icon="pointer" title="Capture the mouse (Esc lets go)" aria-label="Capture the mouse" aria-pressed="false" hidden></button>
     <button type="button" id="tbStats" class="tb-btn" data-icon="stats" title="Connection details" aria-label="Connection details" aria-pressed="false"></button>
+    <button type="button" id="tbShrink" class="tb-btn" data-icon="shrinkBar" title="Shrink this bar to the bird" aria-label="Shrink this bar to the bird"></button>
     <button type="button" id="tbHide" class="tb-btn" data-icon="hideBar" title="Hide this bar (it comes back at the edge, or with the small tab)" aria-label="Hide this bar"></button>
     <button type="button" id="tbSearch" class="tb-btn" data-icon="search" title="Search: what do you want to do? (Ctrl Alt Shift S)" aria-label="Search actions and settings" aria-expanded="false" aria-controls="moreMenu"></button>
     <button type="button" id="tbMore" class="tb-btn" data-icon="settings" title="Settings" aria-label="Settings" aria-expanded="false" aria-controls="moreMenu"></button>
@@ -394,6 +397,7 @@
       </select>
     </label>
     <label class="check" id="autoHideWrap"><input type="checkbox" id="optAutoHide"> Hide the bar when I'm not using it</label>
+    <label class="check" id="miniWrap"><input type="checkbox" id="optMini"> Shrink the bar to just the bird</label>
     <p class="menu-head">Connection</p>
     <label class="check" id="autoReconnectWrap"><input type="checkbox" id="optAutoReconnect"> Reconnect by itself if the connection drops</label>
   </div>

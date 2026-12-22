@@ -95,6 +95,17 @@ enum SelfTest {
         c.capture(r)
         let first = settled(10)
         CaptureController.pretendCaptureChangesHang(true)
+        // The first change of all, a smaller picture: the wait for an answer (1.5 s) isn't a frozen screen.
+        r.maxEdge = 320
+        lock.withLock { frames = [] }
+        c.capture(r)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        let meanwhile = lock.withLock { frames }
+        check("the picture goes on, at its new size, while macOS leaves a change unanswered",
+              meanwhile.count >= 12 && meanwhile.last(where: \.isKeyframe).map(pictureWidth) == 320,
+              "\(meanwhile.count) pictures in 1.2 s, \(meanwhile.last(where: \.isKeyframe).map(pictureWidth) ?? 0) wide")
+        _ = settled(10)
+        r.maxEdge = 640
         // Fewer pictures than the capture gives: it goes on, and some are left out.
         r.fps = 10
         c.capture(r)
@@ -122,7 +133,7 @@ enum SelfTest {
         check("changes that are never answered: a fresh capture only for more than there is, and the stop still comes",
               first && fewer && more && small && rest && back && stopped && secondWait < 1.4
               && afterFewer == 1 && afterMore == 2 && afterAll == 2
-              && got == ["capture-started 30", "capture-started 10", "capture-started 60", "capture-started 30", "capture-started 1", "capture-started 60", "capture-stopped"],
+              && got == ["capture-started 30", "capture-started 30", "capture-started 10", "capture-started 60", "capture-started 30", "capture-started 1", "capture-started 60", "capture-stopped"],
               "captures \(afterFewer), \(afterMore), \(afterAll); \(got), second change \(secondWait) s, \(lock.withLock { lines })")
         // (Loosely: a busy Mac gives fewer.)
         check("a capture that can't be changed gives the size and rate asked for all the same",

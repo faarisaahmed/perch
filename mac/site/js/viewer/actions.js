@@ -32,6 +32,7 @@ export const ACTIONS = [
   { id: 'search', short: 'Search', label: 'Search actions and settings', words: 'find what', target: 'tbSearch' },
   { id: 'remap', short: 'Remap keys', label: 'Remap keys', words: 'keyboard ctrl command swap change key', target: 'optRemap' },
   { id: 'editKeys', short: 'Keys bar', label: 'Choose the keys bar’s keys', words: 'shortcuts buttons add own', target: 'optEditKeys' },
+  { id: 'shrinkBar', short: 'Bird only', label: 'Shrink the toolbar to the bird', words: 'bar collapse small mini minimise minimize fold', target: 'optMini' },
   { id: 'hideBar', label: 'Hide the toolbar', words: 'bar tuck away', target: 'tbHide' },
   { id: 'disconnect', label: 'Disconnect', words: 'leave quit end bye exit stop close session', target: 'tbBye' },
 ];
@@ -60,7 +61,7 @@ export function tilesOf(v) {
 // always stay, so everything is still within reach.
 export const BAR_BUTTONS = [
   ['tbKeyboard', 'Keyboard'], ['tbKeys', 'Special keys'], ['tbSound', 'Sound'], ['tbFull', 'Full screen'],
-  ['tbCapture', 'Capture the mouse'], ['tbStats', 'Connection details'], ['tbBlack', 'Mac’s screen off'], ['tbHide', 'Hide the bar'], ['tbSearch', 'Search'],
+  ['tbCapture', 'Capture the mouse'], ['tbStats', 'Connection details'], ['tbBlack', 'Mac’s screen off'], ['tbShrink', 'Shrink to the bird'], ['tbHide', 'Hide the bar'], ['tbSearch', 'Search'],
 ];
 export const barHideOf = v => (Array.isArray(v) ? [...new Set(v.filter(id => BAR_BUTTONS.some(([b]) => b === id)))] : []);
 

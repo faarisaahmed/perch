@@ -85,7 +85,8 @@ export function helpSections(ctx) {
         ['Hold the bird', 'Your shortcuts in a ring around it, game controls among them: slide onto one and let go'],
         ['Drag the bird', 'Moves it up, down or to the other side']]
     : [['The bar', 'Picture, sound, displays and Settings. The bird on it sings the connection: three notes and green is good, two and yellow slow, one and red poor'],
-        ['The bar’s grip ⠿', 'Drag it to any edge']];
+        ['The bar’s grip ⠿', 'Drag it to slide the bar along its edge, or pull it away to another edge'],
+        ['Shrink the bar', 'Leaves just the bird. Drag the bird anywhere along the edges; click it for the bar again']];
   const search = hotkeyFor(ctx, 'act:search');
   perch.push(['Search', search && ctx.kind !== 'phone'
     ? `Finds anything: “paste”, “sharp”, “frozen”… (${label(search.combo)})`
@@ -105,7 +106,7 @@ export function introCards(ctx) {
         body: 'Click, scroll and type as if you were sitting at it.' +
           (!ctx.apple && ctx.swapCtrlCmd ? ' Ctrl works as ⌘: Ctrl+C copies, Ctrl+V pastes.' : '') },
       { art: 'settings', title: 'Everything else is on the bar',
-        body: 'Picture quality, sound, displays and Settings. The bird on the bar turns yellow or red when the connection is slow. Drag the grip ⠿ to move the bar to any edge.' },
+        body: 'Picture quality, sound, displays and Settings. The bird on the bar turns yellow or red when the connection is slow. Drag the grip ⠿ to move the bar, or shrink it to just the bird.' },
       { art: 'search', title: 'Search for anything',
         body: (search ? `Press ${label(search.combo)}, or the magnifier, ` : 'Press the magnifier ') +
           'and type what you want: “paste”, “sharp”, “frozen”. Gestures, buttons and shortcuts can all be changed in Settings, Controls.' },
