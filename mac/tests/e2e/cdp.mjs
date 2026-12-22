@@ -63,6 +63,9 @@ export async function launchChrome({ port = randomPort(), userDataDir, extraArgs
   if (!version) { proc.kill('SIGKILL'); throw new Error('Chrome did not start: ' + stderr.slice(-2000)); }
   const cdp = new CDP(version.webSocketDebuggerUrl);
   try { await cdp.open(); } catch (e) { proc.kill('SIGKILL'); throw e; }
+  // Nothing a test downloads is kept: the launcher file of the setup tests went to the person's own Downloads folder, one more
+  // on every run.
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'deny' });
   const close = async () => {
     try { await cdp.send('Browser.close'); } catch {}
     await Promise.race([new Promise((r) => proc.once('exit', r)), sleep(3000)]);

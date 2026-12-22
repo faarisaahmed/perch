@@ -442,3 +442,23 @@ test('a slow direct path that works, after a silent one: direct', { skip: skip |
   assert.equal(r.via, 'webrtc');
   assert.equal(r.transport, 'webrtc');
 });
+
+// A PC without a relay, and a network that lets nothing through directly (22 December 2026: a friend's phone, on the page of
+// someone else's relay): the page says what is missing, not only "try another network".
+test('nothing gets through and the PC has no relay: the page says so', { skip: skip || !!DEPLOYED }, async (t) => {
+  const pc = await startHost({ broker: stack.broker.url, origin: `http://localhost:${stack.port}`, rpId: 'localhost', site: `${stack.base}connect.html` });
+  try {
+    await pc.setupTotp();
+    const { link } = await pc.call('pairStart');
+    const page = await openPage(stack, null, { name: 'norelay' });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: NOTHING_GETS_THROUGH });
+    const t0 = Date.now();
+    await page.goto(link.replace('connect.html#', `connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}#`));
+    await page.waitScreen('message', { timeoutMs: 40000 });
+    t.diagnostic(`said after ${Date.now() - t0} ms: ${await page.eval(`document.getElementById('msgTitle').textContent + ' / ' + document.getElementById('msgBody').textContent`)}`);
+    assert.match(await page.eval(`document.getElementById('msgBody').textContent`), /the PC has no relay/);
+    assert.ok(Date.now() - t0 < 14000, 'and before the browser gives up by itself (16 s)');
+  } finally {
+    await pc.stop();
+  }
+});

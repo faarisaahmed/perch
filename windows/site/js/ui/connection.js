@@ -21,7 +21,7 @@ import { RelayMedia, relayMediaSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
-import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS,
+import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS, SILENT_ALONE_MS,
   QUIET_MS, QUIET_AGAIN_MS, HANDOVER_MS, HANDOVER_AGAIN_MS } from './deadpath.js';
 import { candidatesOf, familyFits, familyOf, reachableFamilies, selectedRoute } from '../shared/route.js';
 import {
@@ -248,6 +248,7 @@ export class Connection {
     // The Mac's own relay (if its owner set one up), for networks that block direct connections.
     this.relayServers = cleanIceServers(first.iceServers);
     this.relayOffer = typeof first.ws === 'string' && relayMediaSupported() ? first.ws : null;
+    this.noRelay = typeof first.ws !== 'string'; // it has none set up: for the message, should a direct connection fail
     if (this.relayOffer && (this.transport === 'relay' || this.blockedBefore)) this._preopenRelay();
     // A sign-in started at the meeting point (the backup password) has its slow step here: finishing the password
     // check, about 140 ms on a recent Mac and several times that on a school Chromebook. It runs while this device's
@@ -299,7 +300,7 @@ export class Connection {
     if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto') {
       this._watchForReply();
       this._raceRelay();
-    }
+    } else if (this.via !== 'relay') this._watchAlone();
     const hi = await this._awaitHi();
     this.gotHi = true;
     this.takeSpare()?.close(); // direct it is
@@ -793,6 +794,19 @@ export class Connection {
 
   _check() {
     if (this.closed) throw this._closedError || new RoostError('cancelled');
+  }
+
+  // The same with no relay to go by: over after SILENT_ALONE_MS of nothing by any count, so the page can say what is wrong.
+  _watchAlone() {
+    const pc = this.pc;
+    setTimeout(async () => {
+      if (this.closed || this.pc !== pc || !pc || this.gotHi) return;
+      let stats;
+      try { stats = await pc.getStats(); } catch { return; }
+      if (this.closed || this.gotHi || !silentSoFar(stats)) return;
+      this.log(`nothing heard on the direct connection in ${SILENT_ALONE_MS / 1000} s, and there is no relay`);
+      this._shutdown(new RoostError('webrtc', { message: 'no reply to direct connection checks' }));
+    }, SILENT_ALONE_MS);
   }
 
   // A direct attempt that has heard nothing yet: the relay is made ready beside it, up to its hi, and taken when that is

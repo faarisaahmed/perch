@@ -35,6 +35,9 @@ export const QUIET_MS = 800;
 export const QUIET_AGAIN_MS = 300;
 export const HANDOVER_MS = 1500;
 export const HANDOVER_AGAIN_MS = 1000;
+// ...and this long where there is no relay to go by instead: longer, as giving up is the end of it, but not the 16 s until the
+// browser gives up by itself, with nothing on the screen to say why (a friend's phone, 22 December 2026).
+export const SILENT_ALONE_MS = 8000;
 const SILENT_CHECKS = 5; // fewer sent than this says nothing yet
 
 // Nothing at all has come back, neither checks nor the encrypted link, though enough checks went out. False where the

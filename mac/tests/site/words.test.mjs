@@ -229,3 +229,13 @@ test('stats: readStats, summarize, linkQuality and the panel lines', () => {
   assert.equal(lines.Decoder, 'VideoToolbox');
   assert.equal(Object.fromEntries(statsLines(summarize(null, readStats(new Map()))))['Round trip'], '–');
 });
+
+test('no direct way, and no relay to go around it: said so, and whose the relay under the page isn\u2019t', () => {
+  // A friend's PC without a relay, its page opened from someone else's (22 December 2026): "try another network" was all it said.
+  const own = messageFor({ kind: 'webrtc', noRelay: true }, 'passkey');
+  assert.match(own.body, /Mac has no relay/);
+  assert.match(own.body, /Set up a relay/);
+  assert.doesNotMatch(own.body, /somebody/);
+  assert.match(messageFor({ kind: 'webrtc', noRelay: true, othersRelay: true }, 'backup').body, /one computer only/);
+  assert.doesNotMatch(messageFor({ kind: 'webrtc' }, 'passkey').body, /has no relay/, 'it has one, and that failed too');
+});

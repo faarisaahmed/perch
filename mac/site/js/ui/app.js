@@ -411,6 +411,8 @@ async function runSession(app, { spare: ready = null, ...target }) {
       app.log('the direct connection failed: trying the Mac’s Worker relay');
       return runSession(app, { ...target, transport: 'relay', quick: null, spare });
     }
+    // Nothing to fall back on: say so, and that a relay serving this page isn't this computer's for it (messages.js).
+    if (e.kind === 'webrtc' && conn.noRelay && route !== 'guest') { e.noRelay = true; e.othersRelay = !!own; }
     if (e.kind === 'cancelled') return showHome(app);
     if (e.kind === 'use-backup') return showPairChoice(app, target, e.name);
     if (retryLater(app, target, e)) return;

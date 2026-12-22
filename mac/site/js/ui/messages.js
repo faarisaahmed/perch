@@ -190,7 +190,7 @@ export function timeoutMessage(route, brokers) {
 }
 
 // Problems found on this side, by PerchError kind (ui/connection.js).
-export function failureMessage(kind, { route, detail, brokers } = {}) {
+export function failureMessage(kind, { route, detail, brokers, noRelay, othersRelay } = {}) {
   switch (kind) {
     case 'timeout':
       return { ...timeoutMessage(route, brokers), test: true };
@@ -199,6 +199,12 @@ export function failureMessage(kind, { route, detail, brokers } = {}) {
         'Perch uses free public message services to find your Mac, and none of them could be reached. Check this device ' +
         'is online. Some school and work networks block them.');
     case 'webrtc':
+      if (noRelay) {
+        return msg("This network blocks the way to your Mac",
+          'Your Mac answered, but this network blocks direct connections to it, and the Mac has no relay to go around that. ' +
+          (othersRelay ? 'This page is on somebody\u2019s relay, but a relay works for one computer only, and this one isn\u2019t your Mac\u2019s. ' : '') +
+          'Set up a relay in Perch\u2019s Setup on the Mac (free, about 5 minutes), or try another network or a VPN.');
+      }
       return msg("Couldn't connect to your Mac",
         'Your Mac answered, but a direct connection couldn\'t be made. Very strict networks (some schools, workplaces ' +
         'and mobile carriers) block it. Try another network, such as your phone\'s hotspot.');
@@ -264,6 +270,7 @@ export function messageFor(err, route) {
     case 'refuse': return refuseMessage(err.reason, { retryAfter: err.retryAfter, route });
     case 'denied': return deniedMessage(err.reason, { retryAfter: err.retryAfter, final: true, route });
     case 'bye': return byeMessage(err.reason);
-    default: return failureMessage(err?.kind, { route, detail: err?.message !== err?.kind ? err?.message : '', brokers: err?.brokers });
+    default: return failureMessage(err?.kind, { route, detail: err?.message !== err?.kind ? err?.message : '', brokers: err?.brokers,
+      noRelay: err?.noRelay, othersRelay: err?.othersRelay });
   }
 }

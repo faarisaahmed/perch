@@ -100,13 +100,22 @@ async function click(page, selector) {
 }
 
 function measure(page, selector) {
-  return evaluate(page, `(() => {
+  return evaluate(page, `(async () => {
     const el = document.querySelector(${q(selector)});
     if (!el) return { missing: true };
     // As an in-page link would: choose the tab it's in, or open the folded setup steps.
     el.dispatchEvent(new CustomEvent('perch:reveal', { bubbles: true }));
     el.scrollIntoView({ block: 'center' });
-    const r = el.getBoundingClientRect();
+    // Where it stays: a row turning up above it (a switch's answer coming in) moved it between the look and the click, which
+    // then missed. The same place for 100 ms on end, for at most 2 s.
+    let r = el.getBoundingClientRect();
+    for (let still = 0, n = 0; still < 5 && n < 100; n++) {
+      await new Promise(f => setTimeout(f, 20));
+      if (!el.isConnected) break;
+      const now = el.getBoundingClientRect();
+      if (now.top === r.top && now.left === r.left) still++; else { still = 0; el.scrollIntoView({ block: 'center' }); }
+      r = el.getBoundingClientRect();
+    }
     if (!r.width || !r.height) return { hidden: true };
     const x = r.left + r.width / 2, y = r.top + r.height / 2;
     const top = document.elementFromPoint(x, y);

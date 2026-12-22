@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS } from '../../site/js/ui/deadpath.js';
+import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS, SILENT_ALONE_MS } from '../../site/js/ui/deadpath.js';
 import { Connection } from '../../site/js/ui/connection.js';
 
 const pair = o => ({ type: 'candidate-pair', state: 'in-progress', nominated: false, ...o });
@@ -169,4 +169,21 @@ test('on the computer\'s own network, silence ends the direct attempt after 2.5 
   assert.ok(silent.ms >= SILENT_MS - 50 && silent.ms < SILENT_MS + 500, `${silent.ms} ms`);
   assert.ok(answered.ms >= 4950, `${answered.ms} ms`);
   assert.ok(told.length >= 2 && told.every(d => d === true));
+});
+
+test('no relay to go by: a silent direct path is over after 8 s, one that answers is not', async () => {
+  const run = stats => {
+    const conn = new Connection({ route: 'backup', brokers: [], log: () => {} });
+    conn.pc = statsPc(stats);
+    const t0 = Date.now(), ended = conn.failed.catch(e => ({ kind: e.kind, ms: Date.now() - t0 }));
+    conn._watchAlone();
+    return { conn, ended };
+  };
+  const silent = run([pair({ requestsSent: 90, responsesReceived: 0, requestsReceived: 0 })]);
+  const answered = run([pair({ requestsSent: 90, responsesReceived: 1, requestsReceived: 0 })]);
+  const r = await silent.ended;
+  assert.equal(r.kind, 'webrtc');
+  assert.ok(r.ms >= SILENT_ALONE_MS - 50 && r.ms < SILENT_ALONE_MS + 800, `after ${r.ms} ms`);
+  assert.equal(answered.conn.closed, false);
+  answered.conn.close();
 });
