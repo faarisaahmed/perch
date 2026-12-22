@@ -652,6 +652,7 @@ export class Session {
       const got = n(msg.sndN, 1e6), gaps = n(msg.sndG, 1e4), cuts = n(msg.sndC, 1e4), hold = n(msg.sndH, 1e4);
       parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets${msg.sndW === true ? ', decoded by the page' : ''}${gaps ? `, ran out ${gaps}×` : ''}${cuts ? `, ${cuts} shortened` : ''}${hold ? `, ${hold} ms kept waiting` : ''})` : ''}`);
     }
+    if (typeof msg.page === 'string' && /^[0-9a-f]{8,16}$/.test(msg.page)) parts.push(`page ${msg.page.slice(0, 8)}`);
     this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
   }
 

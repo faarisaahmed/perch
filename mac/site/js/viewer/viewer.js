@@ -51,6 +51,8 @@ const PASTE_WAIT_MS = 400;               // after ⌘V, how long the browser's p
 // How long "Tap for sound" shows at the start of a visit when sound is switched off.
 const MUTED_HINT_MS = 5000;
 
+const pageBuild = () => globalThis.document?.querySelector?.('meta[name="perch-build"]')?.content;
+
 export class Viewer {
   constructor({ root, session, hi, ready, prefs, env, apple, touchFirst, log = () => {}, onLeave, onReconnect, onHome }) {
     Object.assign(this, { root, session, hi, ready, prefs, env, apple, touchFirst, log, onLeave, onReconnect, onHome });
@@ -858,7 +860,8 @@ export class Viewer {
     if (snap.t - this.seenFrom.t < SEEN_EVERY_MS) return;
     const report = seenReport(this.seenFrom, snap, { pingMs: this.pingMs });
     this.seenFrom = snap;
-    if (report) { this.session.send({ ...report, ...this.legs, ...this._soundState() }); this.legs = null; }
+    // (The first one also says which version of the page this is: a tab left open keeps the one it was loaded with.)
+    if (report) { this.session.send({ ...report, ...this.legs, ...this._soundState(), ...(this.pageSaid ? {} : { page: pageBuild() }) }); this.legs = null; this.pageSaid = true; }
   }
 
   // For the report: whether sound over the relay is heard here ('on', 'paused' by the browser until a tap, 'none': no
