@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '3c2199ac9168a8ed',
+    'version': 'e6f0fedc86502498',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -47,7 +47,7 @@ const PAGES = {
       'js/shared/cipher.js': 'fd8d8723d7950af1',
       'js/shared/proto.js': 'ab48d9418b706c62',
       'js/shared/relay.js': '96664e385e30aa91',
-      'js/ui/relaymedia.js': 'c86cfdf95182fa5c',
+      'js/ui/relaymedia.js': '18454e6a0a14fec0',
       'js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
       'js/ui/deadpath.js': '48ab72fc0deaf5d3',
       'js/shared/route.js': 'c3be82b2747bf4e7',
@@ -87,7 +87,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '63146b6f8852478b',
+    'version': '84054ddc912642a1',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -118,7 +118,7 @@ const PAGES = {
       'windows/js/shared/proto.js': 'ab48d9418b706c62',
       'windows/js/viewer/dock.js': '9231e381e3eb153c',
       'windows/js/shared/relay.js': '96664e385e30aa91',
-      'windows/js/ui/relaymedia.js': '97e8d1048a2481c8',
+      'windows/js/ui/relaymedia.js': '4ce6e539db934b5b',
       'windows/js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
       'windows/js/ui/deadpath.js': '48ab72fc0deaf5d3',
       'windows/js/shared/route.js': 'c3be82b2747bf4e7',

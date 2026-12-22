@@ -57,6 +57,13 @@ test('a link that holds the sound up again and again: more is kept waiting, and 
   assert.ok(r.a.hold > 0.1 && r.a.hold <= 0.15, `kept waiting: ${r.a.hold}`);
 });
 
+test('longer hold-ups are waited for only where they come often', () => {
+  const often = play(120, every(6, 0.22));
+  assert.ok(often.a.hold > 0.2 && often.a.hold <= 0.25, `kept waiting: ${often.a.hold}`);
+  assert.ok(often.gapsAt.every(t => t < 40), `only at first: ${often.gapsAt}`);
+  assert.equal(play(120, every(25, 0.22)).a.hold, 0.15, 'twice a minute: no more than 150 ms');
+});
+
 test('one hold-up alone changes nothing, and a minute after the last the sound is as close as ever', () => {
   assert.equal(play(30, due => (due > 10 && due < 10.12 ? 10.12 : due)).a.hold, 0.05);
   const r = play(200, due => (due < 60 ? every(5, 0.12)(due) : due));

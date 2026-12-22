@@ -32,6 +32,9 @@ const AUDIO_CUT_EVERY_S = 0.1;
 // times every 20 s, on a link otherwise fine, and as often again was shortened back to where it would run out next (host.log,
 // 22 December 2026). A longer hold-up than AUDIO_PAUSE_S says nothing: nothing was playing, or no cushion covers it.
 const AUDIO_MOST_SPARE_S = 0.15;
+// ...and past that, up to this, for hold-ups that long OFTEN times a minute: sound a quarter of a second late is bad, sound
+// with a hole every few seconds is worse.
+const AUDIO_OFTEN_SPARE_S = 0.25, OFTEN = 4;
 const AUDIO_LEARN_S = 60;
 const AUDIO_PAUSE_S = 0.4;
 
@@ -331,10 +334,15 @@ export class RelayMedia {
   _learnHold(a, now, secs) {
     if (now - a.cameAt < 0.005) { a.brought += secs; return; }
     const late = now - a.cameAt - a.brought;
-    if (late > 0.01 && late < AUDIO_PAUSE_S) a.lates.push([now, late]);
-    a.lates = a.lates.filter(l => now - l[0] < AUDIO_LEARN_S);
-    const second = a.lates.map(l => l[1]).sort((x, y) => y - x)[1] ?? 0;
-    a.hold = Math.min(AUDIO_MOST_SPARE_S, Math.max(AUDIO_SPARE_S, second + 0.02)); // (one shortening takes up to 10 ms)
+    const spare = 0.02; // one shortening takes up to 10 ms
+    let changed = false;
+    while (a.lates.length && now - a.lates[0][0] >= AUDIO_LEARN_S) { a.lates.shift(); changed = true; }
+    // (Those AUDIO_SPARE_S covers anyway aren't noted: this runs for every packet.)
+    if (late + spare > AUDIO_SPARE_S && late < AUDIO_PAUSE_S) { a.lates.push([now, late]); changed = true; }
+    if (changed) {
+      const longest = a.lates.map(l => l[1]).sort((x, y) => y - x), need = n => (longest[n - 1] ?? 0) + spare;
+      a.hold = Math.max(AUDIO_SPARE_S, Math.min(AUDIO_MOST_SPARE_S, need(2)), Math.min(AUDIO_OFTEN_SPARE_S, need(OFTEN)));
+    }
     a.cameAt = now;
     a.brought = secs;
   }
@@ -351,7 +359,7 @@ export class RelayMedia {
         if (a.playAt) a.gaps = (a.gaps ?? 0) + 1;
         a.playAt = now + AUDIO_LEAD_S;
         a.least = Infinity; a.since = now; a.spare = 0;
-      } else if (ahead > AUDIO_MAX_LAG_S) {
+      } else if (ahead > Math.max(AUDIO_MAX_LAG_S, a.hold + 0.15)) {
         // The next of what waits is still played, as much as is kept anyway; the rest is stopped, not left to play under
         // the new sound.
         const kept = a.waiting.filter(s => s.at <= now || s.end <= now + a.hold);
