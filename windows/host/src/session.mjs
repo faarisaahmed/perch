@@ -198,6 +198,7 @@ export class Session {
 
   async _onControlOpen() {
     if (this.state !== 'connecting') return;
+    this.linkedAt = this.now();
     const nonce = randomBytes(32);
     this.bind = await bindingHash(new Uint8Array(nonce), this.peer.offerSdp, this.peer.answerSdp);
     if (this.state !== 'connecting') return;
@@ -460,7 +461,8 @@ export class Session {
     this.store.activity(this.guest ? 'guest' : 'sign-in', this.guest ? `A guest started watching: ${this.label}` : `Signed in with ${how}: ${who}`);
     this.log?.info(`signed in (${this.route})`);
     const path = this.peer.route?.();
-    if (path) this.log?.info(`route: ${ROUTE_WORDS[path.kind].toLowerCase()} (${path.local} ↔ ${path.remote})`);
+    if (path) this.log?.info(`route: ${ROUTE_WORDS[path.kind].toLowerCase()} (${path.local} ↔ ${path.remote})` +
+      `${this.linkedAt ? `, up ${((this.linkedAt - this.createdAt) / 1000).toFixed(1)} s after the hello` : ''}`);
     // Which H.264 profile this viewer agreed to, known before the PC is asked for a picture (the Worker relay has no
     // such agreement: Baseline there).
     this.videoProfile = this.peer.videoProfile === 'high' ? 'high' : 'baseline';

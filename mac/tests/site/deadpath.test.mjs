@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { noReplyYet, NO_REPLY_MS, NO_REPLY_AGAIN_MS } from '../../site/js/ui/deadpath.js';
+import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS } from '../../site/js/ui/deadpath.js';
 import { Connection } from '../../site/js/ui/connection.js';
 
 const pair = o => ({ type: 'candidate-pair', state: 'in-progress', nominated: false, ...o });
@@ -32,7 +32,7 @@ function statsPc(stats) {
   return { closed: false, async getStats() { return report(...stats); }, close() { this.closed = true; } };
 }
 
-test('a direct attempt that hears nothing back goes by the Worker relay after 5 s, not the 16–20 s of before', async () => {
+test('checks answered but nothing after them: by the Worker relay after 5 s, not the 16–20 s of before', async () => {
   // Real reconnect (host.log, 12 December 2026): two direct attempts after a Wi-Fi blink, 18 s and 16 s each, before
   // the relay; the third, by the relay, signed in in 0.6 s.
   assert.equal(NO_REPLY_MS, 5000);
@@ -45,7 +45,9 @@ test('a direct attempt that hears nothing back goes by the Worker relay after 5 
     if (conn.via !== 'relay' && conn.relayOffer && conn.transport === 'auto' && !conn.near) conn._watchForReply();
     return { conn, hi };
   };
-  const dead = run([pair({ requestsSent: 60, responsesReceived: 0, requestsReceived: 0 })]);
+  // Checks get through, the encrypted link doesn't: unclear until NO_REPLY_MS.
+  const dead = run([{ type: 'transport', iceState: 'connected', dtlsState: 'connecting', bytesReceived: 0 },
+    pair({ state: 'succeeded', requestsSent: 60, responsesReceived: 40, requestsReceived: 3 })]);
   const slow = run([pair({ requestsSent: 60, responsesReceived: 2, requestsReceived: 1 })]);
   const unknown = run([pair({})]);
   const r = await dead.hi;
@@ -96,18 +98,18 @@ test('where the last direct attempt from here heard nothing back too, the next g
   const again = run(silent, true);
   const slow = run([pair({ requestsSent: 60, responsesReceived: 2, requestsReceived: 1 })], true);
   const r = await again.hi;
-  t.diagnostic(`silent again: by the relay after ${r.ms} ms (first time: ${NO_REPLY_MS} ms)`);
+  t.diagnostic(`silent again: by the relay after ${r.ms} ms (first time: ${SILENT_MS} ms)`);
   assert.equal(r.kind, 'webrtc');
   assert.ok(r.ms >= NO_REPLY_AGAIN_MS - 50 && r.ms < NO_REPLY_AGAIN_MS + 500, `gave up after ${r.ms} ms`);
   assert.deepEqual(told, [true], 'remembered for the next attempt');
   await new Promise(res => setTimeout(res, 100));
   assert.equal(slow.conn.closed, false, 'a path that answers keeps its wait, remembered or not');
   slow.conn.close();
-  // Without the memory: the usual 5 s, and it is set.
+  // Without the memory: SILENT_MS, as not one check was answered, and it is set.
   told.length = 0;
   const first = run(silent, false);
   const r1 = await first.hi;
-  assert.ok(r1.ms >= NO_REPLY_MS - 50, `${r1.ms} ms`);
+  assert.ok(r1.ms >= SILENT_MS - 50 && r1.ms < SILENT_MS + 500, `${r1.ms} ms`);
   assert.deepEqual(told, [true]);
 });
 
@@ -132,4 +134,39 @@ test('on the computer\'s own network too: 2 s for the hi where the last direct a
   const first = await near(false);
   assert.ok(first.ms >= 4950, `the first time the usual 5 s: ${first.ms} ms`);
   assert.deepEqual(told, [true], 'and remembered');
+});
+
+test('silent so far: only when plenty of checks went out and nothing at all came back', () => {
+  const link = o => ({ type: 'transport', dtlsState: 'new', bytesReceived: 0, ...o });
+  const quiet = { responsesReceived: 0, requestsReceived: 0 };
+  assert.equal(silentSoFar(report(link(), pair({ requestsSent: 30, ...quiet }), pair({ requestsSent: 28, ...quiet }))), true);
+  assert.equal(silentSoFar(report(pair({ requestsSent: 30, ...quiet }))), true, 'a browser with no transport stats');
+  assert.equal(silentSoFar(report(link(), pair({ requestsSent: 2, ...quiet }))), false, 'too few sent to tell');
+  assert.equal(silentSoFar(report(link(), pair({ requestsSent: 30, ...quiet }), pair({ requestsSent: 9, responsesReceived: 1, requestsReceived: 0 }))), false,
+    'one check was answered');
+  assert.equal(silentSoFar(report(link(), pair({ requestsSent: 30, responsesReceived: 0, requestsReceived: 1 }))), false, 'the computer gets through to here');
+  assert.equal(silentSoFar(report(link({ dtlsState: 'connected' }), pair({ requestsSent: 30, ...quiet }))), false);
+  assert.equal(silentSoFar(report(link())), false, 'stats that don\'t count checks: the longer wait');
+  assert.equal(silentSoFar(null), false);
+});
+
+test('on the computer\'s own network, silence ends the direct attempt after 2.5 s; checks answered keep the 5 s', async () => {
+  const told = [];
+  const near = async stats => {
+    const conn = new Connection({ route: 'backup', brokers: [], log: () => {}, onDirect: d => told.push(d) });
+    conn.near = true;
+    conn.relayOffer = 'offer';
+    conn.pc = statsPc(stats);
+    const t0 = Date.now();
+    conn._watchForReply();
+    const r = await conn._awaitHi().then(() => 'hi', e => ({ kind: e.kind, ms: Date.now() - t0 }));
+    conn.close();
+    return r;
+  };
+  const [silent, answered] = await Promise.all([near([pair({ requestsSent: 60, responsesReceived: 0, requestsReceived: 0 })]),
+    near([pair({ requestsSent: 60, responsesReceived: 2, requestsReceived: 1 })])]);
+  assert.equal(silent.kind, 'webrtc');
+  assert.ok(silent.ms >= SILENT_MS - 50 && silent.ms < SILENT_MS + 500, `${silent.ms} ms`);
+  assert.ok(answered.ms >= 4950, `${answered.ms} ms`);
+  assert.ok(told.length >= 2 && told.every(d => d === true));
 });

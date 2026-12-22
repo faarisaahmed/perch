@@ -21,7 +21,7 @@ import { RelayMedia, relayMediaSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
-import { noReplyYet, NO_REPLY_MS, NO_REPLY_AGAIN_MS } from './deadpath.js';
+import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS } from './deadpath.js';
 import { candidatesOf, familyFits, familyOf, reachableFamilies, selectedRoute } from '../shared/route.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
@@ -283,7 +283,7 @@ export class Connection {
     else this._closeEarlyRelay();
 
     this.onStage('checking');
-    if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto' && !this.near) this._watchForReply();
+    if (this.via !== 'relay' && this.relayOffer && this.transport === 'auto') this._watchForReply();
     const hi = await this._awaitHi();
     // A direct connection over the internet worked: the next attempt from here gets the usual wait again. One on the
     // Mac's own network says nothing about the next one away from it.
@@ -727,20 +727,22 @@ export class Connection {
     }
   }
 
-  // A direct attempt that hears nothing back at all (deadpath.js) goes by the Mac's Worker relay after NO_REPLY_MS,
-  // not after the 16–20 s the browser (or the wait for the hi) takes to give up.
+  // A direct attempt that hears nothing back goes by the Mac's Worker relay after NO_REPLY_MS, or after SILENT_MS where
+  // not even a check was answered (deadpath.js), not after the 16–20 s the browser (or the wait for the hi) takes to
+  // give up. On the Mac's own network only the second: _awaitHi has its own, shorter wait there.
   _watchForReply() {
     const pc = this.pc;
-    const wait = this.deadBefore ? NO_REPLY_AGAIN_MS : NO_REPLY_MS;
-    setTimeout(async () => {
+    const look = (wait, dead) => setTimeout(async () => {
       if (this.closed || this.pc !== pc || !pc) return;
       let stats;
       try { stats = await pc.getStats(); } catch { return; }
-      if (this.closed || this.pc !== pc || noReplyYet(stats) !== true) return;
+      if (this.closed || this.pc !== pc || !dead(stats)) return;
       this.log(`no reply to any direct connection check in ${wait / 1000} s: trying the Mac’s Worker relay`);
       this.onDirect(true);
       this._shutdown(new PerchError('webrtc', { message: 'no reply to direct connection checks' }));
     }, wait);
+    if (!this.deadBefore) look(SILENT_MS, silentSoFar);
+    if (!this.near) look(this.deadBefore ? NO_REPLY_AGAIN_MS : NO_REPLY_MS, stats => noReplyYet(stats) === true);
   }
 
   _linkState(state) {

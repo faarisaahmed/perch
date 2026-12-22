@@ -20,6 +20,25 @@ export const NO_REPLY_MS = 5000; // after the answer went: ample for a path that
 // relay). A path that works has answered well within it: the e2e test's slow path (150 ms each way, 60 ms jitter) is up
 // in under a second (tests/e2e/relay.test.mjs). Cleared by the next direct connection that works.
 export const NO_REPLY_AGAIN_MS = 2000;
+// ...and this long, the first time too, where nothing has come back by any count: no answer to a single check, and no
+// check from the computer either (silentSoFar). NO_REPLY_MS is for the unclear cases, such as checks that get through
+// with the encrypted link still to come. Perch host.log, 22 December 2026: a first direct attempt on a new network, 5 s
+// of silence, then the relay in a fraction of a second. By now a browser has sent dozens of checks.
+export const SILENT_MS = 2500;
+const SILENT_CHECKS = 5; // fewer sent than this says nothing yet
+
+// Nothing at all has come back, neither checks nor the encrypted link, though enough checks went out. False where the
+// stats don't say.
+export function silentSoFar(stats) {
+  if (noReplyYet(stats) !== true) return false;
+  let sent = 0;
+  for (const s of stats.values()) {
+    if (s?.type !== 'candidate-pair') continue;
+    if (s.responsesReceived > 0 || s.requestsReceived > 0 || s.state === 'succeeded') return false;
+    if (typeof s.requestsSent === 'number' && typeof s.responsesReceived === 'number') sent += s.requestsSent;
+  }
+  return sent >= SILENT_CHECKS;
+}
 
 export function noReplyYet(stats) {
   let sent = 0, heard = 0, told = false, link = null;

@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '314ad1511623e574',
+    'version': '771fec26f963c0de',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -29,7 +29,7 @@ const PAGES = {
       'js/ui/prefs.js': 'bf420b6c7dc5cc13',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '088cb3159ff28633',
-      'js/ui/connection.js': '00c937b41c045f8a',
+      'js/ui/connection.js': '7284fbbcadcf74f2',
       'js/ui/nearby.js': '5fe2dd63d3a473e1',
       'js/ui/signin.js': '135db4dc45a0ab86',
       'js/ui/screens.js': '72df2b93f63866f8',
@@ -48,7 +48,7 @@ const PAGES = {
       'js/shared/relay.js': '96664e385e30aa91',
       'js/ui/relaymedia.js': '1016141e4bc0a71a',
       'js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
-      'js/ui/deadpath.js': '65dc4b11d33a9949',
+      'js/ui/deadpath.js': '810e63c79411037b',
       'js/shared/route.js': 'c3be82b2747bf4e7',
       'js/shared/bind.js': '3fa2012930058b3f',
       'js/viewer/lastview.js': '81317eb2f8bb8520',
@@ -86,7 +86,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '001f6f55077cabbb',
+    'version': '35fd11e812dd3945',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -98,7 +98,7 @@ const PAGES = {
       'windows/js/ui/prefs.js': 'caefae42e1d25df9',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '3e8827b03eb58e51',
-      'windows/js/ui/connection.js': '0a8f3fd29c1b8cdb',
+      'windows/js/ui/connection.js': '0417ff8a442bf638',
       'windows/js/ui/nearby.js': '5fe2dd63d3a473e1',
       'windows/js/ui/signin.js': '5a9bf865c44673a4',
       'windows/js/ui/screens.js': 'a9d5043b1d9b393c',
@@ -118,7 +118,7 @@ const PAGES = {
       'windows/js/shared/relay.js': '96664e385e30aa91',
       'windows/js/ui/relaymedia.js': '9aae4bc1bcc52b0d',
       'windows/js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
-      'windows/js/ui/deadpath.js': '65dc4b11d33a9949',
+      'windows/js/ui/deadpath.js': '810e63c79411037b',
       'windows/js/shared/route.js': 'c3be82b2747bf4e7',
       'windows/js/shared/bind.js': '3fa2012930058b3f',
       'windows/js/viewer/lastview.js': '81317eb2f8bb8520',

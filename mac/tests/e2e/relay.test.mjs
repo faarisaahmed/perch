@@ -365,7 +365,8 @@ test('saving the relay made its address one of this Mac\u2019s sign-in sites, an
 
 // A Mac with its own relay, whose every packet goes through a pretend link (PERCH_TEST_NETEM): the backup sign-in
 // (as on a Chromebook, without the 6-digit code), timed from the password to the picture, and the way it went.
-async function signInThrough(netem, name) {
+// `script` runs in the page before its own.
+async function signInThrough(netem, name, script = '') {
   const ownRelay = await startRelay();
   const mac = await startHost({
     broker: stack.broker.url, origin: `http://localhost:${stack.port}`, rpId: 'localhost', site: `${stack.base}connect.html`,
@@ -383,7 +384,9 @@ async function signInThrough(netem, name) {
     await mac.call('backupRegisterFinish', registrationRecord);
     await mac.call('updateSettings', { codeWithBackup: false });
     const { macName } = await mac.call('state');
-    const page = await openPage(stack, `${stack.base}connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}`, { name });
+    const page = await openPage(stack, null, { name });
+    if (script) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+    await page.goto(`${stack.base}connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}`);
     await page.waitScreen('home');
     await page.click('#btnBackup');
     await page.waitScreen('backup');
@@ -429,6 +432,26 @@ test('a direct path that hears nothing back: by the relay in about 5 s, not 20',
   t.diagnostic(`the direct attempt ended: ${JSON.stringify(r.gaveUp)}`);
   assert.equal(r.gaveUp?.reason, 'cancelled', 'ended because the page said so');
   assert.ok(r.gaveUp.s < 10, `${r.gaveUp.s} s after its hello`);
+});
+
+// The commoner one (host.log, 22 December 2026, a new network: 5 s of silence, then the relay): not even the checks get
+// through, either way. Here each side is given a wrong port for the other (a high one: Chrome never tries those under
+// 1024). Known for dead after SILENT_MS, 2.5 s, with no memory of an earlier silent one (that has its own 2 s).
+const NOTHING_GETS_THROUGH = `{
+  const wrong = sdp => sdp.replace(/^(a=candidate:\\S+ \\d+ \\S+ \\d+ \\S+) \\d+/gm, '$1 64999');
+  for (const k of Object.keys(localStorage)) if (/prefs/.test(k)) localStorage.removeItem(k);
+  const Real = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = class extends Real {
+    setRemoteDescription(d) { return super.setRemoteDescription({ type: d.type, sdp: wrong(d.sdp) }); }
+    get localDescription() { const d = super.localDescription; return d && { type: d.type, sdp: wrong(d.sdp) }; }
+  };
+}`;
+test('a direct path where nothing at all gets through: by the relay in about 2.5 s, not 5', { skip: skip || !!DEPLOYED }, async (t) => {
+  const r = await signInThrough('', 'silentpath', NOTHING_GETS_THROUGH);
+  t.diagnostic(`silent direct path: ${r.ms} ms from the password to the picture, by the ${r.via}; the direct attempt ended: ${JSON.stringify(r.gaveUp)}`);
+  assert.equal(r.via, 'relay');
+  assert.equal(r.gaveUp?.reason, 'cancelled');
+  assert.ok(r.gaveUp.s >= 2.3 && r.gaveUp.s < 4.5, `${r.gaveUp.s} s after its hello`);
 });
 
 // ...but a slow direct path that works stays direct: 150 ms each way and jitter, the Mac's relay there all the same.
