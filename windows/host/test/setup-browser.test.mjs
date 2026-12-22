@@ -332,6 +332,35 @@ test('Control Center: every flow in a real browser', { skip: !existsSync(CHROME)
     await waitFor(page, `document.querySelector('.view:not([hidden])').id === 'home'`);
   });
 
+  await t.test('unlocking the PC from afar: asked for, refused by Windows, then switched on and off', async () => {
+    const checked = () => evaluate(page, `document.getElementById('setLockScreen').checked`);
+    assert.equal(await text(page, '#lockScreenChip'), 'Off');
+    const real = controller.lockScreen;
+    controller.lockScreen = (on) => { mock.calls.push(['lockScreen', on]); return { ok: true }; };
+    await click(page, '#setLockScreen');
+    await waitFor(page, `document.getElementById('lockScreenChip').textContent === 'Waiting for you'`);
+    assert.deepEqual(mock.callsOf('lockScreen')[0], ['lockScreen', true]);
+    assert.equal(await checked(), true);
+    mock.setApp({ lockScreenError: 'You chose No when Windows asked.' });
+    await waitFor(page, `/chose No/.test(document.getElementById('lockScreenMsg').textContent)`, 'the refusal');
+    assert.equal(await checked(), false, 'the switch went back');
+    // No again: the controller clears the error when asked, and the same one comes back.
+    controller.lockScreen = (on) => { mock.calls.push(['lockScreen', on]); mock.setApp({ lockScreenError: null }); return { ok: true }; };
+    await click(page, '#setLockScreen');
+    await waitFor(page, `document.getElementById('lockScreenChip').textContent === 'Waiting for you'`);
+    mock.setApp({ lockScreenError: 'You chose No when Windows asked.' });
+    await waitFor(page, `document.getElementById('lockScreenChip').textContent === 'Off'`, 'the second refusal');
+    assert.equal(await checked(), false, 'the switch went back again');
+    controller.lockScreen = real;
+    mock.setApp({ lockScreenError: null });
+    await click(page, '#setLockScreen');
+    await waitFor(page, `document.getElementById('lockScreenChip').textContent === 'On'`);
+    assert.match(await text(page, '#lockScreenStatus'), /type your PIN/);
+    await shootAll(page, '02-lock-screen', { scrollTo: '#lockScreenCard' });
+    await click(page, '#setLockScreen');
+    await waitFor(page, `document.getElementById('lockScreenChip').textContent === 'Off'`);
+  });
+
   await t.test('Control admin apps: asked for, refused by Windows, then switched on', async () => {
     assert.equal(await text(page, '#adminChip'), 'Off');
     assert.match(await text(page, '#adminCard'), /Task Manager/);
@@ -659,6 +688,24 @@ test('Control Center: every flow in a real browser', { skip: !existsSync(CHROME)
     }
     // But it was shown once, from Roost's suggestion, which is fine: that came from the PC.
     assert.ok(mock.callsOf('suggestPassword').length >= 1);
+  });
+
+  await t.test('backup sign-in: the launcher file has the name filled in', async () => {
+    // Shown once backup sign-in is on; the file is made when the link is pressed (lib/launcher.js).
+    await waitFor(page, `!document.getElementById('launcherRow').hidden`);
+    assert.equal(await visible(page, '#launcherRelayNote'), false, 'no relay, so no word about one');
+    // The file's text, read from the Blob the page makes (fetching its blob: address would break Setup's own CSP).
+    await evaluate(page, `(() => { const make = URL.createObjectURL; URL.createObjectURL = b => { window.__launcher = b; return make(b); }; })()`);
+    await evaluate(page, `document.getElementById('launcherBtn').click()`);
+    await waitFor(page, `document.getElementById('launcherBtn').href.startsWith('blob:')`);
+    assert.equal(await evaluate(page, `document.getElementById('launcherBtn').download`), 'Roost - amber-otter-4821.html');
+    const html = await evaluate(page, `window.__launcher.text()`);
+    assert.ok(html.includes('const target = "https://just-rice.github.io/perch/windows/connect.html#mac=amber-otter-4821";'), 'the launcher opens the official site with the name');
+    assert.match(html, /<title>Roost · amber-otter-4821<\/title>/);
+    assert.doesNotMatch(html, /relay=/);
+    // And the relay's Deploy to Cloudflare button points at the relay folder of this repository.
+    assert.equal(await evaluate(page, `document.getElementById('workerRelayDeploy').href`),
+      'https://deploy.workers.cloudflare.com/?url=https://github.com/Just-Rice/perch/tree/main/core/relay');
   });
 
   await t.test('backup sign-in: on/off, a refusal, and removing it', async () => {

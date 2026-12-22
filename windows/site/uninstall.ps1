@@ -3,7 +3,8 @@
 #   irm https://just-rice.github.io/perch/windows/uninstall.ps1 | iex
 #
 # What it does, in order:
-#   1. closes Roost if it's running from its install folder;
+#   1. closes Roost if it's running from its install folder, and removes its lock screen helper if it was turned on
+#      (a Windows service: Windows asks for an administrator);
 #   2. stops it starting with Windows: removes the "Roost" value from the HKCU Run key, and the scheduled task
 #      \Roost\Roost that "Control admin apps" uses (that task runs as administrator, so Windows may only let an
 #      administrator remove it: if so, this says how);
@@ -14,7 +15,7 @@
 #
 # Your paired devices stop working with this PC. Their passkeys stay in the password manager of each device (and
 # Roost's entry in your authenticator app, if you added one) until you delete them there.
-# Never needs administrator rights, except for removing that one scheduled task. Uses only built-in cmdlets.
+# Never needs administrator rights, except for removing that service and that scheduled task. Uses only built-in cmdlets.
 #
 # Options: -KeepData (keep %LOCALAPPDATA%\Roost without asking), -Yes (delete it without asking), -Dir <folder>
 # (Roost was installed with install.ps1 -Dir). To pass them, run it as a script block:
@@ -100,6 +101,22 @@ function Uninstall-Roost {
       }
       if (-not (Wait-RoostExit $dest 5)) {
         Warn "Couldn't close Roost: it runs as administrator. Quit it from its tray icon, then run this again."
+        $problems++
+      }
+    }
+
+    # The lock screen helper is a Windows service: only an administrator can remove it, and Roost itself knows how.
+    if (Get-Service -Name 'RoostLockScreen' -ErrorAction SilentlyContinue) {
+      try {
+        $p = Start-Process -FilePath (Join-Path $dest 'roost.exe') -ArgumentList '--lock-screen', 'remove' -Verb RunAs -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw 'it answered with an error' }
+      } catch {
+        Warn "Roost's lock screen helper is still there: $($_.Exception.Message). To remove it, open PowerShell with"
+        Warn '"Run as administrator" and run:'
+        Warn ''
+        Warn '    sc.exe stop RoostLockScreen; sc.exe delete RoostLockScreen; Start-Sleep 2'
+        Warn '    Remove-Item -Recurse "$env:ProgramFiles\Roost"'
+        Warn ''
         $problems++
       }
     }

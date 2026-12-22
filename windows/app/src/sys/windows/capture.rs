@@ -17,7 +17,19 @@ use windows::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop
 use windows::Win32::UI::WindowsAndMessaging::{DrawIconEx, GetCursorInfo, GetIconInfo, GetSystemMetrics, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HCURSOR, ICONINFO, SM_CXCURSOR};
 
 pub fn source(d: &DisplayInfo) -> Result<Box<dyn VideoSource>, String> {
+    // Only the owner's lock screen helper, where they have it, can show a locked PC.
+    if super::locked::locked() && super::locked::installed() {
+        return Ok(match super::locked::LockScreen::new(d) {
+            Ok(s) => { crate::info!("showing the lock screen"); Box::new(s) }
+            Err(e) => Box::new(super::locked::NotYet::new(e)),
+        });
+    }
     follow_input_desktop();
+    source_here(d)
+}
+
+/// Pictures of the desktop this thread is on.
+pub fn source_here(d: &DisplayInfo) -> Result<Box<dyn VideoSource>, String> {
     let (device, rect) = screens::device_name(d.id).ok_or("That display is no longer connected.")?;
     match Duplication::new(&device, rect) {
         Ok(s) => { *FALLBACK_SAID.lock().unwrap_or_else(|e| e.into_inner()) = None; Ok(Box::new(s)) }

@@ -200,3 +200,7 @@ form input[type=text]:focus, form input[type=password]:focus { outline: none; bo
 form .otp input.code, form .otp input.code:focus, form .otp input.code:focus-visible {
   border: 0; background: transparent; box-shadow: none; outline: none; min-height: 0; padding: 0;
 }
+
+/* "Test from this device", under a message about not reaching the computer */
+.test-result { margin: 12px 0; max-width: 40em; padding: 10px 14px; border-radius: 10px; background: var(--surface-2, rgba(127,127,127,.12)); font-size: .95rem; }
+.test-result[hidden] { display: none; }

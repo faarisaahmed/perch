@@ -608,6 +608,12 @@
             turned back into the password. So Roost can't show it to you again: save it in your password manager or write
             it down.</p>
         </form>
+        <div class="launcher-row" id="launcherRow" hidden>
+          <p class="small"><b>Launcher file.</b> For a computer that can't use passkeys, such as a school Chromebook: a file
+            that opens Roost in an about:blank tab with this PC's name filled in<span id="launcherRelayNote"> and its relay
+            named, so it finds this PC on strict networks too</span>. Keep it on that computer and open it to sign in.</p>
+          <a class="btn" id="launcherBtn" href="#" download>Download a launcher</a>
+        </div>
         <p class="msg ok" id="backupOk" role="status" hidden></p>
         <p class="msg bad" id="backupError" role="alert" hidden></p>
         <div class="confirm-host card-foot" id="backupRemoveHost" hidden>
@@ -681,7 +687,7 @@
         <h2>School or office Wi-Fi</h2>
         <p class="muted">Some networks block direct connections. A relay passes the connection through Cloudflare instead,
           over the same route as ordinary websites. It only carries encrypted data: it can't see your screen. Set up either
-          one, or both: the TURN relay is tried first.</p>
+          one, or both: the Worker relay is the easier one to set up, and with both the TURN relay is tried first.</p>
       </div>
 
       <!-- TURN relay -->
@@ -738,30 +744,39 @@
           <span class="chip status" id="workerRelayChip" data-tone="neutral">Not set up</span>
         </div>
         <p class="small status-line"><b>Status:</b> <span id="workerRelayStatus">Not set up</span></p>
-        <details id="workerRelayHow" class="disclosure">
-          <summary>How to set up the relay (about 5 minutes, needs Node.js)</summary>
+        <details id="workerRelayHow" class="disclosure" open>
+          <summary>How to set up the relay (about 5 minutes, nothing to install)</summary>
           <ol class="small how">
-            <li>Sign up or sign in at <a href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener">dash.cloudflare.com</a> (a free account is enough).</li>
-            <li>On any computer with <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js</a>, open a terminal
-              (PowerShell on Windows) and run:
-              <pre class="code">git clone https://github.com/Just-Rice/perch
+            <li><a class="btn" id="workerRelayDeploy" href="https://deploy.workers.cloudflare.com/?url=https://github.com/Just-Rice/perch/tree/main/core/relay"
+              target="_blank" rel="noopener">Deploy to Cloudflare</a> opens Cloudflare. Sign in (or make a free account),
+              and connect your GitHub account when it asks: Cloudflare keeps its copy of the relay there.</li>
+            <li>Name the project (for example <i>roost-relay</i>), choose <b>Create and deploy</b>, and wait a minute or two
+              for it to finish.</li>
+            <li>Cloudflare shows the relay's address, such as <i>https://roost-relay.your-name.workers.dev</i>. Paste it
+              below and press <b>Connect</b>.</li>
+          </ol>
+          <details class="small">
+            <summary>Or with Node.js</summary>
+            <p>On any computer with <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js</a>, open a terminal
+              (PowerShell on Windows) and run:</p>
+            <pre class="code">git clone https://github.com/Just-Rice/perch
 cd perch/core/relay
 npx wrangler login
-npx wrangler deploy --name roost-relay</pre></li>
-            <li>Wrangler prints the relay's address, such as <i>https://roost-relay.your-name.workers.dev</i>. Paste it below.</li>
-          </ol>
-          <p class="small muted">The first PC to save a relay becomes its owner; no other PC can use it. For a second PC,
-            deploy another copy under a different name (<i>npx wrangler deploy --name roost-relay-2</i>).</p>
+npx wrangler deploy --name roost-relay</pre>
+            <p>Wrangler prints the relay's address. Paste it below.</p>
+          </details>
+          <p class="small muted">The first PC to connect a relay becomes its owner; no other PC can use it. For a second PC,
+            deploy another copy under a different name (such as <i>roost-relay-2</i>).</p>
           <p class="small muted">If the Roost website or the public message services are blocked where you are, the relay
-            stands in for both: add its address under <a href="#sitesCard">Sites that can sign in</a>, pair your device on
-            that site once, and sign in at the relay's address from then on.</p>
+            stands in for both: its address is added under <a href="#sitesCard">Sites that can sign in</a> when you connect
+            it, so pair your device on that site once, and sign in at the relay's address from then on.</p>
         </details>
         <form id="workerRelayForm" class="subform" novalidate>
           <label for="workerRelayUrl">Relay address</label>
           <div class="inline">
             <input id="workerRelayUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" autocapitalize="off"
               placeholder="https://roost-relay.your-name.workers.dev">
-            <button type="submit" class="btn primary" id="workerRelaySaveBtn">Check and save</button>
+            <button type="submit" class="btn primary" id="workerRelaySaveBtn">Connect</button>
           </div>
           <p class="small muted">Roost keeps the relay's secret on your PC, encrypted with your Windows account.</p>
         </form>
@@ -845,6 +860,29 @@ npx wrangler deploy --name roost-relay</pre></li>
         <p class="msg bad" id="adminError" role="alert" hidden></p>
       </section>
 
+      <!-- The lock screen helper -->
+      <section class="card" id="lockScreenCard" aria-labelledby="hLockScreen">
+        <div class="card-head">
+          <span class="card-icon" aria-hidden="true"><svg class="i"><use href="#i-lock"/></svg></span>
+          <div>
+            <h2 id="hLockScreen">Unlock this PC from your devices</h2>
+            <p class="muted">Windows hides its lock screen from ordinary apps, so Roost can't show it or type your PIN
+              there. This adds a small Windows service that can.</p>
+          </div>
+          <span class="chip status" id="lockScreenChip" data-tone="neutral">Off</span>
+        </div>
+        <div class="settings">
+          <label class="setting" for="setLockScreen">
+            <span class="setting-text"><b>Show the lock screen and let me type there</b>
+              <span class="muted" id="lockScreenHint">It only works while the PC is locked, and your PIN or password is still
+                needed. Windows asks you once to allow it.</span></span>
+            <input type="checkbox" role="switch" id="setLockScreen" aria-describedby="lockScreenHint">
+          </label>
+        </div>
+        <p class="small muted" id="lockScreenStatus" role="status"></p>
+        <p class="msg bad" id="lockScreenMsg" role="alert" hidden></p>
+      </section>
+
       <!-- Startup and power -->
       <section class="card" id="settingsCard" aria-labelledby="hSettings">
         <div class="card-head">
@@ -903,7 +941,7 @@ npx wrangler deploy --name roost-relay</pre></li>
             <span class="setting-icon" aria-hidden="true"><svg class="i"><use href="#i-lock"/></svg></span>
             <span class="setting-text"><b>Lock your PC when a session ends</b>
               <span class="muted">When you disconnect, Windows goes to its lock screen, so nobody can use what you left open. You then
-                have to unlock it at the PC: Roost can't type on Windows' own PIN screen.</span></span>
+                have to unlock it at the PC, unless "Unlock this PC from your devices" is on.</span></span>
             <input type="checkbox" role="switch" id="setLock" data-setting="lockOnDisconnect">
           </label>
           <div class="setting">

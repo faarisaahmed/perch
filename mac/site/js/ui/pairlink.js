@@ -4,6 +4,7 @@
 //   user handle:  hostId ‖ sigKey [‖ pin]                                                   (docs/PROTOCOL.md)
 import { fromB64url, toB64url } from '../shared/bytes.js';
 import { HOST_ID_BYTES, SIG_KEY_BYTES, PAIR_ID_BYTES, PAIR_SECRET_BYTES } from '../shared/proto.js';
+import { isMacName, normalizeMacName } from '../shared/rendezvous.js';
 
 const PAIR_BYTES = HOST_ID_BYTES + SIG_KEY_BYTES + PAIR_ID_BYTES + PAIR_SECRET_BYTES;
 export const PIN_BYTES = 16;
@@ -65,4 +66,24 @@ export function parseUserHandle(bytes) {
     hostId: bytes.slice(0, HOST_ID_BYTES), sigKey: bytes.slice(HOST_ID_BYTES, base),
     ...(bytes.length > base ? { pin: bytes.slice(base) } : {}),
   };
+}
+
+// What a launcher or a pairing link may say besides the secrets: the computer's name (#mac=) and its Worker relay
+// (#relay=), as in connect.html#mac=jordan-macbook&relay=https%3A%2F%2Fperch-relay.jordan.workers.dev, or after a pairing
+// link's #pair=… part. Neither is a secret, and neither is trusted for anything but where to look: the relay is only a
+// meeting point (everything through it is sealed and checked), and the name only fills in the backup sign-in form.
+// Returns {mac, relay}, each null when missing or not usable; `relayOk` checks a relay address (wsrelay.js relayBase).
+export function parseHints(hash, relayOk = () => false) {
+  const h = String(hash || '').replace(/^#/, '');
+  const out = { mac: null, relay: null };
+  for (const part of h.split('&')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const key = part.slice(0, i);
+    let value;
+    try { value = decodeURIComponent(part.slice(i + 1)).trim(); } catch { continue; }
+    if (key === 'mac' && isMacName(normalizeMacName(value))) out.mac = normalizeMacName(value);
+    if (key === 'relay' && relayOk(value)) out.relay = value;
+  }
+  return out;
 }

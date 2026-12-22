@@ -166,14 +166,34 @@ export function errorMessage(code, text) {
   }
 }
 
+// Nobody answered. Several causes look the same from here, so the message names the likely one first, from what this
+// page saw: `brokers` is the message services it used ([{url, connected}], connection.js), when known. Reaching one
+// or none of several means this network is probably the problem; otherwise it is most likely on the Mac's side.
+export function timeoutMessage(route, brokers) {
+  const all = Array.isArray(brokers) ? brokers.length : 0;
+  const seen = all ? brokers.filter(b => b.connected).length : 0;
+  const network = all > 1 && seen <= 1
+    ? `This network let Perch reach only ${seen} of the ${all} services it uses to find your Mac, so it may be ` +
+      'blocking them. Try another network, such as your phone\'s hotspot, or set up the Worker relay in Perch on the Mac.'
+    : '';
+  if (route === 'backup') {
+    return msg('No Mac answered to that name', network
+      ? `${network} If that isn't it, check the Mac name and that backup sign-in is turned on.`
+      : 'The likely reasons, most likely first: the Mac name is spelled differently (it is at the top of Perch\'s ' +
+        'setup page on the Mac), backup sign-in is turned off on the Mac, or the Mac is asleep, off or not running Perch.',
+    'password');
+  }
+  return msg("Your Mac didn't answer", network
+    ? `${network} If that isn't it, check the Mac is on, awake and running Perch.`
+    : all ? "Check it's on, awake and running Perch. This device reached the services Perch uses, so the problem is " +
+      'most likely on the Mac\'s side.' : "Check it's on, awake and running Perch.");
+}
+
 // Problems found on this side, by PerchError kind (ui/connection.js).
-export function failureMessage(kind, { route, detail } = {}) {
+export function failureMessage(kind, { route, detail, brokers } = {}) {
   switch (kind) {
     case 'timeout':
-      return route === 'backup'
-        ? msg('No Mac answered to that name',
-          'Check the Mac name, and that the Mac is on, awake and running Perch with backup sign-in turned on.', 'password')
-        : msg("Your Mac didn't answer", "Check it's on, awake and running Perch.");
+      return { ...timeoutMessage(route, brokers), test: true };
     case 'brokers':
       return msg("Couldn't reach the internet",
         'Perch uses free public message services to find your Mac, and none of them could be reached. Check this device ' +
@@ -244,6 +264,6 @@ export function messageFor(err, route) {
     case 'refuse': return refuseMessage(err.reason, { retryAfter: err.retryAfter, route });
     case 'denied': return deniedMessage(err.reason, { retryAfter: err.retryAfter, final: true, route });
     case 'bye': return byeMessage(err.reason);
-    default: return failureMessage(err?.kind, { route, detail: err?.message !== err?.kind ? err?.message : '' });
+    default: return failureMessage(err?.kind, { route, detail: err?.message !== err?.kind ? err?.message : '', brokers: err?.brokers });
   }
 }

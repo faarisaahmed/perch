@@ -128,6 +128,14 @@ var
   Code: Integer;
   Data: String;
 begin
+  { The lock screen helper (Setup's "Unlock this PC from your devices") is a Windows service in Program Files: only an
+    administrator can remove it, and roost.exe, which is still there now, knows how. }
+  if (CurUninstallStep = usUninstall) and RegKeyExists(HKEY_LOCAL_MACHINE, 'SYSTEM\CurrentControlSet\Services\RoostLockScreen') then
+    if not (ShellExec('runas', ExpandConstant('{app}\roost.exe'), '--lock-screen remove', '', SW_HIDE,
+        ewWaitUntilTerminated, Code) and (Code = 0)) and (not UninstallSilent) then
+      MsgBox('Roost''s lock screen helper is still on this PC, because Windows needs an administrator to remove it.' + #13#10#13#10 +
+        'To remove it, open PowerShell with "Run as administrator" and run:' + #13#10#13#10 +
+        'sc.exe stop RoostLockScreen; sc.exe delete RoostLockScreen; Start-Sleep 2; Remove-Item -Recurse "$env:ProgramFiles\Roost"', mbError, MB_OK);
   if CurUninstallStep = usPostUninstall then
   begin
     { The task of "Control admin apps": Windows may only let an administrator remove it, so a failure is left. }

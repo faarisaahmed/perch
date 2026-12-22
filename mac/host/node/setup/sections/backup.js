@@ -5,6 +5,9 @@ import { confirmInline } from '../lib/confirm.js';
 import { dateOnly } from '../lib/time.js';
 import { passwordStrength } from '../lib/password.js';
 import { loadOpaque, registerBackupPassword } from '../lib/backup.js';
+import { launcherHtml, launcherFileName } from '../lib/launcher.js';
+
+const OFFICIAL = 'https://just-rice.github.io/perch/connect.html';
 
 export function backup(ctx) {
   const pw = $('backupPw');
@@ -80,9 +83,26 @@ export function backup(ctx) {
     });
   });
 
+  // The launcher file (lib/launcher.js), made when it's asked for, so it always has the current name and relay.
+  const launcher = $('launcherBtn');
+  let launcherUrl = null;
+  launcher.addEventListener('click', (e) => {
+    const st = ctx.state;
+    // The official site (passkeys don't matter here: a launcher's frame can't use them), as the state lists it.
+    const site = (st?.sites ?? []).find(x => x.official) ?? { url: OFFICIAL };
+    if (!st?.macName) { e.preventDefault(); return; }
+    const relay = st.workerRelay?.set && st.workerRelay.url ? st.workerRelay.url : null;
+    if (launcherUrl) URL.revokeObjectURL(launcherUrl);
+    launcherUrl = URL.createObjectURL(new Blob([launcherHtml({ url: site.url, name: st.macName, relay })], { type: 'text/html' }));
+    launcher.href = launcherUrl;
+    launcher.download = launcherFileName(st.macName);
+  });
+
   function render(st) {
     if (!st) return;
     const b = st.backup ?? {};
+    show($('launcherRow'), b.set === true && b.on === true);
+    show($('launcherRelayNote'), !!(st.workerRelay?.set && st.workerRelay.url));
     setText($('backupUser'), st.macName);
     $('backupUsername').value = st.macName ?? '';
     setText($('backupStatus'), b.set ? `Set${b.setAt ? ` on ${dateOnly(b.setAt)}` : ''}` : 'Not set');

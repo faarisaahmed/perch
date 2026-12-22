@@ -36,7 +36,7 @@ async function rig() {
 test('before HELLO the Control Center gets an app object with nothing known yet', async () => {
   const r = await rig();
   assert.deepEqual(r.c.state().app, {
-    os: null, osVersion: null, arch: null, elevated: false, elevatedTask: false, features: null, elevationError: null,
+    os: null, osVersion: null, arch: null, elevated: false, elevatedTask: false, features: null, elevationError: null, lockScreen: false, lockScreenError: null,
   });
   r.done();
 });
@@ -46,7 +46,7 @@ test('the Windows HELLO: system, processor, administrator and features reach the
   r.c.handleHello(WINDOWS_HELLO);
   assert.deepEqual(r.c.state().app, {
     os: 'windows', osVersion: '10.0.22631', arch: 'arm64', elevated: false, elevatedTask: false,
-    features: { curtain: true, encoder: 'Media Foundation (NVIDIA)', elevatedTask: false }, elevationError: null,
+    features: { curtain: true, encoder: 'Media Foundation (NVIDIA)', elevatedTask: false }, elevationError: null, lockScreen: false, lockScreenError: null,
   });
   assert.equal(r.c.state().version, '0.1.0');
   assert.deepEqual(r.c.state().permissions, { screen: true, accessibility: true });
@@ -159,5 +159,22 @@ test('there are no permissions to ask for or reset on Windows', async () => {
   assert.deepEqual(r.sent('request-permission'), []);
   assert.deepEqual(r.sent('reset-permission'), []);
   assert.doesNotMatch(r.lastActivity(), /permission/, 'nothing pretends a permission was reset');
+  r.done();
+});
+
+test('the lock screen helper: what the app says, asked for, refused, on; the viewer hears of it', async () => {
+  const r = await rig();
+  r.c.handleHello({ ...WINDOWS_HELLO, features: { ...WINDOWS_HELLO.features, lockScreen: true } });
+  assert.equal(r.c.state().app.lockScreen, true);
+  r.c.handleHello(WINDOWS_HELLO);
+  assert.equal(r.c.state().app.lockScreen, false, 'off unless the app says so');
+  assert.throws(() => r.c.lockScreen('yes'), /true or false/);
+  r.c.lockScreen(true);
+  assert.equal(r.sent('lock-screen').at(-1).on, true);
+  assert.equal(r.c.state().app.lockScreen, false, 'not before Windows agreed');
+  r.c.handleEvent({ e: 'lock-screen', ok: false, on: false });
+  assert.equal(r.c.state().app.lockScreenError, 'Windows didn’t allow it.');
+  r.c.handleEvent({ e: 'lock-screen', ok: true, on: true });
+  assert.deepEqual([r.c.state().app.lockScreen, r.c.state().app.lockScreenError], [true, null]);
   r.done();
 });

@@ -990,3 +990,8 @@ main.page { padding: 0 16px; }
 @media (max-width: 760px) {
   .step > .btn.quiet { margin-left: -12px; }
 }
+
+/* Backup sign-in: the launcher file (sections/backup.js, lib/launcher.js) */
+.launcher-row { margin: 16px 0 6px; }
+.launcher-row[hidden] { display: none; }
+.launcher-row p { margin: 0 0 10px; max-width: 46em; }

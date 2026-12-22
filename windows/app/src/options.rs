@@ -22,6 +22,8 @@ pub struct Options {
     /// mode), so it doesn't open the Control Center as a launch by hand does.
     pub relaunched: bool,
     pub selftest: bool,
+    /// The lock screen helper's runs: install, remove, service, worker.
+    pub lock_screen: Option<String>,
     /// `--secrets read|write --home <dir>`: the host's DPAPI helper.
     pub secrets: Option<String>,
     pub home: Option<String>,
@@ -48,6 +50,8 @@ pub const USAGE: &str = "usage: roost [--synthetic] [--echo-input] [--no-ui] [--
   --secrets read|write --home <dir>
                           read or write the host's DPAPI-protected secrets (stdout / stdin)
   --unregister-startup    stop Roost starting with Windows and exit (used by the uninstaller)
+  --lock-screen <what>    the lock screen helper (docs/WINDOWS-APP.md): install or remove it as administrator; Windows
+                          itself runs service and worker
   --curtain-check         show the privacy curtain briefly and check it is left out of the picture";
 
 impl Options {
@@ -65,6 +69,7 @@ impl Options {
                 "--allow-system-changes" => o.allow_system_changes = true,
                 "--startup" => o.startup = true,
                 "--selftest" => o.selftest = true,
+                "--lock-screen" => o.lock_screen = it.next(),
                 "--secrets" => o.secrets = it.next(),
                 "--home" => o.home = it.next(),
                 "--unregister-startup" => o.unregister_startup = true,

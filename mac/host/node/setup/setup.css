@@ -348,6 +348,10 @@ input[role=switch]:focus-visible { outline: 3px solid var(--accent); outline-off
 canvas.cipher { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; display: block; }
 main, footer.foot { position: relative; z-index: 1; }
 .card { scroll-margin-top: 84px; }
+/* A heading over a group of cards (Connection › School or office Wi-Fi) */
+.group-head { margin: 26px 4px 10px; scroll-margin-top: 84px; }
+.group-head h2 { margin-bottom: 4px; }
+.group-head p { margin: 0; }
 
 /* --- getting started: the steps fold into one line in the top card once all are done (sections/tabs.js) --- */
 .setup-done { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 12px; padding-top: 12px;
@@ -401,3 +405,8 @@ fieldset.levels legend { font-weight: 650; padding: 0; margin-bottom: 4px; }
 .level input[type=range] { width: 100%; accent-color: var(--accent); }
 .level output { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
 @media (max-width: 600px) { .level { grid-template-columns: minmax(0, 1fr) 3.5em; } .level input[type=range] { grid-column: 1 / -1; grid-row: 2; } }
+
+/* Backup sign-in: the launcher file (sections/backup.js, lib/launcher.js) */
+.launcher-row { margin: 16px 0 6px; }
+.launcher-row[hidden] { display: none; }
+.launcher-row p { margin: 0 0 10px; max-width: 46em; }

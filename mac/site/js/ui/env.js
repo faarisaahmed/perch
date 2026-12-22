@@ -8,6 +8,9 @@ import { BROKERS, ICE_SERVERS, RP_ID } from '../shared/proto.js';
 // none still needs it: a new browser, or a frame whose storage the browser keeps apart from the real site's (Perch
 // inside an about:blank tab opened by a local HTML file, or by another site). Without it such a page tried only the
 // public brokers, and where those are blocked the backup sign-in ended in "No Mac answered to that name".
+// A launcher file made in Setup, and a pairing link from a Mac with a relay, now name the relay themselves
+// (pairlink.js parseHints, used ahead of this). This stays only for launchers made before that, and can go once
+// they are replaced: it is the project owner's relay, which is no use to anyone else's Mac.
 export const OWNER_RELAY = 'https://perch-relay.justrice.workers.dev';
 
 export function pageEnv(loc = globalThis.location) {

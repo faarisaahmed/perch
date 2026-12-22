@@ -15,14 +15,14 @@ export function workerRelay(ctx) {
     e.preventDefault();
     say(ok, '');
     if (!url.value.trim()) {
-      say(error, 'Paste the relay’s address, as Wrangler printed it.');
+      say(error, 'Paste the relay’s address, as Cloudflare showed it.');
       url.focus();
       return;
     }
     const done = await busy($('workerRelaySaveBtn'), error, () => ctx.post('workerRelaySet', { url: url.value.trim() }));
     if (!done) return;
     url.value = '';
-    say(ok, 'The relay works and is saved. Devices on strict networks will use it when they need to.');
+    say(ok, 'The relay is connected. Devices on strict networks will use it when they need to.');
   });
 
   $('workerRelayRemoveBtn').addEventListener('click', (e) => {
@@ -33,12 +33,15 @@ export function workerRelay(ctx) {
     });
   });
 
+  let first = true;
   function render(st) {
     const r = st.workerRelay ?? { set: false };
+    // The steps start open until a relay is connected; after that the person opens them if they want.
+    if (first) { first = false; $('workerRelayHow').open = !r.set; }
     setText($('workerRelayStatus'), !r.set ? 'Not set up'
       : r.working === false ? `Set up (${r.url}), but the last check failed: ${r.error}`
         : `Set up: ${r.url}${r.setAt ? `, since ${dateOnly(r.setAt)}` : ''}`);
-    setText($('workerRelaySaveBtn'), r.set ? 'Check and replace' : 'Check and save');
+    setText($('workerRelaySaveBtn'), r.set ? 'Connect a new address' : 'Connect');
     show($('workerRelayRemoveHost'), !!r.set);
   }
 

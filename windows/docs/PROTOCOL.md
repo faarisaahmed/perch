@@ -369,7 +369,7 @@ Setup (`settings.micOutput`, a device UID, or `""` for the Mac's current output)
 from the Mac means it could not play it (the output is gone) and the viewer should stop sending. What Perch plays is
 left out of the sound it sends, so the viewer doesn't hear themselves.
 
-Mac → viewer: `{t:"pong", n, ts}`, `{t:"status", locked, link: "good"|"slow", kbps, fps, width, height, input, window}`
+Mac → viewer: `{t:"pong", n, ts}`, `{t:"status", locked, unlock, link: "good"|"slow", kbps, fps, width, height, input, window}`
 (`window`: the id of the one window being shown, or `null`; plus `displays` and `display` when the Mac's displays
 change),
 `{t:"error", code, message}` (codes: `no-screen-permission`, `capture-failed`), `{t:"bye", reason}`

@@ -748,7 +748,7 @@ export class Controller {
   }
 
   pairStart(site = null) {
-    const info = this.auth.createPairing(typeof site === 'string' && site ? site : null);
+    const info = this.auth.createPairing(typeof site === 'string' && site ? site : null, { relay: this.workerRelay.base ?? null });
     clearTimeout(this.pairTimer);
     this.pairTimer = setTimeout(() => this._changed(), PAIR_TTL_MS + 100);
     this.pairTimer.unref?.();

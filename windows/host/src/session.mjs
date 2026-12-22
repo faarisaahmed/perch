@@ -634,8 +634,8 @@ export class Session {
     // Sound over the relay, as the viewer hears it (viewer.js _soundState).
     const SOUND = { on: 'sound playing', paused: 'sound paused by the browser until a tap', none: 'no sound: this browser can\'t decode it', muted: 'sound muted in the viewer' };
     if (typeof msg.snd === 'string' && SOUND[msg.snd]) {
-      const got = n(msg.sndN, 1e6);
-      parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets${msg.sndW === true ? ', decoded by the page' : ''})` : ''}`);
+      const got = n(msg.sndN, 1e6), gaps = n(msg.sndG, 1e4), cuts = n(msg.sndC, 1e4);
+      parts.push(`${SOUND[msg.snd]}${msg.snd === 'on' && got !== null ? ` (${got} packets${msg.sndW === true ? ', decoded by the page' : ''}${gaps ? `, ran out ${gaps}×` : ''}${cuts ? `, ${cuts} shortened` : ''})` : ''}`);
     }
     this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
   }
@@ -815,7 +815,7 @@ export class Session {
     const s = this.lastSample ?? { kbps: 0, fps: 0 };
     const cap = this.hub.capture ?? {};
     this._send({
-      t: 'status', locked: !!this.hub.locked, link: this.media.bitrate.link, kbps: s.kbps, fps: s.fps,
+      t: 'status', locked: !!this.hub.locked, unlock: !!this.hub.lockScreenState?.on, link: this.media.bitrate.link, kbps: s.kbps, fps: s.fps,
       room: this.media.bitrate.room ?? 0, target: Math.round(this.media.bitrate.target ?? 0),
       width: cap.width ?? 0, height: cap.height ?? 0, input: !this.guest && !!this.hub.permissions.accessibility,
       window: cap.window ?? null, ...extra,

@@ -87,9 +87,26 @@ export class Screens {
   }
 
   // A message with a main button and a quieter one. `m` is from ui/messages.js; a countdown runs while m.wait > 0.
-  message(m, { primary, secondary } = {}) {
+  // `test`: for a message about not reaching the computer (m.test), what "Test from this device" runs: an async
+  // function that resolves to the text to show under the message.
+  message(m, { primary, secondary, test } = {}) {
     this.$('msgTitle').textContent = m.title;
     this.$('msgBody').textContent = m.body;
+    const t = this.$('msgTest'), result = this.$('msgTestResult');
+    result.hidden = true;
+    result.textContent = '';
+    t.hidden = !(m.test && test);
+    t.disabled = false;
+    t.textContent = 'Test from this device';
+    t.onclick = async () => {
+      t.disabled = true;
+      t.textContent = 'Testing…';
+      result.hidden = false;
+      result.textContent = 'Checking which services this device can reach. This takes up to 10 seconds.';
+      try { result.textContent = await test(); } catch (e) { result.textContent = `The test couldn't run (${e?.message ?? e}).`; }
+      t.disabled = false;
+      t.textContent = 'Test again';
+    };
     const p = this.$('msgPrimary'), s = this.$('msgSecondary'), w = this.$('msgWait');
     p.textContent = primary?.label || 'Back to start';
     p.onclick = () => primary?.onClick?.();

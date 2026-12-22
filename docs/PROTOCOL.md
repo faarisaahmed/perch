@@ -459,7 +459,20 @@ Accessibility). With `autoUpdate` on, a new release is installed the same way, w
 for the same version for 30 minutes (restart) or 6 hours (update).
 
 Pairing links look like `https://just-rice.github.io/perch/connect.html#pair=<b64url(hostId ‖ sigKey ‖ pairId ‖ pairSecret ‖ pin)>`
-(the pin is missing from links made by Perch 0.1) and expire after 10 minutes.
+(the pin is missing from links made by Perch 0.1) and expire after 10 minutes. A Mac with a Worker relay adds
+`&relay=<url-encoded relay address>` after the pairing part, unless the link opens the relay's own copy of the site, so
+the new device can find the Mac through the relay from its first sign-in.
+
+A launcher file made in Setup (Backup sign-in › Download a launcher) opens
+`connect.html#mac=<the Mac's name>&relay=<relay address>` in an about:blank tab. Neither part is a secret: the page
+uses the name only to fill in the backup sign-in form and the relay only as one more meeting point (it must pass
+`relayBase`, like any relay), and takes both out of the address straight away, with the rest of the fragment.
+
+A relay named in a link is trusted no more than a public broker, since anyone can make a link: it only carries sealed
+envelopes, the Mac still has to prove itself (its keys and certificate pin, or for the backup sign-in the OPAQUE
+session key in the binding, which only the real Mac's password record gives), the page never saves it (only a relay the Mac
+itself names in `ready`, after sign-in, is remembered), and media goes through a relay only when the Mac's own offer
+names one. A link naming a stranger's relay can at most fail to pass messages on, and the other brokers still do.
 
 ## Test mode
 

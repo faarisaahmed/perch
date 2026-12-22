@@ -11,6 +11,7 @@ import { toB64url, fromB64url, equalBytes, concat, fromUtf8 } from '../../site/j
 import { bindProof, QUICK_MAX_AGE_MS } from '../../site/js/shared/bind.js';
 import { normalizeMacName } from '../../site/js/shared/rendezvous.js';
 import { PAIR_ID_BYTES, PAIR_SECRET_BYTES, PAIR_TTL_MS } from '../../site/js/shared/proto.js';
+import { relayBase } from '../../site/js/shared/wsrelay.js';
 import { checkCode, newSecret, otpauthUri, base32 } from './totp.mjs';
 import { lockedFor, recordFailure, recordSuccess, MAX_FAILS } from './limits.mjs';
 
@@ -217,8 +218,11 @@ export class Auth {
 
   // --- pairing links ---
 
-  // `siteOrigin`: which accepted site the link should open (default: the official one).
-  createPairing(siteOrigin = null) {
+  // `siteOrigin`: which accepted site the link should open (default: the official one). `relay`: this computer's
+  // Worker relay, if it has one. The link carries its address after the pairing part (#pair=…&relay=…), so the new
+  // device can find this computer through it from its very first sign-in, even where the public message services
+  // are blocked. It is only a meeting point (everything through it is sealed and checked), so it isn't a secret.
+  createPairing(siteOrigin = null, { relay = null } = {}) {
     if (this.store.codeNeeded('pair') && !this.store.config.totp.set) throw new Error('Set up the authenticator app first.');
     const site = siteOrigin ? this.siteFor(siteOrigin) : this.primarySite;
     if (!site) throw new Error('That site isn’t one this PC accepts sign-ins from.');
@@ -232,7 +236,7 @@ export class Auth {
       id: toB64url(id),
       secret: new Uint8Array(secret),
       expiresAt: this.now() + PAIR_TTL_MS,
-      link: `${site.url}#pair=${toB64url(token)}`,
+      link: `${site.url}#pair=${toB64url(token)}${relayHint(relay, site)}`,
       site: site.origin,
       badProofs: 0,
       holder: null,
@@ -457,4 +461,12 @@ export class Auth {
   note(kind, text) {
     this.store.activity(kind, text);
   }
+}
+
+// The `&relay=` part of a pairing link: only a relay address the website accepts (shared/wsrelay.js relayBase), and
+// none when the link opens the relay's own copy of the website (that page already uses its own address).
+export function relayHint(relay, site) {
+  if (typeof relay !== 'string' || relayBase(relay) !== relay) return '';
+  if (site?.origin && new URL(relay).origin === site.origin) return '';
+  return `&relay=${encodeURIComponent(relay)}`;
 }

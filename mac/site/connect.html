@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="25f519b19cd9f1b9">
+<meta name="perch-build" content="314ad1511623e574">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -207,8 +207,10 @@
       <h1 id="msgTitle" tabindex="-1">Something went wrong</h1>
       <p id="msgBody" class="lead"></p>
       <p id="msgWait" class="msg warn" role="status" hidden></p>
+      <p id="msgTestResult" class="test-result" role="status" hidden></p>
       <div class="stack">
         <button type="button" id="msgPrimary" class="btn primary big">Try again</button>
+        <button type="button" id="msgTest" class="btn" hidden>Test from this device</button>
         <button type="button" id="msgSecondary" class="btn quiet">Back to start</button>
       </div>
     </section>

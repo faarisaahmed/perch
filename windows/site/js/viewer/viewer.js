@@ -151,7 +151,7 @@ export class Viewer {
     this._wirePlacement();
     this._wireShape();
 
-    this._applyStatus({ locked: this.ready.locked, input: this.ready.input });
+    this._applyStatus({ locked: this.ready.locked, unlock: this.ready.unlock, input: this.ready.input });
     this._offerUpdate(this.ready.update);
     const q = choiceOf(this.prefs.get('quality'));
     this._showQuality(q in QUALITY && !this.guest ? q : choiceOf(this.ready.quality));
@@ -400,8 +400,12 @@ export class Viewer {
     if ('locked' in st) {
       if (st.locked) {
         this.banners.show('locked', { kind: 'info', icon: 'lock', title: 'Your PC is locked.',
-          body: "Windows usually lets only someone at the PC type its PIN. Unlock it there and you'll see it here again." });
-        if (this.touchFirst && this.inputAllowed !== false && document.activeElement !== this.$('softkbd')) {
+          body: this.guest ? 'The picture comes back when its owner unlocks it.'
+            : this.status.unlock ? 'Type its PIN or password here.'
+            // (A Roost from before the helper says nothing of it, and has no such setting.)
+            : this.status.unlock === undefined ? "Windows usually lets only someone at the PC type its PIN. Unlock it there and you'll see it here again."
+            : "Windows hides its lock screen from Roost. Unlock it at the PC, or turn on “Unlock this PC from your devices” in Roost's settings there first." });
+        if (this.status.unlock && this.touchFirst && this.inputAllowed !== false && document.activeElement !== this.$('softkbd')) {
           this._inviteKeyboard('Tap to type the password', { stay: true });
         }
       } else {
@@ -817,7 +821,8 @@ export class Viewer {
 
   // For the report: whether sound over the relay is heard here ('on', 'paused' by the browser until a tap, 'none': no
   // decoder, 'muted' here), how many sound packets were played since the last report, and sndW when the page decodes
-  // the sound itself (relaymedia.js: the WebAssembly decoder, for a browser without its own, as on an iPhone).
+  // the sound itself (relaymedia.js: the WebAssembly decoder, for a browser without its own, as on an iPhone). sndG: how
+  // often it ran out (a gap), sndC: how many packets were shortened to catch up.
   _soundState() {
     const m = this.session.via === 'relay' ? this.session.media : null;
     if (!m) return {};
@@ -825,7 +830,10 @@ export class Viewer {
     if (!m.audio || (!m.audio.decoder && !m.audio.opus)) return { snd: 'none' };
     const played = m.stats?.audio ?? 0, was = this.sndFrom ?? 0;
     this.sndFrom = played;
-    return { snd: m.soundPaused ? 'paused' : 'on', sndN: Math.max(0, played - was), ...(m.audio.opus ? { sndW: true } : {}) };
+    const gaps = m.audio.gaps ?? 0, cuts = m.audio.cuts ?? 0, before = this.sndBad ?? { gaps: 0, cuts: 0 };
+    this.sndBad = { gaps, cuts };
+    return { snd: m.soundPaused ? 'paused' : 'on', sndN: Math.max(0, played - was), ...(m.audio.opus ? { sndW: true } : {}),
+      ...(gaps > before.gaps ? { sndG: gaps - before.gaps } : {}), ...(cuts > before.cuts ? { sndC: cuts - before.cuts } : {}) };
   }
 
   async _stats() {

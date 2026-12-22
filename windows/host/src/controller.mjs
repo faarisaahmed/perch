@@ -113,6 +113,7 @@ export class Controller {
     // Windows: whether roost.exe runs as administrator (so it can control admin apps and see UAC prompts), whether the
     // "highest privileges" scheduled task that starts it that way is registered, and why turning it on last failed.
     this.elevationState = { elevated: false, task: false, error: null };
+    this.lockScreenState = { on: false, error: null }; // the helper that shows a locked PC and types there
     this.displays = [];
     this.audioOutputs = [];    // the PC's sound outputs, as the app lists them
     this.loginItemState = { on: false, status: 'unknown' };
@@ -252,6 +253,7 @@ export class Controller {
       elevated: !!this.elevationState.elevated, elevatedTask: !!this.elevationState.task,
       features: a ? { ...a.features } : null,
       elevationError: this.elevationState.error,
+      lockScreen: this.lockScreenState.on, lockScreenError: this.lockScreenState.error,
     };
   }
 
@@ -282,6 +284,7 @@ export class Controller {
     };
     if (h.permissions) this.permissions = { screen: !!h.permissions.screen, accessibility: !!h.permissions.accessibility };
     this.elevationState = { elevated: h.permissions?.elevated === true, task: f.elevatedTask === true, error: null };
+    this.lockScreenState = { on: f.lockScreen === true, error: null };
     this.displays = cleanDisplays(h.displays);
     if (h.loginItem && typeof h.loginItem === 'object') this.loginItemState = { on: !!h.loginItem.on, status: String(h.loginItem.status ?? 'unknown') };
     const a = this.appInfo;
@@ -414,6 +417,17 @@ export class Controller {
         if (ev.ok === true && was.task !== this.elevationState.task) {
           this.store.activity('settings', this.elevationState.task ? 'Control admin apps turned on' : 'Control admin apps turned off');
         }
+        break;
+      }
+      case 'lock-screen': {
+        // In answer to the 'lock-screen' command: the helper is there now, or isn't.
+        const on = ev.on === true;
+        if (ev.ok === true && on !== this.lockScreenState.on) {
+          this.store.activity('settings', on ? 'Unlocking this PC from your devices turned on' : 'Unlocking this PC from your devices turned off');
+        }
+        this.lockScreenState = { on, error: ev.ok === true ? null : (str(ev.error, 200) || 'Windows didn’t allow it.') };
+        if (ev.ok !== true) this.log.warn(`lock screen helper: ${this.lockScreenState.error}`);
+        this.active?.sendStatus();
         break;
       }
       case 'login-item':
@@ -621,7 +635,7 @@ export class Controller {
     return {
       display: { id: display.id, width: display.width, height: display.height },
       displays: this.displays.map(d => ({ ...d })),
-      quality, audio: true, input: !!this.permissions.accessibility, locked: !!this.locked,
+      quality, audio: true, input: !!this.permissions.accessibility, locked: !!this.locked, unlock: this.lockScreenState.on,
       ...(this.workerRelay.base ? { relay: this.workerRelay.base } : {}),
       levels: this.levels(),
       hide: this.hidden(),
@@ -809,7 +823,7 @@ export class Controller {
   }
 
   pairStart(site = null) {
-    const info = this.auth.createPairing(typeof site === 'string' && site ? site : null);
+    const info = this.auth.createPairing(typeof site === 'string' && site ? site : null, { relay: this.workerRelay.base ?? null });
     clearTimeout(this.pairTimer);
     this.pairTimer = setTimeout(() => this._changed(), PAIR_TTL_MS + 100);
     this.pairTimer.unref?.();
@@ -1202,6 +1216,17 @@ export class Controller {
     if (this.appInfo && this.appInfo.os !== 'windows') throw new Error('Controlling admin apps is only needed on Windows.');
     this.elevationState = { ...this.elevationState, error: null };
     this.app.command('elevation', { on });
+    this._changed();
+    return { ok: true };
+  }
+
+  // Unlocking the PC from afar (Windows): on installs the app's lock screen service, off removes it; Windows asks for
+  // an administrator each time. The app answers with a 'lock-screen' event.
+  lockScreen(on) {
+    if (typeof on !== 'boolean') throw new Error('on must be true or false.');
+    if (this.appInfo?.os !== 'windows') throw new Error('This is only for Windows.');
+    this.lockScreenState = { ...this.lockScreenState, error: null };
+    this.app.command('lock-screen', { on });
     this._changed();
     return { ok: true };
   }

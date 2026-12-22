@@ -90,6 +90,8 @@ const ACTIONS = {
   updateSettings: [['patch', 'object']],
   // "Control admin apps" (Windows): on runs roost.exe elevated through a scheduled task; off goes back to normal.
   elevation: [['on', 'boolean']],
+  // The lock screen helper (Windows): a service that shows the locked PC and types there.
+  lockScreen: [['on', 'boolean']],
   disconnect: [],
   requestPermission: [['which', 'string']],
   resetPermission: [['which', 'string']],

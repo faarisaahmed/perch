@@ -222,7 +222,8 @@ export class Connection {
     }, { lateMs: OFFER_TIMEOUT_MS });
     // While the offer is on its way: WebRTC's own start (ui/rtcwarm.js).
     if (this.transport !== 'relay') warmRtc({ PC: this.PeerConnection });
-    const first = await this._race(reply, OFFER_TIMEOUT_MS, () => new RoostError('timeout'));
+    // With the message services this page used, so the message can say whether the network looks like the problem.
+    const first = await this._race(reply, OFFER_TIMEOUT_MS, () => new RoostError('timeout', { brokers: this.rdv.status() }));
     this.rdv.forgetLate(topic);
     if (first.t === 'refuse') {
       throw this._fail(new RoostError('refuse', { reason: first.reason, retryAfter: first.retryAfter, hv: first.hv }));

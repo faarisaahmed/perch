@@ -25,6 +25,7 @@ pub enum AppMsg {
     DisplaysChanged,
     CurtainLifted,
     Elevation(Value),
+    LockScreen(Value),
 }
 
 /// Above this many bytes waiting for the host, video frames are dropped (a keyframe follows once it catches up)
@@ -155,6 +156,8 @@ impl App {
                 heard = Instant::now();
                 match m {
                     InputMsg::Frame(payload) => {
+                        // A locked PC's lock screen, where the owner has the helper for it.
+                        if !echo && sys::lock_screen_input(&payload) { continue; }
                         let Some(msg) = ipc::parse_object(&payload) else { warn!("ignored an input frame that isn't a JSON object"); continue };
                         planner.bounds = bounds(&shown);
                         perform(planner.plan(&msg), Value::Object(msg.clone()));
@@ -252,7 +255,7 @@ impl App {
             "loginItem": sys::login_item_state(),
             // Still black and silent from before this host started.
             "hidden": self.stay,
-            "features": {"curtain": sys::curtain_supported(), "encoder": crate::media::h264::NAME, "elevatedTask": sys::elevated_task_exists()},
+            "features": {"curtain": sys::curtain_supported(), "encoder": crate::media::h264::NAME, "elevatedTask": sys::elevated_task_exists(), "lockScreen": sys::lock_screen_helper_installed()},
         });
         if let Some(h) = &self.host { h.link.send(kind::HELLO, &ipc::json(&hello)); }
         self.locked = sys::is_locked();
@@ -354,6 +357,7 @@ impl App {
                 if self.session.is_none() { sys::speakers(1.0); }
                 self.out.event(json!({"e": "curtain", "up": false, "lifted": true}));
             }
+            AppMsg::LockScreen(mut e) => { e["e"] = json!("lock-screen"); self.out.event(e); }
             AppMsg::Elevation(mut e) => { e["e"] = json!("elevation"); self.out.event(e); }
         }
         true
@@ -470,6 +474,16 @@ impl App {
                         let _ = tx.send(AppMsg::Elevation(r.clone()));
                         if r["relaunch"] == json!(true) { let _ = tx.send(AppMsg::Quit); }
                     });
+                }
+            }
+            // The lock screen helper (docs/WINDOWS-APP.md): a service, so Windows asks for an administrator.
+            "lock-screen" => {
+                let on = jsonv::b(&cmd, "on") == Some(true);
+                if !allowed {
+                    self.out.event(json!({"e": "lock-screen", "ok": false, "on": sys::lock_screen_helper_installed(), "error": "Not done in test runs."}));
+                } else {
+                    let tx = self.tx.clone();
+                    std::thread::spawn(move || { let _ = tx.send(AppMsg::LockScreen(sys::set_lock_screen_helper(on))); });
                 }
             }
             "relaunch" => {

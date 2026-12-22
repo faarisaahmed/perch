@@ -36,7 +36,8 @@ export async function createMockController({ version = '0.1.0', test = true, mac
     soundTap: true,
     // What roost.exe said in its HELLO, and "Control admin apps" (docs/WINDOWS-APP.md).
     app: { os: 'windows', osVersion: '10.0.22631', arch: 'x64', elevated: false, elevatedTask: false,
-      features: { curtain: true, encoder: 'OpenH264', elevatedTask: false }, elevationError: null },
+      features: { curtain: true, encoder: 'OpenH264', elevatedTask: false }, elevationError: null,
+      lockScreen: false, lockScreenError: null },
     audioOutputs: [],
     loginItem: { on: true, status: 'enabled' },
     totp: { secret: null, setAt: null, lastStep: -1 },
@@ -347,6 +348,14 @@ export async function createMockController({ version = '0.1.0', test = true, mac
       if (typeof on !== 'boolean') throw new Error('on must be true or false.');
       s.app = { ...s.app, elevated: on, elevatedTask: on, features: { ...s.app.features, elevatedTask: on }, elevationError: null };
       note('settings', on ? 'Control admin apps turned on' : 'Control admin apps turned off');
+      changed();
+      return { ok: true };
+    },
+
+    lockScreen(on) {
+      call('lockScreen', on);
+      if (typeof on !== 'boolean') throw new Error('on must be true or false.');
+      s.app = { ...s.app, lockScreen: on, lockScreenError: null };
       changed();
       return { ok: true };
     },

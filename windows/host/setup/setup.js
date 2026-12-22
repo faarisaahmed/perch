@@ -9,6 +9,7 @@ import { nav } from './sections/nav.js';
 import { hero } from './sections/hero.js';
 import { home } from './sections/home.js';
 import { admin } from './sections/admin.js';
+import { lockScreen } from './sections/lockscreen.js';
 import { totp } from './sections/totp.js';
 import { pairing } from './sections/pairing.js';
 import { devices } from './sections/devices.js';
@@ -61,7 +62,7 @@ const ctx = {
   },
 };
 
-const parts = [nav, hero, home, restart, admin, totp, pairing, devices, backup, guest, relay, workerRelay, sites,
+const parts = [nav, hero, home, restart, admin, lockScreen, totp, pairing, devices, backup, guest, relay, workerRelay, sites,
   settings, session, activity, about, wizard].map(make => make(ctx));
 
 function apply(next) {

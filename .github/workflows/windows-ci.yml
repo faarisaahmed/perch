@@ -128,6 +128,28 @@ jobs:
           (cd ../core/relay && npm ci)
           run() { node --test --test-concurrency=1 --test-timeout=180000 tests/e2e/relay.test.mjs; }
           run || { echo "::warning::relay end-to-end tests failed once; retrying"; run; }
+      - name: The PC is locked during a session and unlocked from the browser (its lock screen helper)
+        shell: pwsh
+        run: |
+          # This machine's own throwaway account. (Servers ask for Ctrl+Alt+Del first; Windows 10 and 11 at home don't.)
+          $env:ROOST_LOCK_TEST = 'Qz7-roost-Test'
+          net user $env:USERNAME $env:ROOST_LOCK_TEST
+          Set-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System DisableCAD 1 -Type DWord
+          node --test --test-force-exit --test-timeout=240000 tests/e2e/lock.test.mjs
+          if ($LASTEXITCODE) { echo '::warning::the lock screen test failed once; retrying'; node --test --test-force-exit --test-timeout=240000 tests/e2e/lock.test.mjs }
+          exit $LASTEXITCODE
+      - name: The uninstaller takes the lock screen helper with it
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'Roost installed'
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item app/target/release/roost.exe $dir
+          $p = Start-Process (Join-Path $dir 'roost.exe') '--lock-screen','install' -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or -not (Get-Service RoostLockScreen -ErrorAction SilentlyContinue)) { throw 'the helper was not installed' }
+          & ([scriptblock]::Create((Get-Content -Raw site/uninstall.ps1))) -KeepData -Dir $dir
+          if (Get-Service RoostLockScreen -ErrorAction SilentlyContinue) { throw 'the service is still there' }
+          if (Test-Path "$env:ProgramFiles\Roost\roost-lock-screen.exe") { throw 'its program is still there' }
+          if (Test-Path $dir) { throw 'Roost is still there' }
       # Screen-by-screen browser tests are timing-sensitive on GitHub's GPU-less VMs: reported without blocking.
       - name: Browser tests (Control Center, Chrome video, website screens)
         continue-on-error: true
@@ -186,6 +208,9 @@ jobs:
           if ($entry.DisplayVersion -ne $version) { throw "Settings > Apps shows version $($entry.DisplayVersion)" }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Roost.lnk")) { throw 'no Start menu shortcut' }
           "Installed Roost $version in $app"
+          # With the lock screen helper on, as Setup switches it on: uninstalling takes the service along.
+          $p = Start-Process (Join-Path $app 'roost.exe') '--lock-screen','install' -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or -not (Get-Service RoostLockScreen -ErrorAction SilentlyContinue)) { throw 'the lock screen helper was not installed' }
 
           $uninstaller = ($entry.UninstallString -replace '^"([^"]+)".*$', '$1')
           Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
@@ -195,6 +220,8 @@ jobs:
           if (Test-Path $app) { throw "$app is still there after uninstalling" }
           if ((Get-Item $runKey).GetValue('Roost', $null)) { throw 'Run key still there after uninstalling' }
           if (Test-Path $uninstKey) { throw 'still listed in Settings > Apps after uninstalling' }
+          if (Get-Service RoostLockScreen -ErrorAction SilentlyContinue) { throw 'the lock screen service is still there after uninstalling' }
+          if (Test-Path "$env:ProgramFiles\Roost\roost-lock-screen.exe") { throw 'the lock screen helper is still there after uninstalling' }
           'Uninstalled cleanly'
       - uses: actions/upload-artifact@v4
         with:

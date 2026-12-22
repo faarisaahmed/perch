@@ -162,14 +162,34 @@ export function errorMessage(code, text) {
   }
 }
 
+// Nobody answered. Several causes look the same from here, so the message names the likely one first, from what this
+// page saw: `brokers` is the message services it used ([{url, connected}], connection.js), when known. Reaching one
+// or none of several means this network is probably the problem; otherwise it is most likely on the PC's side.
+export function timeoutMessage(route, brokers) {
+  const all = Array.isArray(brokers) ? brokers.length : 0;
+  const seen = all ? brokers.filter(b => b.connected).length : 0;
+  const network = all > 1 && seen <= 1
+    ? `This network let Roost reach only ${seen} of the ${all} services it uses to find your PC, so it may be ` +
+      'blocking them. Try another network, such as your phone\'s hotspot, or set up the Worker relay in Roost on the PC.'
+    : '';
+  if (route === 'backup') {
+    return msg('No PC answered to that name', network
+      ? `${network} If that isn't it, check the PC name and that backup sign-in is turned on.`
+      : 'The likely reasons, most likely first: the PC name is spelled differently (it is at the top of Roost\'s ' +
+        'setup page on the PC), backup sign-in is turned off on the PC, or the PC is asleep, off or not running Roost.',
+    'password');
+  }
+  return msg("Your PC didn't answer", network
+    ? `${network} If that isn't it, check the PC is on, awake and running Roost.`
+    : all ? "Check it's on, awake and running Roost. This device reached the services Roost uses, so the problem is " +
+      'most likely on the PC\'s side.' : "Check it's on, awake and running Roost.");
+}
+
 // Problems found on this side, by RoostError kind (ui/connection.js).
-export function failureMessage(kind, { route, detail } = {}) {
+export function failureMessage(kind, { route, detail, brokers } = {}) {
   switch (kind) {
     case 'timeout':
-      return route === 'backup'
-        ? msg('No PC answered to that name',
-          'Check the PC name, and that the PC is on, awake and running Roost with backup sign-in turned on.', 'password')
-        : msg("Your PC didn't answer", "Check it's on, awake and running Roost.");
+      return { ...timeoutMessage(route, brokers), test: true };
     case 'brokers':
       return msg("Couldn't reach the internet",
         'Roost uses free public message services to find your PC, and none of them could be reached. Check this device ' +
@@ -240,6 +260,6 @@ export function messageFor(err, route) {
     case 'refuse': return refuseMessage(err.reason, { retryAfter: err.retryAfter, route });
     case 'denied': return deniedMessage(err.reason, { retryAfter: err.retryAfter, final: true, route });
     case 'bye': return byeMessage(err.reason);
-    default: return failureMessage(err?.kind, { route, detail: err?.message !== err?.kind ? err?.message : '' });
+    default: return failureMessage(err?.kind, { route, detail: err?.message !== err?.kind ? err?.message : '', brokers: err?.brokers });
   }
 }

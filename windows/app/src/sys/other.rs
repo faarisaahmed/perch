@@ -31,6 +31,10 @@ pub fn set_clipboard(_t: Option<&str>, _i: Option<&[u8]>) -> bool { false }
 pub fn clipboard_sequence() -> u32 { 0 }
 pub fn clipboard_is_private() -> bool { false }
 pub fn lock_screen() -> bool { false }
+pub fn lock_screen_helper_installed() -> bool { false }
+pub fn set_lock_screen_helper(_on: bool) -> Value { json!({"ok": false, "on": false, "error": "Only on Windows."}) }
+pub fn lock_screen_helper(_what: &str) -> i32 { 2 }
+pub fn lock_screen_input(_payload: &[u8]) -> bool { false }
 pub fn is_locked() -> bool { false }
 pub fn set_elevation(_on: bool) -> Value { json!({"ok": false, "elevated": false, "task": false, "error": "Only on Windows."}) }
 pub fn relaunch_after_exit() -> Result<(), String> { Err("Only on Windows.".into()) }

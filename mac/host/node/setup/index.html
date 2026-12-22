@@ -323,6 +323,12 @@
           turned back into the password. So Perch can't show it to you again: save it in your password manager or write
           it down.</p>
       </form>
+      <div class="launcher-row" id="launcherRow" hidden>
+        <p class="small"><b>Launcher file.</b> For a computer that can't use passkeys, such as a school Chromebook: a file
+          that opens Perch in an about:blank tab with this Mac's name filled in<span id="launcherRelayNote"> and its relay
+          named, so it finds this Mac on strict networks too</span>. Keep it on that computer and open it to sign in.</p>
+        <a class="btn" id="launcherBtn" href="#" download>Download a launcher</a>
+      </div>
       <p class="msg ok" id="backupOk" role="status" hidden></p>
       <p class="msg bad" id="backupError" role="alert" hidden></p>
       <div class="confirm-host" id="backupRemoveHost" hidden>
@@ -359,14 +365,71 @@
       <p class="small muted saved" role="status"></p>
       <p class="msg bad" role="alert" hidden></p>
     </section>
-    <!-- Relay for strict networks -->
+    <!-- Strict networks: one heading over the two relays -->
+    <div class="group-head" id="strictNetworks">
+      <h2>School or office Wi-Fi</h2>
+      <p class="muted">Some networks block the direct connection Perch normally uses. A relay passes the connection
+        through Cloudflare instead, over the same route as ordinary websites. It only carries encrypted data: it can't
+        see your screen. One relay is enough; the Worker relay is the easier one to set up. With both, the TURN relay is
+        tried first.</p>
+    </div>
+    <!-- Worker relay for strict networks: no payment details, no data allowance -->
+    <section class="card" id="workerRelayCard" aria-labelledby="hWorkerRelay">
+      <h2 id="hWorkerRelay">Worker relay, no card needed <span class="optional">optional</span></h2>
+      <p class="lead">A small relay you run in your own free Cloudflare account, as a Worker. No payment details, and no
+        monthly data allowance to use up.</p>
+      <p class="small"><b>Status:</b> <span id="workerRelayStatus">Not set up</span></p>
+      <details id="workerRelayHow" open>
+        <summary>How to set up the relay (about 5 minutes, nothing to install)</summary>
+        <ol class="small">
+          <li><a class="btn" id="workerRelayDeploy" href="https://deploy.workers.cloudflare.com/?url=https://github.com/Just-Rice/perch/tree/main/core/relay"
+            target="_blank" rel="noopener">Deploy to Cloudflare</a> opens Cloudflare. Sign in (or make a free account),
+            and connect your GitHub account when it asks: Cloudflare keeps its copy of the relay there.</li>
+          <li>Name the project (for example <i>perch-relay</i>), choose <b>Create and deploy</b>, and wait a minute or two
+            for it to finish.</li>
+          <li>Cloudflare shows the relay's address, such as <i>https://perch-relay.your-name.workers.dev</i>. Paste it
+            below and press <b>Connect</b>.</li>
+        </ol>
+        <details class="small">
+          <summary>Or with Node.js</summary>
+          <p>On any computer with <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js</a>, open Terminal and run:</p>
+          <pre class="code">git clone https://github.com/Just-Rice/perch
+cd perch/core/relay
+npx wrangler login
+npx wrangler deploy</pre>
+          <p>Wrangler prints the relay's address. Paste it below.</p>
+        </details>
+        <p class="small muted">The first Mac to connect a relay becomes its owner; no other Mac can use it. For a second
+          Mac, deploy another copy under a different name (such as <i>perch-relay-2</i>).</p>
+        <p class="small muted">If the Perch website or the public message services are blocked where you are, the relay
+          stands in for both: its address is added under <a href="#sitesCard">Sites that can sign in</a> when you connect
+          it, so pair your device on that site once, and sign in at the relay's address from then on.</p>
+      </details>
+      <form id="workerRelayForm" novalidate>
+        <label for="workerRelayUrl">Relay address</label>
+        <input id="workerRelayUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" autocapitalize="off"
+          placeholder="https://perch-relay.your-name.workers.dev">
+        <div class="actions">
+          <button type="submit" class="btn primary" id="workerRelaySaveBtn">Connect</button>
+        </div>
+        <p class="small muted">Perch keeps the relay's secret in this Mac's Keychain.</p>
+        <p class="small muted">Renamed your workers.dev subdomain? Paste the relay's new address here and press
+          <b>Connect</b>: this Mac's own relay is recognised at its new address. Devices paired on the old
+          address need pairing again on the new one (a passkey belongs to one address).</p>
+      </form>
+      <p class="msg ok" id="workerRelayOk" role="status" hidden></p>
+      <p class="msg bad" id="workerRelayError" role="alert" hidden></p>
+      <div class="confirm-host" id="workerRelayRemoveHost" hidden>
+        <button type="button" class="btn danger-quiet" id="workerRelayRemoveBtn">Remove the relay</button>
+      </div>
+    </section>
+    <!-- TURN relay: the other way through strict networks -->
     <section class="card" id="relayCard" aria-labelledby="hRelay">
-      <h2 id="hRelay">School or office Wi-Fi <span class="optional">optional</span></h2>
-      <p class="lead">Some networks block the direct connection Perch normally uses. A relay passes the connection through
-        Cloudflare instead, over the same route as ordinary websites.</p>
+      <h2 id="hRelay">Cloudflare TURN relay <span class="optional">optional</span></h2>
+      <p class="lead">The other kind of relay. Cloudflare may ask for a payment card for this one; the Worker relay above
+        doesn't.</p>
       <p class="small muted" id="ownRelayLead">Set it up once, in your own Cloudflare account: free for the first 1,000 GB each
-        month, which is hundreds of hours of use. Cloudflare may ask for a payment card for this one; the relay below
-        ("Relay without a card") doesn't.</p>
+        month, which is hundreds of hours of use.</p>
       <p class="small"><b>Status:</b> <span id="relayStatus">Not set up</span></p>
       <details id="relayHow">
         <summary>How to get a relay key (about 5 minutes)</summary>
@@ -393,48 +456,6 @@
       <p class="msg bad" id="relayError" role="alert" hidden></p>
       <div class="confirm-host" id="relayRemoveHost" hidden>
         <button type="button" class="btn danger-quiet" id="relayRemoveBtn">Remove the relay</button>
-      </div>
-    </section>
-    <!-- Worker relay for strict networks: no payment details, no data allowance -->
-    <section class="card" id="workerRelayCard" aria-labelledby="hWorkerRelay">
-      <h2 id="hWorkerRelay">Relay without a card <span class="optional">optional</span></h2>
-      <p class="lead">Another way through strict Wi-Fi: a small relay you run in your own free Cloudflare account, as a
-        Worker. It needs no payment details and has no monthly data allowance to use up. It only passes along
-        encrypted data: it can't see your screen. If both relays are set up, the one above is tried first.</p>
-      <p class="small"><b>Status:</b> <span id="workerRelayStatus">Not set up</span></p>
-      <details id="workerRelayHow">
-        <summary>How to set up the relay (about 5 minutes, needs Node.js)</summary>
-        <ol class="small">
-          <li>Sign up or sign in at <a href="https://dash.cloudflare.com/sign-up" target="_blank" rel="noopener">dash.cloudflare.com</a> (a free account is enough).</li>
-          <li>On any computer with <a href="https://nodejs.org" target="_blank" rel="noopener">Node.js</a>, open Terminal and run:
-            <pre class="code">git clone https://github.com/Just-Rice/perch
-cd perch/core/relay
-npx wrangler login
-npx wrangler deploy</pre></li>
-          <li>Wrangler prints the relay's address, such as <i>https://perch-relay.your-name.workers.dev</i>. Paste it below.</li>
-        </ol>
-        <p class="small muted">The first Mac to save a relay becomes its owner; no other Mac can use it. For a second Mac,
-          deploy another copy under a different name (<i>npx wrangler deploy --name perch-relay-2</i>).</p>
-        <p class="small muted">If the Perch website or the public message services are blocked where you are, the relay
-          stands in for both: add its address under <a href="#sitesCard">Sites that can sign in</a>, pair your device on that site once,
-          and sign in at the relay's address from then on.</p>
-      </details>
-      <form id="workerRelayForm" novalidate>
-        <label for="workerRelayUrl">Relay address</label>
-        <input id="workerRelayUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" autocapitalize="off"
-          placeholder="https://perch-relay.your-name.workers.dev">
-        <div class="actions">
-          <button type="submit" class="btn primary" id="workerRelaySaveBtn">Check and save</button>
-        </div>
-        <p class="small muted">Perch keeps the relay's secret in this Mac's Keychain.</p>
-        <p class="small muted">Renamed your workers.dev subdomain? Paste the relay's new address here and press
-          <b>Check and save</b>: this Mac's own relay is recognised at its new address. Devices paired on the old
-          address need pairing again on the new one (a passkey belongs to one address).</p>
-      </form>
-      <p class="msg ok" id="workerRelayOk" role="status" hidden></p>
-      <p class="msg bad" id="workerRelayError" role="alert" hidden></p>
-      <div class="confirm-host" id="workerRelayRemoveHost" hidden>
-        <button type="button" class="btn danger-quiet" id="workerRelayRemoveBtn">Remove the relay</button>
       </div>
     </section>
     <!-- Sites that can sign in -->

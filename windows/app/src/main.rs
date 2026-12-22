@@ -37,6 +37,7 @@ fn main() {
         let home = o.home.clone().unwrap_or_else(|| options::paths::home().display().to_string());
         std::process::exit(sys::secrets(cmd, &home));
     }
+    if let Some(what) = &o.lock_screen { std::process::exit(sys::lock_screen_helper(what)); }
     if o.selftest { std::process::exit(selftest::run()); }
     log::init(Some(&options::paths::home()));
     sys::raise_priority();

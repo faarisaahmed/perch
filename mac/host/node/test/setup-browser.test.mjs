@@ -538,6 +538,24 @@ test('Setup page: every step in a real browser', { skip: !existsSync(CHROME) && 
     assert.ok(mock.callsOf('suggestPassword').length >= 1);
   });
 
+  await t.test('backup sign-in: the launcher file has the name filled in', async () => {
+    // Shown once backup sign-in is on; the file is made when the link is pressed (lib/launcher.js).
+    await waitFor(page, `!document.getElementById('launcherRow').hidden`);
+    assert.equal(await visible(page, '#launcherRelayNote'), false, 'no relay, so no word about one');
+    // The file's text, read from the Blob the page makes (fetching its blob: address would break Setup's own CSP).
+    await evaluate(page, `(() => { const make = URL.createObjectURL; URL.createObjectURL = b => { window.__launcher = b; return make(b); }; })()`);
+    await evaluate(page, `document.getElementById('launcherBtn').click()`);
+    await waitFor(page, `document.getElementById('launcherBtn').href.startsWith('blob:')`);
+    assert.equal(await evaluate(page, `document.getElementById('launcherBtn').download`), 'Perch - amber-otter-4821.html');
+    const html = await evaluate(page, `window.__launcher.text()`);
+    assert.ok(html.includes('const target = "https://just-rice.github.io/perch/connect.html#mac=amber-otter-4821";'), 'the launcher opens the official site with the name');
+    assert.match(html, /<title>Perch · amber-otter-4821<\/title>/);
+    assert.doesNotMatch(html, /relay=/);
+    // And the relay's Deploy to Cloudflare button points at the relay folder of this repository.
+    assert.equal(await evaluate(page, `document.getElementById('workerRelayDeploy').href`),
+      'https://deploy.workers.cloudflare.com/?url=https://github.com/Just-Rice/perch/tree/main/core/relay');
+  });
+
   await t.test('backup sign-in: on/off, a refusal, and removing it', async () => {
     await click(page, '#backupOn');
     await until(() => mock.callsOf('updateSettings').some(c => c[1].backupOn === false), 'turned off');

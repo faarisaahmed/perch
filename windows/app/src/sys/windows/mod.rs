@@ -4,6 +4,7 @@ mod brightness;
 mod capture;
 mod clipboard;
 mod input;
+mod locked;
 mod screens;
 mod touch;
 mod uia;
@@ -24,7 +25,6 @@ use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectDat
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, WaitForSingleObject, INFINITE};
 use windows::Win32::UI::Shell::{ShellExecuteExW, ShellExecuteW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
@@ -81,6 +81,12 @@ fn the_screen() -> std::sync::MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Coordinates and pictures in the displays' own pixels.
+fn set_dpi_aware() {
+    use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    unsafe { let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); }
+}
+
 pub fn is_elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
@@ -122,17 +128,20 @@ pub fn set_clipboard(text: Option<&str>, image: Option<&[u8]>) -> bool { clipboa
 pub fn clipboard_sequence() -> u32 { clipboard::sequence() }
 pub fn clipboard_is_private() -> bool { clipboard::is_private() }
 
+pub fn lock_screen_helper_installed() -> bool { locked::installed() }
+/// Puts the lock screen helper on the PC or takes it off; Windows asks for an administrator first.
+pub fn set_lock_screen_helper(on: bool) -> Value {
+    let ran = run_elevated(&paths::exe().display().to_string(), if on { "--lock-screen install" } else { "--lock-screen remove" });
+    let now = locked::installed();
+    if ran && now == on { return json!({"ok": true, "on": now}); }
+    json!({"ok": false, "on": now, "error": if ran { "Windows didn't make the change." } else { "Windows didn't allow it (the administrator prompt was declined, or the change failed)." }})
+}
+pub fn lock_screen_helper(what: &str) -> i32 { locked::run(what) }
+pub fn lock_screen_input(payload: &[u8]) -> bool { locked::input(payload) }
 pub fn lock_screen() -> bool { unsafe { windows::Win32::System::Shutdown::LockWorkStation().is_ok() } }
 
-/// Locked (or at a UAC prompt): the input desktop isn't ours to open.
-pub fn is_locked() -> bool {
-    unsafe {
-        match OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x0100)) {
-            Ok(d) => { let _ = CloseDesktop(d); false }
-            Err(_) => true,
-        }
-    }
-}
+/// Locked, as Windows says. An administrator prompt isn't: the viewer is asked for the PC's password while it's locked.
+pub fn is_locked() -> bool { locked::locked() }
 
 pub fn open_url(url: &str) {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL); }

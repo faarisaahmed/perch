@@ -4,7 +4,7 @@ import { pageEnv } from './env.js';
 import { MacStore, lastUsedText } from './macs.js';
 import { Prefs } from './prefs.js';
 import { deviceLabel, isAppleDevice, isTouchFirst, passkeyFriendly, platformAuthenticatorAvailable } from './device.js';
-import { parsePairHash, parseGuestHash, parseUserHandle } from './pairlink.js';
+import { parsePairHash, parseGuestHash, parseUserHandle, parseHints } from './pairlink.js';
 import { Connection, RoostError } from './connection.js';
 import { publicAddress } from './nearby.js';
 import { signIn, loadOpaque, backupEarly } from './signin.js';
@@ -18,6 +18,7 @@ import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { normalizeMacName, isMacName } from '../shared/rendezvous.js';
 import { relayBase, relayBroker } from '../shared/wsrelay.js';
 import { WarmRendezvous } from './warm.js';
+import { Rendezvous } from '../shared/rendezvous.js';
 import { warmDecoder } from './decoderwarm.js';
 import { startEmbers } from '../shared/ember.js';
 
@@ -76,6 +77,10 @@ export function start() {
   // A pairing link carries secrets in the address: take it out of the address bar (and history) straight away.
   const pair = parsePairHash(location.hash);
   const guest = parseGuestHash(location.hash);
+  // A launcher made in Setup (or a pairing link) can also say the computer's name and its relay: kept for this page,
+  // since a launcher's frame may keep nothing between visits (pairlink.js parseHints).
+  app.hints = parseHints(location.hash, url => relayBase(url, { allowLocal: env.allowLocalRelay }) === url);
+  if (app.hints.mac) app.prefs.set('backupName', app.hints.mac);
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
 
   $('boot').hidden = true;
@@ -91,7 +96,7 @@ export function start() {
   app.passkeyFriendly.then(ok => {
     // A device that can't easily keep a passkey goes straight to the backup sign-in, unless it already knows a PC by
     // its passkey. The home page (Back) still offers a passkey.
-    if (!ok && app.macs.list().length === 0) showBackup(app);
+    if ((!ok || app.hints.mac) && app.macs.list().length === 0) showBackup(app);
     else showHome(app);
   });
 }
@@ -296,8 +301,17 @@ async function warmUp(app) {
   const { env } = app;
   const own = await app.ownBroker;
   const relay = url => (url && relayBase(url, { allowLocal: env.allowLocalRelay }) === url ? relayBroker(url) : null);
-  const named = [...app.macs.list().map(m => m.relay), app.prefs.get('backupRelay')?.relay];
+  const named = [...app.macs.list().map(m => m.relay), app.prefs.get('backupRelay')?.relay, app.hints?.relay];
   app.warm.warm([...new Set([own, ...named.map(relay), ...env.brokers].filter(Boolean))]);
+}
+
+// The same list, for "Test from this device".
+async function signInBrokers(app) {
+  const { env } = app;
+  const own = await app.ownBroker;
+  const relay = url => (url && relayBase(url, { allowLocal: env.allowLocalRelay }) === url ? relayBroker(url) : null);
+  const named = [...app.macs.list().map(m => m.relay), app.prefs.get('backupRelay')?.relay, app.hints?.relay];
+  return [...new Set([own, ...named.map(relay), ...env.brokers].filter(Boolean))];
 }
 
 async function runSession(app, target) {
@@ -323,7 +337,9 @@ async function runSession(app, target) {
   const lastBackup = route === 'backup' ? app.prefs.get('backupRelay') : null;
   const named = mac?.relay ?? (lastBackup && lastBackup.name === target.macName ? lastBackup.relay : null);
   const known = named && relayBase(named, { allowLocal: env.allowLocalRelay }) === named ? relayBroker(named) : null;
-  const brokers = [...new Set([own, known, ...env.brokers].filter(Boolean))];
+  // And the relay a launcher or pairing link named (pairlink.js parseHints), checked there already.
+  const hinted = app.hints?.relay ? relayBroker(app.hints.relay) : null;
+  const brokers = [...new Set([own, known, hinted, ...env.brokers].filter(Boolean))];
   const rendezvous = app.warm.take(brokers);
   // This browser's public address, as the relay serving this page sees it, asked for now: a sign-in that finds no
   // public address can still go direct on the PC's own network (nearby.js), and by the time the answer is made this
@@ -469,7 +485,9 @@ function closeCurrent(app) {
 
 function showFailure(app, err, target) {
   const m = messageFor(err, target.route);
-  if (m.action === 'password' && target.route === 'backup') {
+  // A wrong password goes back to the form, with the reason. Nobody answering stays on its own screen instead, which
+  // offers "Test from this device" (its Try again opens the form again).
+  if (m.action === 'password' && target.route === 'backup' && !m.test) {
     return showBackup(app, { error: `${m.title}. ${m.body}`, name: target.macName });
   }
   showMessage(app, m, target);
@@ -486,7 +504,51 @@ function showMessage(app, m, target) {
     primary = { label: 'Try again', onClick: () => retry(app, target) };
     secondary = home;
   }
-  app.ui.message(m, { primary, secondary });
+  app.ui.message(m, { primary, secondary, test: () => testDevice(app) });
+}
+
+// "Test from this device", under a message about not reaching the PC: connects afresh to every message service a sign-in
+// from here would use (warmUp's list), waits up to 10 seconds, and says in plain words which ones answered and what
+// that points to. Nothing is sent: it only checks this device can reach them.
+async function testDevice(app) {
+  const brokers = await signInBrokers(app);
+  const rdv = new Rendezvous({ brokers, log: app.log });
+  try {
+    const done = rdv.start(10000).catch(() => {});
+    // Every one answered, or 10 seconds passed.
+    const until = Date.now() + 10000;
+    await done;
+    while (Date.now() < until && rdv.connectedCount < brokers.length) await new Promise(r => setTimeout(r, 250));
+    return describeTest(rdv.status(), brokers);
+  } finally {
+    rdv.close();
+  }
+}
+
+function describeTest(status, brokers) {
+  const relays = new Set(brokers.filter(b => b.endsWith('/v1/mqtt')));
+  const name = url => { try { return new URL(url).hostname; } catch { return url; } };
+  const pub = status.filter((s, i) => !relays.has(brokers[i]));
+  const own = status.filter((s, i) => relays.has(brokers[i]));
+  const pubSeen = pub.filter(s => s.connected).length;
+  const ownSeen = own.filter(s => s.connected);
+  const lines = [`Public message services: ${pubSeen} of ${pub.length} reached` +
+    (pub.length ? ` (${pub.map(s => `${name(s.url)} ${s.connected ? 'yes' : 'no'}`).join(', ')}).` : '.')];
+  if (own.length) lines.push(`Relay: ${own.map(s => `${name(s.url)} ${s.connected ? 'reached' : 'not reached'}`).join(', ')}.`);
+  if (!pubSeen && !ownSeen.length) {
+    lines.push('This device reached none of them. Check it is online. If it is, this network blocks them: try another ' +
+      'network, such as a phone\'s hotspot.');
+  } else if (!pubSeen && ownSeen.length) {
+    lines.push('This network blocks the public services, but the relay gets through, so the PC can still be found if it ' +
+      'is on and uses this relay.');
+  } else if (!pubSeen || pubSeen < pub.length / 2) {
+    lines.push(own.length ? 'This network blocks some services. The PC can still be found if it reaches the same ones.'
+      : 'This network blocks most of them. Setting up the Worker relay in Roost on the PC gets around that.');
+  } else {
+    lines.push('This device\'s connection looks fine, so the problem is most likely on the PC\'s side: check it is on, ' +
+      'awake and running Roost (and, for the backup sign-in, the PC name and that backup sign-in is on).');
+  }
+  return lines.join(' ');
 }
 
 // Reconnecting by itself after the connection dropped: the PC may not be reachable yet (this device's network just

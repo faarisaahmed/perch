@@ -70,6 +70,7 @@ coordinates (0..1 of the picture) map onto the same pixels.
 |---|---|
 | command `elevation {on}` | on: register the "highest privileges" scheduled task and restart elevated through it (Windows asks once, with UAC); off: remove it and go back to the Run key. Answered by event `elevation {ok, elevated, task, error?}`. |
 | event `elevation {elevated, task}` | also sent after HELLO |
+| command `lock-screen {on}` | on: install the lock screen helper (below); off: remove it. Windows asks for an administrator each time. Answered with the event `lock-screen {ok, on, error?}`. HELLO's `features.lockScreen` says whether it is there. |
 | command `request-permission`, `reset-permission` | answered at once with `permissions` / `permission-reset {ok:false, error:"Not needed on Windows."}` |
 
 Everything else in PROTOCOL.md's IPC section applies unchanged. Menu actions from the tray are the same list.
@@ -89,6 +90,34 @@ Everything else in PROTOCOL.md's IPC section applies unchanged. Menu actions fro
 
 `--echo-input` reports each planned event as `{type:"move", x, y, dx?, dy?}`, `{type:"down"|"up", button, x, y}`,
 `{type:"wheel", dy, dx, x, y}`, `{type:"key", scan, ext, down}`, `{type:"text", s}`, `{type:"sys", key}`.
+
+## The lock screen helper (`app/src/sys/windows/locked.rs`)
+
+Windows shows its lock screen on a desktop only the system account can see or type on, so roost.exe alone can neither
+show it nor type a PIN there. Setup's "Unlock this PC from your devices" (off unless the owner turns it on) adds a
+service for that:
+
+- `RoostLockScreen` runs as LocalSystem from `%ProgramFiles%\Roost\roost-lock-screen.exe`, a copy of roost.exe in a
+  folder only an administrator can change. An update of Roost doesn't touch it: if the two ever speak different versions
+  (`PROTOCOL` in locked.rs), switching it off and on again in Setup replaces it.
+- It waits for Windows to say a session was locked, then starts a worker on that session's lock screen and ends it at the
+  unlock. The worker checks that the session is locked before every picture and every key, because administrator prompts
+  use the same desktop: those it never shows or answers.
+- roost.exe and the worker talk over two named pipes: one for pictures, one for typing. They take one client each, from
+  this PC, running as that session's user (or the system). roost.exe sends nothing until it has checked that the other end
+  is the installed program and that the system made the pipe: any program of the user's could start that one, or take the
+  pipe's name first.
+- Each locked session has a worker of its own (several people signed in, Remote Desktop), and one that ends while its
+  session is still locked is started again.
+- What it allows is what anyone sitting at the locked PC can do. The PIN or password is still needed. Any program running
+  as the owner could open the pipes too while the PC is locked: it could see the lock screen and try passwords, which
+  Windows limits as it does at the keyboard.
+- The privacy curtain is on the owner's desktop, not on the lock screen, so the PC's own display shows the lock screen
+  (and the typing, as dots) until it is unlocked.
+
+`tests/e2e/lock.test.mjs` does it all on GitHub's machines: locks the PC during a session and unlocks it from the browser.
+Windows Server 2022 (the Windows 10 generation) showed no password box at all there, so it isn't covered by a test.
+
 
 ## Windows features in place of macOS ones
 

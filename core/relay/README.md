@@ -11,8 +11,27 @@ and [SECURITY.md](../../SECURITY.md).
 
 ## Set it up (about 5 minutes)
 
-You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up) and [Node.js](https://nodejs.org) on any
-computer.
+You need a free [Cloudflare account](https://dash.cloudflare.com/sign-up) and a free [GitHub account](https://github.com/signup).
+Nothing to install.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Just-Rice/perch/tree/main/core/relay)
+
+1. Press **Deploy to Cloudflare** (above, or in Perch's Setup or Roost's Control Center) and sign in to Cloudflare.
+2. Connect your GitHub account when it asks: Cloudflare puts a copy of this folder in a new repository of yours and
+   builds the relay from it. Give the project a name, such as `perch-relay` for a Mac or `roost-relay` for a PC.
+3. Choose **Create and deploy** and wait for the build to finish (a minute or two). Cloudflare shows the relay's
+   address, like `https://perch-relay.your-name.workers.dev`.
+4. On your Mac, open Perch's **Setup**, go to **Connection › Worker relay, no card needed**, paste the address and
+   choose **Connect**. On a Windows PC, the same in Roost's **Control Center**.
+
+The copy downloads the Perch website from this repository's newest release when it builds (`build-site.mjs`): the
+exact commit the release names, never whatever is on `main` at the time. If that download fails, the build stops and
+Cloudflare keeps serving the relay's last working version. Pushing to your copy's repository (or **Retry build** in
+Cloudflare) rebuilds it with the newest release.
+
+### Or with Node.js
+
+On any computer with [Node.js](https://nodejs.org):
 
 ```sh
 git clone https://github.com/Just-Rice/perch
@@ -22,9 +41,7 @@ npx wrangler deploy                      # for a Mac
 npx wrangler deploy --name roost-relay   # for a Windows PC
 ```
 
-Wrangler prints the relay's address, like `https://perch-relay.your-name.workers.dev`. On your Mac, open Perch's
-**Setup**, go to **Relay without a card**, paste the address and choose **Check and save**. On a Windows PC, the same
-in Roost's **Control Center**.
+Wrangler prints the relay's address. Paste it into Setup as in step 4.
 
 Each relay belongs to the first computer that saves it, so a Mac and a PC each need their own. Deploying twice under
 the same name in one Cloudflare account replaces the first deploy, so give each one its own name, as above.

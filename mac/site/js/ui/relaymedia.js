@@ -22,9 +22,11 @@ const AUDIO_LEAD_S = 0.04;     // how far ahead of "now" sound is scheduled
 const AUDIO_MAX_LAG_S = 0.25;  // more queued than this and what waits is thrown away (latency beats smoothness here)
 // Sound arrives as fast as it plays, so a queue that a stall left behind stays: every later sound was up to 250 ms late
 // until the next gap. When for this long there was always more than AUDIO_SPARE_S waiting as the next sound came, each
-// packet is shortened a little until there isn't (shorten, below).
+// packet is shortened a little until there isn't (shorten, below), one in every AUDIO_CUT_EVERY_S. Every packet in a row, 26
+// of them after a 150 ms stall, is a buzz: most likely the "same bit of sound repeated ten times" heard (December 2026).
 const AUDIO_WATCH_S = 1;
 const AUDIO_SPARE_S = 0.05;
+const AUDIO_CUT_EVERY_S = 0.1;
 
 export function relayMediaSupported() {
   return typeof globalThis.VideoDecoder === 'function' && typeof globalThis.EncodedVideoChunk === 'function'
@@ -323,6 +325,7 @@ export class RelayMedia {
       const now = a.ac.currentTime;
       const ahead = a.playAt - now;
       if (ahead < 0.005) {
+        if (a.playAt) a.gaps = (a.gaps ?? 0) + 1;
         a.playAt = now + AUDIO_LEAD_S;
         a.least = Infinity; a.since = now; a.spare = 0;
       } else if (ahead > AUDIO_MAX_LAG_S) {
@@ -336,9 +339,9 @@ export class RelayMedia {
         a.least = Math.min(a.least, ahead);
         if (now - a.since >= AUDIO_WATCH_S) { a.spare = a.least - AUDIO_SPARE_S; a.least = Infinity; a.since = now; }
       }
-      if (a.spare > 0) {
+      if (a.spare > 0 && !(a.playAt - a.cutAt < AUDIO_CUT_EVERY_S)) {
         const short = shorten(planes, sampleRate);
-        if (short) { a.spare -= (planes[0].length - short[0].length) / sampleRate; planes = short; a.least = Infinity; a.since = now; }
+        if (short) { a.cutAt = a.playAt; a.cuts = (a.cuts ?? 0) + 1; a.spare -= (planes[0].length - short[0].length) / sampleRate; planes = short; a.least = Infinity; a.since = now; }
       }
       const buffer = a.ac.createBuffer(planes.length, planes[0].length, sampleRate);
       planes.forEach((plane, c) => buffer.copyToChannel(plane, c));
