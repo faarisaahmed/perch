@@ -35,6 +35,10 @@ export const STATUS_EVERY_MS = 2000;
 // computer's own sleep must not count. A page that was there after all has to sign in again.
 export const SILENT_EVERY_MS = 10000;
 export const SILENT_CHECKS = 6;
+// A page out of sight may be slowed or frozen by its browser, so it gets longer, and is asked for a word at each check
+// (an echo, which needs no timer of its own there). Not checked at all, a laptop shut just after its page went out of
+// sight kept the screen captured for nobody for over 20 minutes (host.log, 22 December 2026).
+export const AWAY_SILENT_CHECKS = 60;
 export const MAX_CODE_TRIES = 3;
 export const BYE_REASONS = ['signed-in-elsewhere', 'paused', 'quit', 'idle', 'removed', 'disconnected'];
 const ROUTE_TEXT = { passkey: 'passkey', backup: 'backup password', pair: 'pairing', guest: 'guest link' };
@@ -590,13 +594,15 @@ export class Session {
     this._timer(check, Math.max(50, Math.min(30000, (idleMs() || 120000) / 4)), true);
   }
 
-  // See SILENT_EVERY_MS. Not while its page is out of sight: browsers slow or freeze a hidden page's timers.
+  // See SILENT_EVERY_MS and AWAY_SILENT_CHECKS.
   _checkSilent() {
     if (this.state !== 'ready') return;
-    this.silent = this.heard || this.away || !this.pinged ? 0 : this.silent + 1;
+    this.silent = this.heard || !this.pinged ? 0 : this.silent + 1;
     this.heard = false;
-    if (this.silent < SILENT_CHECKS) return;
-    this.log?.info(`nothing from the viewer for ${Math.round(SILENT_CHECKS * SILENT_EVERY_MS / 1000)} s: taken as gone`);
+    if (this.away && this.pinged) this._send({ t: 'echo' });
+    const most = this.away ? AWAY_SILENT_CHECKS : SILENT_CHECKS;
+    if (this.silent < most) return;
+    this.log?.info(`nothing from the viewer for ${Math.round(most * SILENT_EVERY_MS / 1000)} s: taken as gone`);
     this.end('disconnected', { sendBye: false });
   }
 
@@ -769,6 +775,7 @@ export class Session {
         const on = msg.on === true;
         if (on === this.away) return;
         this.away = on;
+        this.silent = 0;
         this.log?.info(on ? 'viewer out of sight: picture paused, sound goes on' : 'viewer back: picture resumed');
         if (!on) {
           this.needKey = true;

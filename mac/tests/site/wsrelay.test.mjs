@@ -320,7 +320,7 @@ async function playSound(arrivals, tone) {
   };
   const m = Object.create(RelayMedia.prototype);
   m.log = e => assert.fail(e);
-  m.audio = { ac, dest: {}, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0 };
+  m.audio = { ac, dest: {}, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0, hold: 0.05, lates: [], cameAt: 0, brought: 0 };
   arrivals.forEach((t, i) => {
     ac.currentTime = t;
     const data = Float32Array.from({ length: 960 }, (_, k) => tone(i * 960 + k));

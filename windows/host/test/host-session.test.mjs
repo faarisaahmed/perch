@@ -1563,13 +1563,20 @@ test('a viewer out of sight gets no picture, only sound; back, the picture start
 });
 
 test('a viewer silent for a minute is taken as gone; not one out of sight, nor one that never pinged', async () => {
-  const { Session, SILENT_CHECKS } = await import('../src/session.mjs');
-  const make = over => ({ state: 'ready', away: false, pinged: true, heard: false, silent: 0, ended: null,
+  const { Session, SILENT_CHECKS, AWAY_SILENT_CHECKS } = await import('../src/session.mjs');
+  const make = over => ({ state: 'ready', away: false, pinged: true, heard: false, silent: 0, ended: null, sent: [], _send(m) { this.sent.push(m.t); },
     end(reason) { this.state = 'ended'; this.ended = reason; }, ...over });
   const checks = (s, n) => { for (let i = 0; i < n; i++) Session.prototype._checkSilent.call(s); return s; };
   assert.equal(checks(make(), SILENT_CHECKS - 1).ended, null);
   assert.equal(checks(make(), SILENT_CHECKS).ended, 'disconnected');
-  assert.equal(checks(make({ away: true }), 100).ended, null, 'out of sight');
+  // Out of sight it gets longer, and is asked for a word each time: a page that answers stays.
+  const away = checks(make({ away: true }), AWAY_SILENT_CHECKS - 1);
+  assert.deepEqual([away.ended, away.sent.length, away.sent[0]], [null, AWAY_SILENT_CHECKS - 1, 'echo']);
+  assert.equal(checks(away, 1).ended, 'disconnected');
+  const there = make({ away: true });
+  for (let i = 0; i < 3 * AWAY_SILENT_CHECKS; i++) { there.heard = true; checks(there, 1); }
+  assert.equal(there.ended, null, 'out of sight, and answering');
+  assert.deepEqual(checks(make(), 3).sent, [], 'in sight its own pings say it');
   assert.equal(checks(make({ pinged: false }), 100).ended, null, 'an older viewer');
   // A word from it in between, and the count starts again.
   const s = checks(make(), SILENT_CHECKS - 1);

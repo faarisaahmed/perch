@@ -27,6 +27,13 @@ const AUDIO_MAX_LAG_S = 0.25;  // more queued than this and what waits is thrown
 const AUDIO_WATCH_S = 1;
 const AUDIO_SPARE_S = 0.05;
 const AUDIO_CUT_EVERY_S = 0.1;
+// ...or more than AUDIO_SPARE_S, where the sound comes unevenly: as long as the second longest hold-up of the last minute (one
+// alone may be anything), up to AUDIO_MOST_SPARE_S. Always trimmed to the 50 ms, a school Chromebook's sound ran out 2 to 7
+// times every 20 s, on a link otherwise fine, and as often again was shortened back to where it would run out next (host.log,
+// 22 December 2026). A longer hold-up than AUDIO_PAUSE_S says nothing: nothing was playing, or no cushion covers it.
+const AUDIO_MOST_SPARE_S = 0.15;
+const AUDIO_LEARN_S = 60;
+const AUDIO_PAUSE_S = 0.4;
 
 export function relayMediaSupported() {
   return typeof globalThis.VideoDecoder === 'function' && typeof globalThis.EncodedVideoChunk === 'function'
@@ -123,8 +130,10 @@ export class RelayMedia {
     const ac = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
     const dest = ac.createMediaStreamDestination();
     // waiting: sounds scheduled and not over; least: the least that waited (s) since `since`; spare: how much to leave out.
+    // hold: how much to keep waiting; lates: the hold-ups that says it by ([when, s]); cameAt, brought: the last message's.
     // decoder: WebCodecs' AudioDecoder, or for a browser without one for Opus, `opus` (vendor/opus-decoder.min.js).
-    this.audio = { ac, dest, decoder: null, opus: null, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0 };
+    this.audio = { ac, dest, decoder: null, opus: null, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0,
+      hold: AUDIO_SPARE_S, lates: [], cameAt: 0, brought: 0 };
     this._startDecoder().catch(e => this.log(`relay sound unavailable: ${e.message}`));
     this.stream.addTrack(dest.stream.getAudioTracks()[0]);
     // Browsers start an audio context paused until the person taps, clicks or types, and a paused one plays nothing:
@@ -317,6 +326,19 @@ export class RelayMedia {
     }
   }
 
+  // How much sound to keep waiting (a.hold), from how late each came: `secs` of it now, and the packets of one message
+  // together. Late is by how much more than what the last message brought had gone by since.
+  _learnHold(a, now, secs) {
+    if (now - a.cameAt < 0.005) { a.brought += secs; return; }
+    const late = now - a.cameAt - a.brought;
+    if (late > 0.01 && late < AUDIO_PAUSE_S) a.lates.push([now, late]);
+    a.lates = a.lates.filter(l => now - l[0] < AUDIO_LEARN_S);
+    const second = a.lates.map(l => l[1]).sort((x, y) => y - x)[1] ?? 0;
+    a.hold = Math.min(AUDIO_MOST_SPARE_S, Math.max(AUDIO_SPARE_S, second + 0.02)); // (one shortening takes up to 10 ms)
+    a.cameAt = now;
+    a.brought = secs;
+  }
+
   // Decoded sound, one Float32Array a channel, played after what's already waiting.
   _playPlanes(planes, sampleRate) {
     try {
@@ -324,20 +346,22 @@ export class RelayMedia {
       if (!a || this.closed || !planes.length || !planes[0].length) return;
       const now = a.ac.currentTime;
       const ahead = a.playAt - now;
+      this._learnHold(a, now, planes[0].length / sampleRate);
       if (ahead < 0.005) {
         if (a.playAt) a.gaps = (a.gaps ?? 0) + 1;
         a.playAt = now + AUDIO_LEAD_S;
         a.least = Infinity; a.since = now; a.spare = 0;
       } else if (ahead > AUDIO_MAX_LAG_S) {
-        // What waits is stopped, not left to play under the new sound.
-        for (const s of a.waiting) { if (s.at > now) { try { s.src.stop(); } catch {} } }
-        const playing = a.waiting.filter(s => s.at <= now);
-        a.playAt = Math.max(now + AUDIO_LEAD_S, ...playing.map(s => s.end));
-        a.waiting = playing;
+        // The next of what waits is still played, as much as is kept anyway; the rest is stopped, not left to play under
+        // the new sound.
+        const kept = a.waiting.filter(s => s.at <= now || s.end <= now + a.hold);
+        for (const s of a.waiting) { if (!kept.includes(s)) { try { s.src.stop(); } catch {} } }
+        a.playAt = Math.max(now + AUDIO_LEAD_S, ...kept.map(s => s.end));
+        a.waiting = kept;
         a.least = Infinity; a.since = now; a.spare = 0;
       } else {
         a.least = Math.min(a.least, ahead);
-        if (now - a.since >= AUDIO_WATCH_S) { a.spare = a.least - AUDIO_SPARE_S; a.least = Infinity; a.since = now; }
+        if (now - a.since >= AUDIO_WATCH_S) { a.spare = a.least - a.hold; a.least = Infinity; a.since = now; }
       }
       if (a.spare > 0 && !(a.playAt - a.cutAt < AUDIO_CUT_EVERY_S)) {
         const short = shorten(planes, sampleRate);

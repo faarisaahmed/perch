@@ -9,7 +9,7 @@ test('after a stall, the sound is shortened now and then, not every packet in a 
     createBufferSource: () => ({ connect() {}, start() {}, stop() {} }) };
   const m = Object.create(RelayMedia.prototype);
   Object.assign(m, { log() {}, closed: false, stats: {},
-    audio: { ac, dest: {}, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0 } });
+    audio: { ac, dest: {}, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0, hold: 0.05, lates: [], cameAt: 0, brought: 0 } });
   const tone = k => Float32Array.from({ length: 960 }, (_, i) => 0.3 * Math.sin(2 * Math.PI * 220 * (k * 960 + i) / 48000));
   const cuts = [];
   let waited = 0;
@@ -26,4 +26,53 @@ test('after a stall, the sound is shortened now and then, not every packet in a 
   for (let i = 1; i < cuts.length; i++) assert.ok(cuts[i] - cuts[i - 1] >= 0.079, `apart: ${cuts}`);
   assert.ok(m.audio.playAt - now < 0.1, `caught up within 5 s: ${m.audio.playAt - now} s waiting`);
   assert.equal(m.audio.gaps, 1, 'the stall itself, counted');
+});
+
+// A player on a made-up clock, and `secs` of sound sent to it 20 ms at a time, held up as heldUntil(due) says.
+function play(secs, heldUntil) {
+  let now = 0;
+  const started = [];
+  const ac = { get currentTime() { return now; }, createBuffer: (c, n, r) => ({ duration: n / r, copyToChannel() {} }),
+    createBufferSource: () => { const s = { off: false, connect() {}, start(t) { s.t = t; started.push(s); }, stop() { s.off = true; } }; return s; } };
+  const m = Object.create(RelayMedia.prototype);
+  Object.assign(m, { log(e) { throw new Error(e); }, closed: false, stats: {},
+    audio: { ac, dest: {}, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0, hold: 0.05, lates: [], cameAt: 0, brought: 0 } });
+  const tone = Float32Array.from({ length: 960 }, (_, i) => 0.3 * Math.sin(2 * Math.PI * 200 * i / 48000));
+  const gapsAt = [];
+  for (let k = 0; k * 0.02 < secs; k++) {
+    now = Math.max(now, heldUntil(k * 0.02));
+    const was = m.audio.gaps ?? 0;
+    m._playPlanes([tone, tone], 48000);
+    if ((m.audio.gaps ?? 0) > was) gapsAt.push(k * 0.02);
+  }
+  return { a: m.audio, now, gapsAt, started };
+}
+const every = (n, long) => due => (due > 1 && due % n < long ? due - due % n + long : due);
+
+test('a link that holds the sound up again and again: more is kept waiting, and it stops running out', () => {
+  // A school Chromebook over the relay: ran out 2 to 7 times every 20 s (host.log, 22 December 2026).
+  const r = play(120, every(5, 0.12));
+  assert.ok(r.gapsAt.length >= 1 && r.gapsAt.length <= 3, `ran out ${r.gapsAt.length} times in 24 hold-ups (before: nearly every one)`);
+  assert.ok(r.gapsAt.every(t => t < 20), `only at first: ${r.gapsAt}`);
+  assert.ok(r.a.hold > 0.1 && r.a.hold <= 0.15, `kept waiting: ${r.a.hold}`);
+});
+
+test('one hold-up alone changes nothing, and a minute after the last the sound is as close as ever', () => {
+  assert.equal(play(30, due => (due > 10 && due < 10.12 ? 10.12 : due)).a.hold, 0.05);
+  const r = play(200, due => (due < 60 ? every(5, 0.12)(due) : due));
+  assert.equal(r.a.hold, 0.05);
+  assert.ok(r.a.playAt - r.now < 0.1, `${r.a.playAt - r.now} s waiting`);
+});
+
+test('nothing sent for a while is not a hold-up', () => {
+  assert.equal(play(60, due => due + Math.floor(due / 5) * 2).a.hold, 0.05);
+});
+
+test('far too much waiting: the next of it is still played, without a hole', () => {
+  const r = play(12, due => (due > 5 && due < 5.35 ? 5.35 : due));
+  const kept = r.started.filter(s => !s.off).sort((x, y) => x.t - y.t);
+  const off = r.started.length - kept.length;
+  assert.ok(off > 0 && off < 20, `${off} thrown away`);
+  const holes = kept.slice(1).filter((s, i) => s.t - kept[i].t > 0.0201).length;
+  assert.equal(holes, 1, 'only the hold-up itself is heard as a gap');
 });
