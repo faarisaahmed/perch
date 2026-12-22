@@ -16,6 +16,7 @@
 // in core/relay first), as on a network that blocks WebRTC, with a link that slow (0: unlimited) and that much delay
 // (and jitter) between the relay and both ends (tests/e2e/throttle.mjs), e.g. PERCH_BENCH_RELAY=4000,30 or 0,20,30. A 4th and 5th number: hold everything for so
 // many ms, every so many (Wi-Fi's delay spikes), e.g. 0,20,10,900,8000.
+// A 6th to 8th: carry only so many kbit/s for so many ms, every so many (a dip), e.g. 9000,30,0,0,0,2500,6000,40000.
 // PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
 // is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
 // PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
@@ -390,7 +391,8 @@ try {
   }
   if (RELAY) {
     relay = await startRelay();
-    throttle = await startThrottle({ target: { port: relay.port }, kbps: RELAY[0] || 0, delayMs: RELAY[1] || 0, jitterMs: RELAY[2] || 0, spikeMs: RELAY[3] || 0, spikeEvery: RELAY[4] || 8000 });
+    throttle = await startThrottle({ target: { port: relay.port }, kbps: RELAY[0] || 0, delayMs: RELAY[1] || 0, jitterMs: RELAY[2] || 0, spikeMs: RELAY[3] || 0, spikeEvery: RELAY[4] || 8000,
+      dipKbps: RELAY[5] || 0, dipMs: RELAY[6] || 0, dipEvery: RELAY[7] || 60000 });
     await api('workerRelaySet', { url: `http://127.0.0.1:${throttle.port}` });
   }
   const { result: t } = await api('totpStart', {});

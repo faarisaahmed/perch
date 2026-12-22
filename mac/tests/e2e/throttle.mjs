@@ -3,10 +3,12 @@
 // What the client sends goes straight through. kbps 0: no limit, only the delay. `jitterMs`: up to that much more for
 // any chunk, at random, order kept (as Wi-Fi or a phone's network delays: a late chunk holds up the ones behind it).
 // `spikeMs`: about every `spikeEvery` ms the link holds everything for that long, then goes on: Wi-Fi's delay spikes.
+// `dipKbps`: every `dipEvery` ms the link carries only that much for `dipMs`, as a busy Wi-Fi's does.
 import { createServer, connect } from 'node:net';
 
-export function startThrottle({ target, kbps = 0, delayMs = 0, jitterMs = 0, spikeMs = 0, spikeEvery = 8000 }) {
-  const sockets = new Set();
+export function startThrottle({ target, kbps = 0, delayMs = 0, jitterMs = 0, spikeMs = 0, spikeEvery = 8000, dipKbps = 0, dipMs = 0, dipEvery = 60000 }) {
+  const sockets = new Set(), born = performance.now();
+  const rate = now => (dipKbps && now - born >= dipEvery && (now - born) % dipEvery < dipMs ? dipKbps : kbps);
   const server = createServer(client => {
     const upstream = connect(target.port, target.host ?? '127.0.0.1');
     sockets.add(client).add(upstream);
@@ -30,7 +32,8 @@ export function startThrottle({ target, kbps = 0, delayMs = 0, jitterMs = 0, spi
       const now = performance.now();
       let start = Math.max(now, busyUntil);
       if (spikeMs && now >= spikeAt) { start += spikeMs; spikeAt = now + spikeMs + spikeEvery; }
-      busyUntil = kbps ? start + d.length * 8 / kbps : start; // kbit/s = bits per ms
+      const speed = rate(now);
+      busyUntil = speed ? start + d.length * 8 / speed : start; // kbit/s = bits per ms
       lastAt = Math.max(lastAt, busyUntil + delayMs + (jitterMs ? jitterMs * Math.random() : 0));
       queue.push({ at: lastAt, data: d });
       held += d.length;

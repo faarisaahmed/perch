@@ -1760,3 +1760,40 @@ test('over the relay: a limit found on little evidence is tried again soon, then
   assert.ok(weak.at(-1) >= 115 && weak.at(-1) <= 120, `no longer than any other: ${weak}`);
   for (const sure of [{ rtt: 0.12, got: 0.6 }, { rtt: 0.25, got: 1 }]) assert.ok(run(sure).every(s => s >= 115), `${JSON.stringify(sure)}: ${run(sure)}`);
 });
+
+test('over the relay: a limit found in a dip is tried again soon; one the link always had is remembered as before', () => {
+  // host.log, December 2026: 9.4 Mbit/s getting through, 3.4 for a few seconds, and 2.9 for the next two minutes.
+  const run = (cap, seconds) => {
+    const clock = fakeClock();
+    let queue = 0; // ms
+    const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => b.target, offeredKbps: () => b.target,
+      deliveredKbps: () => Math.min(b.target, cap(clock.now() - t0)) });
+    const t0 = clock.now(), seen = [];
+    b.target = 4000;
+    for (let i = 0; i < seconds * 2; i++) {
+      clock.tick(500);
+      const c = cap(clock.now() - t0);
+      queue = Math.max(0, queue + 500 * (b.target / c - 1));
+      b.onReport({ fractionLost: 0, rtt: (60 + queue) / 1000 });
+      seen.push({ s: (clock.now() - t0) / 1000, target: b.target, queue });
+    }
+    return { b, seen, at: s => seen.find(x => x.s >= s) };
+  };
+  const dip = run(ms => (ms > 40000 && ms < 48000 ? 3000 : 9000), 90);
+  assert.ok(dip.at(47).target < 3200, `cut for the dip: ${dip.at(47).target}`);
+  assert.ok(dip.at(75).target > 6000, `back within half a minute of it, not two: ${dip.at(75).target}`);
+  // A link that stays slow: tried ever less often, up to the two minutes.
+  const slow = run(ms => (ms > 40000 ? 3000 : 9000), 280);
+  const late = slow.seen.filter(x => x.s > 60), full = late.filter((x, i) => x.queue > 60 && !(late[i - 1]?.queue > 60));
+  assert.ok(full.length <= 5, `${full.length} times full in 220 s`);
+  // Dips that keep coming are waited out longer each time, though the link is itself again between them.
+  const often = run(ms => (ms > 30000 && ms % 20000 < 5000 ? 3000 : 9000), 200);
+  assert.ok(often.b.dipFor >= 40000, `more careful each time: ${often.b.dipFor}`);
+  // Far apart, each is tried again as soon as the first.
+  const rare = run(ms => (ms > 30000 && ms % 90000 < 6000 ? 3000 : 9000), 280);
+  assert.equal(rare.b.dipFor, 10000);
+  // One that never carried more isn't a dip.
+  const always = run(() => 4000, 60);
+  assert.equal(always.b.dipAt, 0);
+  assert.equal(always.b.dipFor, 10000);
+});

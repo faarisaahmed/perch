@@ -69,6 +69,15 @@ export const CEILING_MEMORY_MS = 120000;
 // (tests/e2e/latency.bench.mjs, PERCH_BENCH_RELAY=0,25,40, December 2026).
 const WEAK_CEILING_MS = 10000;
 const WEAK_QUEUE_MS = 100;
+// So is one found in a dip: well under (DIP_UNDER) what this link carried for a while (three reports running) in the last
+// BEST_OVER_MS. A link that is always that slow never carried more. A school's Wi-Fi that carried 9 Mbit/s ran at 3.4 for a few
+// seconds, and the picture stood at 2.9 Mbit/s and 30 frames a second for the two minutes after, the link clean all the
+// while: 58 of 567 minutes over the relay in one Mac's host.log went by so (December 2026).
+const DIP_UNDER = 1.5;
+const BEST_OVER_MS = 300000;
+// Dips closer together than this are how the link is: each is waited out longer than the last, though it recovers between them.
+const DIPS_APART_MS = 45000;
+const SAME_DIP_MS = 5000; // cuts this close together are one dip's
 const PROVEN_SHARE = 0.7; // see noteProven
 const MEASURED_SHARE = 0.8; // see noteMeasured
 const ROOM_SHARE = 0.75, ROOM_STEP = 1.5; // see noteRoom
@@ -223,6 +232,10 @@ export class BitrateController {
     this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
     this.quietCutAt = -Infinity; // the last queue on a quiet screen (QUIET_OFFERED)
     this.carried = [];          // the last CARRIES_OVER_MS: { t, sent, got }
+    this.bests = [];            // what got through for a while, over BEST_OVER_MS: { t, got }, only those not since beaten
+    this.dipFor = WEAK_CEILING_MS; // how long the last ceiling found in a dip is remembered,
+    this.dipAt = 0;             // where it was (kbps; 0: none, or the link has carried well over it since),
+    this.dipSeenAt = -Infinity; // and when
     this.softCut = null;        // the last soft cut, until it is known what it was: { t, flowing: reports with data arriving }
     this.noiseMs = 0;           // delay that comes and goes whatever is sent (see NOISE_AFTER_MS)
     this.noiseAt = -Infinity;   // when it was last there
@@ -436,7 +449,15 @@ export class BitrateController {
     this.ceilingAt = t;
     this.ceilingHinted = false;
     const weak = this.ceilingMeasured && !wifi && !lost && got !== null && sent !== null && got >= sent * GOT_ALL && this.queueMs < WEAK_QUEUE_MS;
-    this.ceilingFor = weak ? this.weakFor : CEILING_MEMORY_MS;
+    const dip = this.ceilingMeasured && !wifi && this._bestCarried(t) > this.ceiling * DIP_UNDER;
+    if (dip) {
+      const since = t - this.dipSeenAt;
+      if (!this.dipAt && since > DIPS_APART_MS) this.dipFor = WEAK_CEILING_MS;
+      else if (since > SAME_DIP_MS) this.dipFor = Math.min(CEILING_MEMORY_MS, this.dipFor * 2);
+      this.dipAt = this.ceiling;
+      this.dipSeenAt = t;
+    }
+    this.ceilingFor = Math.min(weak ? this.weakFor : CEILING_MEMORY_MS, dip ? this.dipFor : CEILING_MEMORY_MS);
     if (weak) this.weakFor = Math.min(CEILING_MEMORY_MS, this.weakFor * 2);
     // The browser's estimate cutting again where the link last ran out in this session is no blip: it is the link.
     // Climbing past it at 15% a second as a guess (see onRemb) put 1.2 Mbit/s more than an 8 Mbit/s link carries into
@@ -526,6 +547,21 @@ export class BitrateController {
     let sent = 0, got = 0;
     for (const c of this.carried) { sent = Math.max(sent, c.sent); got = Math.max(got, c.got); }
     return got >= sent * CARRIES;
+  }
+
+  // The most this link carried for a while lately (kbps), see DIP_UNDER.
+  _bestCarried(t) {
+    while (this.bests.length && t - this.bests[0].t > BEST_OVER_MS) this.bests.shift();
+    return this.bests[0]?.got ?? 0;
+  }
+
+  // The least of the last three reports, so that what waited behind a stall, arriving all at once, isn't it.
+  _noteCarried(t) {
+    if (this.carried.length < 3) return;
+    const got = Math.min(...this.carried.slice(-3).map(c => c.got));
+    while (this.bests.length && this.bests.at(-1).got <= got) this.bests.pop();
+    this.bests.push({ t, got });
+    if (this.dipAt && got > this.dipAt * DIP_UNDER) this.dipAt = 0; // it is over
   }
 
   // After a soft cut: was it the link after all? See SOFT_CHECK_MS.
@@ -647,6 +683,7 @@ export class BitrateController {
     if (this.ceilingMeasured) {
       this.carried.push({ t, sent: this.sentKbps() ?? 0, got: this.deliveredKbps() ?? 0 });
       while (t - this.carried[0].t > CARRIES_OVER_MS) this.carried.shift();
+      this._noteCarried(t);
       this._checkSoftCut(t);
     }
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
