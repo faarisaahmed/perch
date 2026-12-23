@@ -1622,17 +1622,25 @@ test('a first session on a slow link: what was lost before its first cut is not 
 });
 
 test('a first reading of a poor link is climbed past again; one of a better link is held to', () => {
-  const after = (start, kbps) => {
+  const after = (start, kbps, link) => {
     let t = 10_000;
     const b = new BitrateController({ preset: QUALITY.balanced, now: () => t, startAt: start, floor: 120,
-      sentKbps: () => b.target, deliveredKbps: () => b.target });
+      sentKbps: () => b.target, deliveredKbps: () => Math.min(b.target, link) });
     assert.ok(b.noteMeasured(kbps));
     assert.equal(b.target, Math.round(kbps * 0.8));
-    for (let i = 0; i < 60; i++) { t += 500; b.onReport({ fractionLost: 0, rtt: 0.04 }); }
-    return b.target;
+    let queue = 0, worst = 0; // ms
+    for (let i = 0; i < 120; i++) {
+      t += 500;
+      queue = Math.max(0, queue + 500 * (b.target / link - 1));
+      b.onReport({ fractionLost: 0, rtt: (40 + queue) / 1000 });
+      worst = Math.max(worst, queue);
+    }
+    return { target: b.target, worst };
   };
-  assert.ok(after(330, 291) > 500, 'the link carries 600');
-  assert.ok(after(3000, 2000) <= 2000, 'a 2 Mbit/s link is not overrun');
+  assert.ok(after(330, 291, 600).target > 500, 'the link carries 600');
+  const right = after(3000, 2000, 2000);
+  assert.ok(right.target <= 2200 && right.worst < 120, `a 2 Mbit/s link is not overrun: ${JSON.stringify(right)}`);
+  assert.ok(after(3000, 2000, 5000).target > 3000, 'and one that carries more is found out');
 });
 
 test('picture size: pictures too heavy to move at all give way too, though they leave the link part empty', () => {

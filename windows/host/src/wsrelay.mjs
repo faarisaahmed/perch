@@ -46,6 +46,7 @@ const JUDGE_MS = 500;
 const ROOM_ACKS = 3;                 // after the first ack, how many more _judgeRoom waits for
 const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
 const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
+const PROVEN_FOR_MS = 10000;         // how long a picture that got through fast speaks for the link (provenSince)
 const TRY_AFTER_MS = 2000, TRY_MOST_MS = 60000; // see _tryLink
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
 const DUE_MAX_MS = 2000;             // (dueKbps looks back no further)
@@ -494,6 +495,7 @@ export class WsMediaSender {
     this.audioQueue = [];
     this.recent = [];
     this.recentBytes = 0;
+    this.fast = [];         // the same for PROVEN_FOR_MS, only those no later one beats (provenSince)
     this.proven = [];       // [time, kbit/s] pictures big enough to say it got through at, lately (provenKbps)
     this.sentLog = [];      // [time, bytes] of the last few seconds (dueKbps)
     this.unsent = [];       // [time, bytes] of frames the encoder gave that weren't sent, in the last second
@@ -515,7 +517,7 @@ export class WsMediaSender {
     this.soundLate = false; // sound is being dropped because the picture is too far behind (SOUND_LATE_MS)
     this.bitrate = new BitrateController({
       preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), deliveredKbps: () => this.deliveredKbps(),
-      dueKbps: () => this.dueKbps(), provenKbps: () => this.provenKbps(),
+      dueKbps: () => this.dueKbps(), provenKbps: () => this.provenKbps(), provenSince: t => this.provenSince(t),
       startAt: RELAY_START_KBPS, floor: RTP_FLOOR_KBPS, holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
       offeredKbps: () => this.offeredKbps(), stalled: () => this.stalled(),
       onTarget: kbps => {
@@ -651,7 +653,12 @@ export class WsMediaSender {
     if (!this.acks && sentAt !== null && bytes * 8 / Math.max(1, t - heldMs - this.inflight[0][1]) >= FIRST_OK_KBPS) this.firstFull = false;
     if (sentAt !== null) {
       const fastest = this._carried(i, t - heldMs);
-      if (fastest) { this.proven.push([t, fastest]); this._trimProven(t); }
+      if (fastest) {
+        this.proven.push([t, fastest]);
+        this._trimProven(t);
+        while (this.fast.length && (this.fast.at(-1)[1] <= fastest || t - this.fast[0][0] > PROVEN_FOR_MS)) { if (this.fast.at(-1)[1] <= fastest) this.fast.pop(); else this.fast.shift(); }
+        this.fast.push([t, fastest]);
+      }
       const carried = this.firsts || this.bitrate.ceilingHinted || this.bitrate.guessing ? fastest : 0;
       if (carried && this.bitrate.ceilingHinted) this.bitrate.noteProven(carried, RELAY_START_KBPS);
       this._judgeFirst(t - heldMs, bytes, t - heldMs - sentAt, carried);
@@ -803,6 +810,12 @@ export class WsMediaSender {
   }
 
   _trimProven(t) { while (this.proven.length && t - this.proven[0][0] > 1500) this.proven.shift(); }
+
+  // The fastest a picture got through since `from`, at most PROVEN_FOR_MS ago; 0: none big enough to say.
+  provenSince(from) {
+    const least = Math.max(from, this.now() - PROVEN_FOR_MS);
+    return this.fast.find(([t]) => t > least)?.[1] ?? 0;
+  }
 
   // The fastest a picture got through in the last second and a half, its round trip and all (so never more than the link
   // carries), or null when none was big enough to say.

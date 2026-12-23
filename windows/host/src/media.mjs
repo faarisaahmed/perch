@@ -138,6 +138,8 @@ export const STALL_MS = 450;
 // was sent in one. Below CARRIES of it, it is the link, cut for in full. (Except the first time: nothing is known yet.)
 const CARRIES_OVER_MS = 10000;
 const CARRIES = 0.6;
+const EARLY_CEILING_MS = 10000; // see _knowsCeiling
+const PROVEN_USE = 0.85, PROVEN_BACK_MS = 15000; // see _spared, _takeBack
 const GOT_ALL = 0.9; // of what is due, acked: the link kept none of it back (_gotThrough)
 // The first time, it shows soon after: what waited behind a stall arrives all at once. Still queueing SOFT_CHECK_MS after a
 // soft cut, with data getting through again and far less of it than was sent: the link, cut for then and not at the next
@@ -193,7 +195,7 @@ export class BitrateController {
   // sentKbps: what is actually going out right now (measured), or null when unknown. deliveredKbps: what the viewer
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
-    deliveredKbps = () => null, dueKbps = () => null, provenKbps = () => null, receivedKbps = () => null, startAt = 0,
+    deliveredKbps = () => null, dueKbps = () => null, provenKbps = () => null, provenSince = () => 0, receivedKbps = () => null, startAt = 0,
     onHold = () => {}, holdingBack = () => false, offeredKbps = () => null, stalled = () => false, floor = FLOOR_KBPS } = {}) {
     this.now = now;
     this.floor = floor;     // never below this
@@ -204,6 +206,10 @@ export class BitrateController {
     // receivedKbps: what the browser's reports say arrived over WebRTC (packets received times their size), or null.
     // Used as deliveredKbps is for where the link ran out, but not as a measured ceiling to be held under (the relay's).
     this.receivedKbps = receivedKbps;
+    this.provenSince = provenSince; // ... or since a time, for a while longer; 0: none
+    this.earlyAt = NaN;             // when a ceiling was read off the first acks (noteMeasured)
+    this.cutFrom = 0;               // where the target was before the cuts of the last PROVEN_BACK_MS
+    this.provenFrom = -Infinity;    // the proof since then hasn't been used for a cut yet (_spared)
     this.provenKbps = provenKbps; // over the relay: how fast a picture just got through, or null
     this.dueKbps = dueKbps; // over the relay: what was sent early enough for deliveredKbps to have it in, or null
     this.holdingBack = holdingBack; // true while frames are being dropped because the link can't keep up
@@ -280,7 +286,12 @@ export class BitrateController {
     this._trackLink(t);
   }
 
-  _knowsCeiling(t) { return this.ceiling > 0 && t - this.ceilingAt < this.ceilingFor; }
+  // (One read off a session's first acks alone, two of them: a hiccup at sign-in held a 4 Mbit/s link at 1.4 for 105 s
+  // (tests/e2e/latency.bench.mjs, December 2026). With the screen moving, a link that is slow soon says so again.)
+  _knowsCeiling(t) {
+    if (this.ceilingAt === this.earlyAt && !this.ceilingGuessed && t - this.ceilingAt > EARLY_CEILING_MS && !this._appLimited()) return false;
+    return this.ceiling > 0 && t - this.ceilingAt < this.ceilingFor;
+  }
 
   // What this link carried when it last ran out, as the viewer remembers it from its last session (its first 'view'
   // says): start a little below that, as after running out, and go above it only gently. Starting at the preset's
@@ -332,8 +343,9 @@ export class BitrateController {
     if (kbps >= this.target * 0.95 || this.lastDecrease || this._clamp(to) >= this.target) return false;
     const t = this.now();
     this.why = `the first pictures got through at ${Math.round(kbps)}`;
+    this.cutFrom = this.target;
     this.ceiling = kbps;
-    this.ceilingAt = this.hintAt = this.lastDecrease = t;
+    this.ceilingAt = this.earlyAt = this.hintAt = this.lastDecrease = t;
     this.ceilingFor = CEILING_MEMORY_MS;
     this.ceilingHinted = this.ceilingWifi = false;
     // (Down here, as after a cut, climbed past again: 291 read off a 600 kbit/s link held the picture at 233 and 7 frames a
@@ -412,13 +424,38 @@ export class BitrateController {
 
   // The link ran out: remember where, then cut to `kbps`. Where is what was really going out, unless the screen was
   // quiet (then the trickle says nothing about the link, and all there is to go on is the target).
+  // Over the relay: a picture that got through fast shows what the link carries at least. So a queue with such a picture
+  // since the last one is the link standing still for a moment (Wi-Fi, a busy computer), which no bitrate prevents: the
+  // cut goes no lower than that. In a real dip no more come, and the next reading, half a second later, cuts as ever.
+  _spared(t) {
+    const proof = this.provenSince(this.provenFrom) * PROVEN_USE;
+    this.provenFrom = t;
+    return proof;
+  }
+
+  // ... and one that comes after a cut says the cut went too far.
+  _takeBack(t) {
+    if (this.lastDecrease === -Infinity || t - this.lastDecrease > PROVEN_BACK_MS) return false;
+    const proof = this.provenSince(this.lastDecrease), to = Math.min(this.preset.maxKbps, this.cutFrom, proof * PROVEN_USE);
+    if (to <= this.target * 1.1) return false;
+    if (this.ceiling && proof > this.ceiling) this.ceiling = Math.min(proof, Math.max(this.cutFrom, this.ceiling));
+    this.why = `a picture got through at ${Math.round(proof)}: the cut went too far`;
+    this.softCut = this.cutTrial = null;
+    this.lastIncrease = t;
+    this._set(to);
+    return true;
+  }
+
   _cut(t, kbps, why, lost = 0, guessed = false, wifi = false) {
+    const spared = lost ? 0 : this._spared(t);
+    kbps = Math.max(kbps, spared);
     // A cut that lowers nothing (the target is at the floor already) is no cut: it neither restarts the wait before
     // the next step up nor counts as a hint that the link is full. As one, it was its own evidence: each low estimate
     // from the browser, believed because the last cut was a hint, cut again, and a session on a clean link (no loss,
     // no queue, a 9 ms round trip) stood at the 300 kbit/s floor for six minutes while Chrome's estimate stayed at
     // 115-200 kbit/s (host.log, December 2026).
     if (this._clamp(kbps) >= this.target) return;
+    if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) this.cutFrom = this.target;
     this.why = why;
     const wasGuessed = this.ceilingGuessed;
     this.ceilingGuessed = guessed;
@@ -444,7 +481,7 @@ export class BitrateController {
     this.ceilingWifi = wifi;
     // (Wi-Fi losing packets says nothing about how much the link carries: what got through is less only by what was
     // lost. Remembered as where the target was, else each burst counted as the link found again 18% lower.)
-    this.ceiling = wifi ? this.target : got !== null ? Math.min(got, this.target)
+    this.ceiling = wifi ? this.target : got !== null ? Math.min(Math.max(got, spared), this.target)
       : sent !== null && !this._appLimited() ? Math.min(sent * (1 - lost), this.target) : this.target;
     this.ceilingAt = t;
     this.ceilingHinted = false;
@@ -728,6 +765,8 @@ export class BitrateController {
       const spike = quiet && t - this.quietCutAt >= QUIET_AGAIN_MS && (this.quietCutAt === -Infinity || this._carries());
       if (quiet) this.quietCutAt = t;
       if (spike) {
+        if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) this.cutFrom = this.target;
+        to = Math.max(to, this._spared(t));
         this.why = `packets queueing ${Math.round(this.queueMs)} ms, ${this.stalled() ? 'after a stall' : 'little being sent'}`;
         this.lastDecrease = this.hintAt = t;
         this.softCut = { t, flowing: 0 };
@@ -736,6 +775,8 @@ export class BitrateController {
       }
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
       this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
+    } else if (!fractionLost && this.queueMs < QUEUE_HINT_MS && this._takeBack(t)) {
+      // (done there)
     } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && !this._losingSteadily()
       && t - this.lastDecrease > 2000 && t - this.lastIncrease > 1000) {
       this.why = 'link clean';

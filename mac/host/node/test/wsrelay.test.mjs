@@ -892,3 +892,48 @@ test('a calm screen that starts to move: what has had no time to be acked is not
     assert.ok(over(slow, 'p95') < 200, `${rate}: ${over(slow, 'p95')} ms`);
   }
 });
+
+// A moving screen for `seconds` over a link that carries `rate` kbit/s (`startRate` for its first 1.2 s) and, about every
+// `gap` ms, stands still both ways for up to `hold` ms, whatever is sent: Wi-Fi, or a busy computer. The mean bitrate and
+// frames a second after ten seconds, and the share of the time under 1 Mbit/s.
+function heldUp({ rate = Infinity, startRate = rate, gap = 0, hold = 0, seed, seconds = 120 }) {
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  let t = 1000, free = 0, due = null, lastAck = -Infinity, want = true, until = 0, next = gap ? 5000 : Infinity, tick = 0;
+  let sum = 0, n = 0, low = 0, shown = 0;
+  const arriving = [], acks = [];
+  const m = new WsMediaSender({ peer: { bufferedAmount: 0, av: true, _send: () => {} }, now: () => t, onKeyframe: () => { want = true; }, onBitrate: () => {} });
+  m.start();
+  for (let ms = 0; ms < seconds * 1000; ms++) {
+    t = 1000 + ms;
+    if (ms >= next) { until = t + 100 + (hold - 100) * random() ** 2; next = until + 200 - 1000 - gap * Math.log(1 - random() * 0.999); }
+    if (ms >= tick) {
+      const every = m.bitrate.target >= 3000 ? 1000 / 60 : 1000 / 30, sent = m.totals.videoFrames;
+      tick += every;
+      const bytes = want ? Math.max(8000, Math.min(60000, m.bitrate.target * 1000 / 64)) : Math.round(m.bitrate.target / 8 * every * (0.6 + 0.8 * random()));
+      m.pushVideo({ keyframe: want, ptsUs: ms * 1000, data: new Uint8Array(bytes) });
+      if (m.totals.videoFrames > sent) { want = false; free = Math.max(free, t) + bytes * 8 / (ms < 1200 ? startRate : rate); arriving.push({ at: free + 30 + 5 * random(), pts: ms * 1000 }); }
+    }
+    if (t >= until) while (arriving.length && arriving[0].at <= t) { due = { pts: arriving.shift().pts, at: t }; if (ms > 10000) shown++; }
+    if (due && t - lastAck >= 200) { acks.push({ at: t + 30, pts: due.pts, held: t - due.at }); lastAck = t; due = null; }
+    if (t >= until) while (acks.length && acks[0].at <= t) { const a = acks.shift(); m.onAck(a.pts, a.held); }
+    if (ms && ms % 500 === 0) m._judge();
+    if (ms > 10000) { sum += m.bitrate.target; n++; if (m.bitrate.target < 1000) low++; }
+  }
+  m.stop();
+  assert.ok(m.fast.length < 200, `what it remembers stays small: ${m.fast.length}`);
+  return { mean: sum / n, low: low / n, fps: shown / (seconds - 10) };
+}
+const heldUpOver = (link, key) => { let sum = 0; for (let s = 1; s <= 6; s++) sum += heldUp({ ...link, seed: s * 7919 })[key]; return sum / 6; };
+
+test('a fast link that stands still again and again is not taken for a slow one', () => {
+  const link = { gap: 1200, hold: 1300 };
+  assert.ok(heldUpOver(link, 'low') < 0.01, `under 1 Mbit/s for ${Math.round(100 * heldUpOver(link, 'low'))}% of the time`);
+  assert.ok(heldUpOver(link, 'mean') > 9000, `${heldUpOver(link, 'mean')}`);
+  // ... and a slow one that does so too is still found.
+  for (const rate of [1000, 3000]) assert.ok(heldUpOver({ ...link, rate }, 'mean') < rate, `${rate}: ${heldUpOver({ ...link, rate }, 'mean')}`);
+});
+
+test('a hiccup at sign-in is not remembered as the link for minutes', () => {
+  assert.ok(heldUpOver({ rate: 4000, startRate: 1500 }, 'mean') > 2900, `${heldUpOver({ rate: 4000, startRate: 1500 }, 'mean')}`);
+  assert.ok(heldUpOver({ rate: 1500 }, 'mean') < 1500, 'a link that is that slow is');
+});

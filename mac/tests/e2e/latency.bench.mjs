@@ -28,6 +28,8 @@
 // frame, as this bench's probe of the picture does (PERCH_BENCH_PROBEON=1 leaves it on) and the viewer does not.
 // PERCH_BENCH_PAGECPU=1 also measures the viewer page's main thread while the picture plays, and what it runs.
 // PERCH_BENCH_SOUND=<seconds> (with PERCH_BENCH_RELAY) also counts the holes in the relay's sound.
+// PERCH_BENCH_SOAK=<minutes> only plays (with some mouse moves), and once a minute says what a long session would slowly
+// spoil: the page's memory after a garbage collection, the host's and the app's, their processor use, and the frame rate.
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
@@ -200,6 +202,32 @@ function cpuSeconds() {
   if (me) out.app = secs(me.time);
   walk(perch.pid, 0);
   return out;
+}
+
+async function soak(page, minutes) {
+  await page.send('Performance.enable'); await page.send('HeapProfiler.enable');
+  const hostPid = Number(execFileSync('/usr/bin/pgrep', ['-P', String(perch.pid)]).toString().trim().split('\n')[0]);
+  const rss = pid => Number(execFileSync('/bin/ps', ['-o', 'rss=', '-p', String(pid)])) / 1024;
+  const was = () => ({ cpu: cpuSeconds(), at: Date.now() });
+  let a = was(), sa = await page.eval(STATS), task = null;
+  console.log('soak  min   fps  kbit/s | page heap MB  nodes  listeners  cpu % | host MB  cpu % | app MB  cpu %');
+  for (let i = 1; i <= minutes; i++) {
+    const until = a.at + 60000;
+    while (Date.now() < until) {
+      for (let k = 0; k < 10; k++) await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 300 + 40 * k, y: 300 + (i * 7 + k) % 100 });
+      await sleep(Math.min(2000, Math.max(0, until - Date.now())));
+    }
+    const sb = await page.eval(STATS);
+    const b = was(), secs = (b.at - a.at) / 1000;
+    await page.send('HeapProfiler.collectGarbage', {}, 60000);
+    const m = Object.fromEntries((await page.send('Performance.getMetrics')).metrics.map(x => [x.name, x.value]));
+    const load = task === null ? NaN : (m.TaskDuration - task) / secs * 100;
+    task = m.TaskDuration;
+    console.log(`soak ${String(i).padStart(4)}  ${((sb.fdec - sa.fdec) / secs).toFixed(1).padStart(4)}  ${((sb.bytes - sa.bytes) * 8 / 1000 / secs).toFixed(0).padStart(6)} | ` +
+      `${(m.JSHeapUsedSize / 1048576).toFixed(2).padStart(12)}  ${String(m.Nodes).padStart(5)}  ${String(m.JSEventListeners).padStart(9)}  ${load.toFixed(1).padStart(5)} | ` +
+      `${rss(hostPid).toFixed(0).padStart(7)}  ${((b.cpu.host - a.cpu.host) / secs * 100).toFixed(1).padStart(5)} | ${rss(perch.pid).toFixed(0).padStart(6)}  ${((b.cpu.app - a.cpu.app) / secs * 100).toFixed(1).padStart(5)}`);
+    a = was(); sa = await page.eval(STATS);
+  }
 }
 
 async function measure(page, preset) {
@@ -462,8 +490,10 @@ try {
       `${((prev.fdec - a.fdec) / 8).toFixed(1)} fps · each second (kbit/s/frames): ${per.join(' ')}`);
   }
 
+  if (process.env.PERCH_BENCH_SOAK) await soak(page, Number(process.env.PERCH_BENCH_SOAK));
+
   const results = [];
-  for (const preset of PRESETS) {
+  for (const preset of process.env.PERCH_BENCH_SOAK ? [] : PRESETS) {
     const c0 = cpuSeconds(), w0 = Date.now();
     const r = await measure(page, preset);
     const c1 = cpuSeconds(), w = (Date.now() - w0) / 1000;
