@@ -110,6 +110,17 @@ public final class OpusEncoder {
     deinit { AudioConverterDispose(converter); outBuffer.deallocate() }
 
     /// A new bitrate from the next packet on. An encoder that won't take it keeps the one it has.
+    /// The first encoder a process makes loads macOS's sound codecs from disk: 558 and 1098 ms in the first sessions after two
+    /// updates (host.log, 23 December 2026), with the first picture waiting behind it; later ones 0 to 43. Paid once at
+    /// launch, and again (nothing, usually) when a viewer says hello. Returns how long it took (ms), nil if none was made.
+    @discardableResult
+    public static func prepare() -> Int? {
+        let t0 = Date()
+        guard let e = try? OpusEncoder() else { return nil }
+        _ = e.encode([Float](repeating: 0, count: framesPerPacket * 2))
+        return Int(Date().timeIntervalSince(t0) * 1000)
+    }
+
     public func setBitRate(_ bitsPerSecond: Int) {
         var br = UInt32(bitsPerSecond)
         AudioConverterSetProperty(converter, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &br)

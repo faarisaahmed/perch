@@ -28,12 +28,14 @@ struct Options {
     var micCheck = false
     var focusCheck = false
     var help = false
+    /// Print the version and exit.
+    var showVersion = false
     var ignored: [String] = []
 
     static let usage = """
     usage: Perch [--synthetic] [--echo-input] [--no-ui] [--node <path>] [--host <path>]
                  [--exit-with-host] [--allow-system-changes] [--selftest] [--render-menu-icons <dir>]
-                 [--unregister-login-item]
+                 [--unregister-login-item] [--version]
 
       --synthetic             test pattern and tone instead of the real screen and sound
       --echo-input            report input to the host instead of performing it
@@ -48,6 +50,7 @@ struct Options {
       --curtain-check         check that the privacy curtain is hidden from viewers (shows a small square briefly)
       --mute-check            check that a viewer still hears a muted Mac (mutes it for about three seconds)
       --mic-check             check that a viewer's microphone can be played here (plays one second of silence)
+      --version               print the version and exit
       --focus-check           say whether whatever has focus on this Mac now takes typing
     """
 
@@ -76,6 +79,7 @@ struct Options {
             case "--mic-check": o.micCheck = true
             case "--focus-check": o.focusCheck = true
             case "-h", "--help": o.help = true
+            case "--version": o.showVersion = true
             // Launch Services and debuggers sometimes add their own arguments; never fail because of them.
             default: o.ignored.append(args[i])
             }
@@ -87,7 +91,7 @@ struct Options {
 
 /// Where things are, depending on whether we run from Perch.app or as a bare binary during development.
 enum AppPaths {
-    static let version = "0.5.14"
+    static let version = "0.5.15"
 
     /// True inside Perch.app (Launch Services, the login item, or Contents/MacOS/Perch run directly).
     static var isBundled: Bool {

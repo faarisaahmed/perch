@@ -21,6 +21,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
     private var link: HostProcess?
     private var restarts = 0
     private var restartTimer: DispatchWorkItem?
+    private var keepReady: KeepReady?
     private var lastHostStatus: Int32?
 
     private let curtain = Curtain()
@@ -47,6 +48,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
     private var sessionViewer: String?
     private var sessionActive = false
     private var shuttingDown = false
+    private var loggedPermissions: Permissions?
     private var signalSources: [DispatchSourceSignal] = []
     /// App Nap would otherwise throttle a menu bar app with no windows: timers fire minutes late (a 2 s host restart
     /// took 12 minutes in testing), sign-ins answer slowly and capture stutters. Held for the app's whole life; it
@@ -99,7 +101,11 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         input.onEcho = { [weak self] e in self?.sendEvent(e) }
         input.onTextFocus = { [weak self] e in self?.sendEvent(e) }
 
-        watch.onPermissions = { [weak self] p in self?.sendEvent(["e": "permissions", "screen": p.screen, "accessibility": p.accessibility]) }
+        watch.onPermissions = { [weak self] p in
+            self?.logPermissions(p)
+            self?.sendEvent(["e": "permissions", "screen": p.screen, "accessibility": p.accessibility])
+        }
+        logPermissions(watch.permissions)
         watch.onLock = { [weak self] locked in
             self?.input.lockChanged(locked)
             self?.sendEvent(["e": "lock", "locked": locked])
@@ -115,12 +121,24 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
             if let ms = H264Encoder.prepareHardware() { Log.shared.info("video encoder ready (\(ms) ms)") }
         }
+        // And the sound's (OpusEncoder.prepare).
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
+            if let ms = OpusEncoder.prepare() { Log.shared.info("sound encoder ready (\(ms) ms)") }
+        }
         // Likewise ScreenCaptureKit's first look at the displays (ScreenCapturer.prepare).
         if !options.synthetic {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1) {
                 Task { if let ms = await ScreenCapturer.prepare() { Log.shared.info("screen capture ready (\(ms) ms)") } }
             }
         }
+
+        // And kept ready between viewers (KeepReady).
+        let ready = KeepReady(every: 30, wanted: { [weak self] in
+            guard let self else { return false }
+            return !self.capture.isCapturing && KeepReady.onMains
+        })
+        ready.start()
+        keepReady = ready
 
         if !options.noUI {
             let m = StatusMenu()
@@ -188,6 +206,13 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         Log.shared.info("host started: \(node) \(script) (pid \(h.pid))")
         menu?.setProblem(nil)
         sendHello()
+    }
+
+    /// Said at launch and when it changes: without Accessibility a viewer sees the Mac and can't type or click.
+    private func logPermissions(_ p: Permissions) {
+        guard loggedPermissions != p else { return }
+        loggedPermissions = p
+        Log.shared.info("permissions: Screen Recording \(p.screen ? "on" : "OFF"), Accessibility \(p.accessibility ? "on" : "OFF")")
     }
 
     private func sendHello() {
@@ -346,6 +371,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             DispatchQueue.global(qos: .userInitiated).async {
                 if let ms = H264Encoder.prepareHardware() { Log.shared.info("video encoder woken for a viewer (\(ms) ms)") }
             }
+            DispatchQueue.global(qos: .userInitiated).async { OpusEncoder.prepare() }
             if !synthetic { Task.detached(priority: .userInitiated) { _ = await ScreenCapturer.prepare() } }
         case "bitrate":
             if let kbps = JSONValue.int(cmd["kbps"]) { capture.setBitrate(kbps: kbps) } else { warn("bitrate without kbps") }
@@ -700,6 +726,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         shuttingDown = true
         Log.shared.info("quitting")
         restartTimer?.cancel()
+        keepReady?.stop()
         watch.stop()
         menu?.remove()
         input.releaseAll(wait: true)

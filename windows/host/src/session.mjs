@@ -325,6 +325,7 @@ export class Session {
     if (this.state !== 'offered') return;
     if (reason === 'wrong-password' && this.serverLoginState) this.auth.note('failure', `Wrong backup password (${this.label})`);
     this.serverLoginState = null;
+    this.log.info(`gave up before connecting: ${reason === 'wrong-password' ? 'the password was wrong' : reason}`);
     this.end('denied', { sendBye: false });
   }
 

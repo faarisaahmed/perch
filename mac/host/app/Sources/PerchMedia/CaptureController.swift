@@ -204,8 +204,23 @@ final class CaptureSession: @unchecked Sendable {
         // before it: the first real picture arrives on that same queue, so it is encoded right after, by a warm
         // encoder, and starting a session no longer costs the two one after the other.
         let e = encoder
-        videoQueue.async { e.warmUp(ptsMicros: hostMicros()) }
+        videoQueue.async { [self] in
+            let t0 = hostMicros()
+            e.warmUp(ptsMicros: t0)
+            first.warmed = hostMicros() &- t0
+        }
         wire(encoder)
+    }
+
+    /// Where a session's first picture spent its time, for the log (video queue, but for `out`): the capture's own steps
+    /// say when macOS had started it, not when a picture came, nor how long the encoder kept that waiting.
+    private struct FirstPicture { var asked: UInt64 = 0, warmed: UInt64 = 0, came: UInt64 = 0, said = false }
+    private var first = FirstPicture()
+    private func firstPictureOut(at now: UInt64) {
+        guard !first.said, first.asked > 0, first.came > 0 else { return }
+        first.said = true
+        log("first picture: \((first.came &- first.asked) / 1000) ms after the screen was asked for, out of the encoder "
+            + "\((now &- first.came) / 1000) ms later (its warm-up took \(first.warmed / 1000))")
     }
 
     private func wire(_ e: H264Encoder) {
@@ -216,7 +231,10 @@ final class CaptureSession: @unchecked Sendable {
                 if frame.isKeyframe { self.keyframeDrops = 0 }
                 return frame.isKeyframe
             }
-            if gotKeyframe, let e { self.videoQueue.async { self.restoreQP(e) } }
+            if gotKeyframe, let e {
+                let now = hostMicros()
+                self.videoQueue.async { self.restoreQP(e); self.firstPictureOut(at: now) }
+            }
             guard self.gate.admit(frame, canSend: self.canSend()) else { return }
             self.onVideo?(frame)
         }
@@ -347,7 +365,8 @@ final class CaptureSession: @unchecked Sendable {
             cap.onAudio = { [weak self] sb in self?.audioArrived(sb) }
             cap.onStop = { [weak self] error in self?.onFailure?(error) }
             cap.log = log
-            let t1 = Date()
+            let t1 = Date(), asked = hostMicros()
+            videoQueue.async { [self] in first.asked = asked }
             try await cap.start(displayID: display.id, width: width, height: height, fps: sourceFPS, audio: request.audio,
                                 excluding: excluded, sourceRect: region)
             capturer = cap
@@ -391,6 +410,7 @@ final class CaptureSession: @unchecked Sendable {
         else { guard let was = sourceWas, w == was.width, h == was.height else { return } }
         lastPixelBuffer = pb
         lastNewPicture = hostMicros()
+        if first.came == 0 { first.came = lastNewPicture }
         if let line = gaps.note(pts, asked: request.fps) { log(line) }
         // More pictures than asked for, from a source that can't be told: the ones between are left out (4 ms early is on time).
         // The last of a movement still goes, by startRepeats.

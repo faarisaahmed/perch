@@ -8,6 +8,10 @@ if options.help {
     print(Options.usage)
     exit(0)
 }
+if options.showVersion {
+    print(AppPaths.appVersion)
+    exit(0)
+}
 if options.selftest {
     exit(SelfTest.run())
 }

@@ -20,10 +20,12 @@ enum SelfTest {
 
     static func run() -> Int32 {
         setvbuf(stdout, nil, _IOLBF, 0)
+        flags()
         keymap()
         ipcFraming()
         annexBConversion()
         h264Encode()
+        keepReady()
         opus()
         micPlayer()
         inputPlanning()
@@ -35,6 +37,14 @@ enum SelfTest {
         captureUnanswered()
         print("selftest: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
+    }
+
+    // MARK: command-line flags
+
+    private static func flags() {
+        let v = Options.parse(["--version"]), stray = Options.parse(["-NSDocumentRevisionsDebugMode", "YES"])
+        check("--version is known, and what isn't is ignored",
+              v.showVersion && v.ignored.isEmpty && !stray.showVersion && stray.ignored.count == 2)
     }
 
     // MARK: a capture service that doesn't answer
@@ -334,6 +344,23 @@ enum SelfTest {
 
     // MARK: Opus
 
+    private static func keepReady() {
+        let lock = NSLock()
+        var touches = 0, idle = true
+        let k = KeepReady(every: 0.05, wanted: { lock.withLock { idle } }, touch: { lock.withLock { touches += 1 } })
+        k.start()
+        Thread.sleep(forTimeInterval: 0.6)
+        let quiet = lock.withLock { () -> Int in idle = false; return touches }
+        Thread.sleep(forTimeInterval: 0.3)
+        let busy = lock.withLock { () -> Int in idle = true; return touches - quiet }
+        k.stop()
+        let atStop = lock.withLock { touches }
+        Thread.sleep(forTimeInterval: 0.2)
+        let after = lock.withLock { touches } - atStop
+        check("the encoders are kept ready while nobody is connected, and left alone otherwise",
+              quiet >= 2 && busy <= 1 && after == 0, "\(quiet) idle, \(busy) in use, \(after) once stopped")
+    }
+
     /// The viewer's microphone: packets in order are decoded and counted, late and repeated ones are dropped, and a
     /// dry run (every test) never opens a sound output.
     private static func micPlayer() {
@@ -365,6 +392,9 @@ enum SelfTest {
     }
 
     private static func opus() {
+        let firstMs = OpusEncoder.prepare(), nextMs = OpusEncoder.prepare()
+        check("opus: the encoder is made ready ahead of time", firstMs != nil && nextMs != nil, "\(String(describing: firstMs)), \(String(describing: nextMs))")
+        print("     (the first \(firstMs ?? -1) ms, again \(nextMs ?? -1) ms)")
         let enc: OpusEncoder, dec: OpusDecoder
         do { enc = try OpusEncoder(); dec = try OpusDecoder() } catch { check("opus codec created", false, "\(error)"); return }
         let tone = ToneGenerator(frequency: 440, amplitude: 0.2)
