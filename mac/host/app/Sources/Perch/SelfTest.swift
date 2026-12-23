@@ -475,6 +475,19 @@ enum SelfTest {
         check("then all are typed, in order, once", hold.release() == [1, 2, 3] && hold.release().isEmpty && hold.pass(4, type: "k", at: 12))
         _ = hold.locked(at: 20); _ = hold.pass(5, type: "k", at: 20.1); hold.drop()
         check("nothing is typed once the viewer is gone", hold.release().isEmpty)
+        var order = CommandOrder()
+        check("commands: a full picture is asked for at once, a bitrate too, unless an earlier capture still waits",
+              order.arrived("keyframe") && order.arrived("bitrate") && !order.arrived("capture")
+                && order.arrived("keyframe") && !order.arrived("bitrate") && !order.arrived("session"))
+        order.handled("capture")
+        check("commands: ... or an earlier bitrate", !order.arrived("bitrate"))
+        order.handled("bitrate"); order.handled("session"); order.handled("bitrate")
+        check("commands: with none waiting, at once again", order.arrived("bitrate"))
+        var said: [String] = []
+        let work = MainWork()
+        work.log = { said.append($0) }
+        work.waited(0.2, "capture"); work.waited(5.1, "capture"); work.waited(5, "bitrate")
+        check("what held the main thread is named, once", said == ["the command capture waited for the main thread for 5.1 s"], "\(said)")
         // 44 s of pictures these gaps apart (ms), over and over: the lines for host.log.
         func gapLines(_ pattern: [UInt64], asked: Int = 60, seconds: UInt64 = 44) -> [String] {
             var gaps = PictureGaps(), t: UInt64 = 1_000_000, i = 0, lines: [String] = []

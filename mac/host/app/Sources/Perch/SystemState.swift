@@ -122,7 +122,8 @@ final class SystemWatch {
 
     func start() {
         // Timers in the common run loop modes keep firing while the menu is open.
-        let p = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.checkPermissions() }
+        // They ask macOS's own services, which can be slow to answer on a busy Mac: not on the main thread.
+        let p = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.look() }
         let l = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkLock() }
         for t in [p, l] { RunLoop.main.add(t, forMode: .common); timers.append(t) }
         for (name, now) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
@@ -146,16 +147,52 @@ final class SystemWatch {
     }
 
     func checkPermissions(force: Bool = false) {
-        let now = Permissions.current(synthetic: synthetic, echoInput: echoInput)
+        permissionsAre(Permissions.current(synthetic: synthetic, echoInput: echoInput), force: force)
+    }
+
+    private func permissionsAre(_ now: Permissions, force: Bool = false) {
+        looks += 1
         if force || now != permissions {
             permissions = now
             onPermissions?(now)
         }
     }
 
-    private func checkLock() { lockIs(LockState.isLocked) }
+    private let queue = DispatchQueue(label: "perch.watch", qos: .userInitiated)
+    private var looking = false, lookingAtLock = false
+    /// Answers taken so far, of each: one asked for before the last taken is old news.
+    private var looks = 0, lockLooks = 0
+
+    private func look() {
+        guard !looking else { return }
+        looking = true
+        let asked = looks
+        queue.async { [weak self, synthetic, echoInput] in
+            let now = Permissions.current(synthetic: synthetic, echoInput: echoInput)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.looking = false
+                if self.looks == asked { self.permissionsAre(now) }
+            }
+        }
+    }
+
+    private func checkLock() {
+        guard !lookingAtLock else { return }
+        lookingAtLock = true
+        let asked = lockLooks
+        queue.async { [weak self] in
+            let now = LockState.isLocked
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.lookingAtLock = false
+                if self.lockLooks == asked { self.lockIs(now) }
+            }
+        }
+    }
 
     private func lockIs(_ now: Bool) {
+        lockLooks += 1
         if now != locked {
             locked = now
             onLock?(now)

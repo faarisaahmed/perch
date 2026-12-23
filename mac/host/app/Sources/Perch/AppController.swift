@@ -105,6 +105,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             self?.sendEvent(["e": "lock", "locked": locked])
         }
         watch.onDisplays = { [weak self] d in self?.sendEvent(["e": "displays", "displays": d.map(\.json)]) }
+        MainWork.shared.log = { Log.shared.warn($0) }
         watch.start()
         if !options.synthetic {
             AudioOutputs.watch { [weak self] in self?.sendAudioOutputs(); self?.outputMute?.outputsChanged() }
@@ -250,7 +251,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         case .mic?:
             mic.push(payload)
         case .command?:
-            DispatchQueue.main.async { [weak self] in self?.handleCommand(payload) }
+            commandArrived(payload)
         default:
             Log.shared.warn("ignored a frame of type 0x\(String(type, radix: 16)) from the host")
         }
@@ -258,11 +259,30 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
 
     // MARK: commands
 
-    private func handleCommand(_ payload: Data) {
-        guard let cmd = IPC.parseObject(payload), let c = JSONValue.string(cmd["c"]) else {
-            warn("ignored a command that isn't a JSON object with a \"c\" field")
-            return
+    private let orderLock = NSLock()
+    private var order = CommandOrder()
+
+    /// Reader thread: the few that can't wait for the main thread are acted on here (CommandOrder), the rest there.
+    private func commandArrived(_ payload: Data) {
+        // (Not the big ones, a picture for the clipboard: input comes on this thread too.)
+        let cmd = payload.count <= 4096 ? IPC.parseObject(payload) : nil
+        let name = cmd.flatMap { JSONValue.string($0["c"]) }
+        if let cmd, let name, orderLock.withLock({ order.arrived(name) }) { return handle(name, cmd) }
+        let at = Date()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            MainWork.shared.waited(Date().timeIntervalSince(at), name ?? "?")
+            if let name { self.orderLock.withLock { self.order.handled(name) } }
+            guard let cmd = cmd ?? IPC.parseObject(payload), let c = JSONValue.string(cmd["c"]) else {
+                self.warn("ignored a command that isn't a JSON object with a \"c\" field")
+                return
+            }
+            MainWork.shared.step("the command \(c)") { self.handle(c, cmd) }
         }
+    }
+
+    /// The main thread, but for what CommandOrder lets through.
+    private func handle(_ c: String, _ cmd: [String: Any]) {
         switch c {
         case "capture":
             // Only an explicit `on: true` starts showing the screen; a malformed command must never switch it on.
@@ -427,12 +447,12 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         clipboardSeen = NSPasteboard.general.changeCount
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self else { return }
-            let n = NSPasteboard.general.changeCount
+            let n = MainWork.shared.step("looking at the clipboard") { NSPasteboard.general.changeCount }
             guard n != self.clipboardSeen else { return }
             self.clipboardSeen = n
             // Password managers mark a copied password as concealed or transient (nspasteboard.org): those are never
             // sent off this Mac by themselves. Asking for the clipboard from the viewer still gets them.
-            let types = Set((NSPasteboard.general.types ?? []).map(\.rawValue))
+            let types = MainWork.shared.step("the clipboard's types") { Set((NSPasteboard.general.types ?? []).map(\.rawValue)) }
             if !types.isDisjoint(with: Self.privateClipboardTypes) {
                 Log.shared.info("clipboard changed: marked private, not shared")
                 return
