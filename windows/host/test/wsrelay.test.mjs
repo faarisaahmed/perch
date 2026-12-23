@@ -256,6 +256,26 @@ test('the relay peer: channels open when the viewer arrives, messages go both wa
   assert.equal(peer.connectionState, 'closed');
 });
 
+test('the relay peer times its own way to the relay, an answer still awaited included', async () => {
+  const { peer, macSocket } = await relayPair();
+  const send = macSocket.send.bind(macSocket);
+  let pings = 0, answer = true;
+  macSocket.send = d => { if (d !== 'ping') return send(d); pings++; if (answer) setTimeout(() => macSocket.onmessage({ data: 'pong' }), 150); };
+  macSocket.onmessage({ data: 'peer' });
+  assert.equal(peer.takeNearWorst(), 0);
+  await new Promise(r => setTimeout(r, 1500));
+  assert.equal(pings, 1);
+  answer = false; // the way stands still from here
+  const first = peer.takeNearWorst();
+  assert.ok(first >= 140 && first < 480, `${first}`);
+  await new Promise(r => setTimeout(r, 1800));
+  assert.equal(pings, 2, 'one at a time');
+  const held = peer.takeNearWorst();
+  assert.ok(held > 900 && held < 2300, `${held}: not answered yet`);
+  macSocket.close();
+  await new Promise(r => setTimeout(r, 10));
+});
+
 test('a relay room opened early: what arrived before the answer is kept, the peer takes the socket over, and an unused one closes', async () => {
   const sid = 'S'.repeat(22);
   const mac = await W.newEcdh(), viewer = await W.newEcdh();

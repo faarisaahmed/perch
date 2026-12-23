@@ -1512,6 +1512,19 @@ test('the line about what the viewer showed says how many frames were sent in th
   ]);
 });
 
+test('the line about what the viewer showed says how long the relay was held up, and how much of it was on this side', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const lines = [], waits = [{ all: 90, near: 20 }, { all: 1240.4, near: 35.2 }, { all: 900, near: 860 }];
+  let t = 0;
+  const s = { now: () => t, log: { info: m => lines.push(m) }, media: { takeWorst: () => waits.shift() } };
+  for (; t <= 40000; t += 20000) Session.prototype._seen.call(s, { t: 'seen', s: 20, fps: 30, kbps: 900 });
+  assert.deepEqual(lines, [
+    'viewer showed (20 s): 30 fps, 900 kbit/s',
+    "viewer showed (20 s): 30 fps, 900 kbit/s, held up for up to 1240 ms (this PC's own way to the relay: 35 ms)",
+    "viewer showed (20 s): 30 fps, 900 kbit/s, held up for up to 900 ms (this PC's own way to the relay: 860 ms)",
+  ]);
+});
+
 test('the line about what the viewer showed says how many frames the encoder gave, when some were not sent', async () => {
   const { Session } = await import('../src/session.mjs');
   const lines = [];

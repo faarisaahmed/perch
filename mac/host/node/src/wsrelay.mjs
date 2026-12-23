@@ -15,7 +15,8 @@ import { BitrateController, STALL_MS, RTT_WINDOW_MS, PROOF_BYTES, FIRST_MS, RTP_
 import { NearRooms, roomName } from './rooms.mjs';
 
 const PEER_TIMEOUT_MS = 20000;       // from opening the relay WebSocket to the viewer being there
-const PING_EVERY_MS = 25000;
+// Also how long this Mac's own way to the relay and back takes (nearWait), so the log can say which half held things up.
+const PING_EVERY_MS = 1000;
 const AUDIO_BATCH = 3;               // Opus packets per message: fewer messages, 40 ms more sound delay at most
 const KEYFRAME_MIN_GAP_MS = 500;
 // With acks from the viewer (cap 'ack'): frames are dropped once the oldest one not yet acked was sent this long ago,
@@ -385,9 +386,21 @@ export class WsPeer {
     });
     this.ws = null;
     this.timers = [];
+    this.pingAt = 0;     // when the ping still unanswered went out
+    this.nearWorst = 0;
   }
 
   get bufferedAmount() { return (this.ws?.bufferedAmount ?? 0) + this.channel.queued; }
+
+  // How long the ping under way has taken so far (ms). The relay answers by itself, ahead of nothing but what waits here.
+  nearWait() { return this.pingAt ? performance.now() - this.pingAt : 0; }
+
+  // The longest since last asked.
+  takeNearWorst() {
+    const most = Math.max(this.nearWorst, this.nearWait());
+    this.nearWorst = 0;
+    return most;
+  }
 
   connect() {
     this._state('connecting');
@@ -411,6 +424,7 @@ export class WsPeer {
     this.timers.push(giveUp);
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') {
+        if (ev.data === 'pong') { this.nearWorst = Math.max(this.nearWorst, this.nearWait()); this.pingAt = 0; return; }
         // "wait": the viewer isn't in the room yet, but the relay holds what is sent until it comes, so there is no need
         // to wait for it ("peer") before saying hello: one round trip to the relay sooner (core/relay/src/index.js).
         if (ev.data === 'peer' || ev.data === 'wait') this._up();
@@ -429,7 +443,11 @@ export class WsPeer {
   _up() {
     if (this.connectionState === 'connected' || this.closed) return;
     this._state('connected');
-    this.timers.push(setInterval(() => { try { this.ws?.send('ping'); } catch {} }, PING_EVERY_MS));
+    this.timers.push(setInterval(() => {
+      if (this.pingAt) return; // the last is still on its way: how long already is what nearWait says
+      this.pingAt = performance.now();
+      try { this.ws?.send('ping'); } catch {}
+    }, PING_EVERY_MS));
     for (const ch of Object.values(this.channels)) ch._state('open');
   }
 
@@ -503,6 +521,7 @@ export class WsMediaSender {
     this.audioQueue = [];
     this.recent = [];
     this.recentBytes = 0;
+    this.worstRtt = 0;      // the longest round trip to the viewer since last asked (takeWorst), ms
     this.fast = [];         // the same for PROVEN_FOR_MS, only those no later one beats (provenSince)
     this.proven = [];       // [time, kbit/s] pictures big enough to say it got through at, lately (provenKbps)
     this.sentLog = [];      // [time, bytes] of the last few seconds (dueKbps)
@@ -796,8 +815,16 @@ export class WsMediaSender {
     // With acks: the round trip, with the time the oldest frame still out has waited (a stalled link sends no acks
     // at all, and the last round trip would say all is well).
     const rtt = this.acks && this.rtt !== null ? Math.max(this.rtt, this.inflight.length ? this.now() - this.inflight[0][1] - ACK_GAP_MS : 0) / 1000 : undefined;
+    if (rtt) this.worstRtt = Math.max(this.worstRtt, rtt * 1000);
     this.bitrate.onReport({ fractionLost, rtt });
     this._tryLink();
+  }
+
+  // The longest wait since last asked: to the viewer and back, and this Mac's own way to the relay and back.
+  takeWorst() {
+    const all = this.worstRtt;
+    this.worstRtt = 0;
+    return { all, near: this.peer.takeNearWorst?.() ?? 0 };
   }
 
   // Nothing has been acked for STALL_MS with frames out, or hadn't until a second and a half ago: the link stood still.

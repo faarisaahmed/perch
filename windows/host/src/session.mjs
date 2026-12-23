@@ -15,6 +15,7 @@ import { readAnswer, sessionKeys } from '../../site/js/shared/wsrelay.js';
 import { validateInput, RateLimiter, POINTER_RATE, INPUT_RATE, CONTROL_RATE } from './input.mjs';
 import { ROUTE_WORDS } from '../../site/js/shared/route.js';
 
+const HELD_UP_MS = 300;         // a relay round trip this long is said in the log (_seen)
 const RELAY_60_KBPS = 3000;     // the least link 60 frames a second go on over the Worker relay (_presetRates)
 const ANSWER_TIMEOUT_MS = 15000; // offer sent, no answer yet
 
@@ -646,6 +647,9 @@ export class Session {
     // Over the relay: the viewer's half of the way (connection.js relayLegs).
     const leg = n(msg.leg, 1e5), near = n(msg.near, 1e5);
     if (leg !== null) parts.push(`relay ${leg} ms from the viewer${near !== null ? ` (one opened by it: ${near} ms)` : ''}`);
+    // A hold-up, and whether it was on this side of the relay: the viewer's Wi-Fi or this one's is worth knowing.
+    const wait = this.media?.takeWorst?.();
+    if (wait && wait.all >= HELD_UP_MS) parts.push(`held up for up to ${Math.round(wait.all)} ms (this PC's own way to the relay: ${Math.round(wait.near)} ms)`);
     // Sound over the relay, as the viewer hears it (viewer.js _soundState).
     const SOUND = { on: 'sound playing', paused: 'sound paused by the browser until a tap', none: 'no sound: this browser can\'t decode it', muted: 'sound muted in the viewer' };
     if (typeof msg.snd === 'string' && SOUND[msg.snd]) {
