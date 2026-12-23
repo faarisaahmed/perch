@@ -146,6 +146,8 @@ final class CaptureSession: @unchecked Sendable {
     private var keyframeDrops = 0
     /// New pictures, and those rate control threw away, since `countedFrom` (dropLock): see noteCounts.
     private var newPictures = 0, thrownAway = 0, countedFrom: UInt64 = 0
+    /// Video queue.
+    private var gaps = PictureGaps()
     /// The detail cap is lifted for now, so a keyframe can get through (video queue).
     private var qpRelaxed = false
     /// With a detail cap (request.maxQP) rate control can throw away the keyframe a viewer is waiting for, again and
@@ -389,6 +391,7 @@ final class CaptureSession: @unchecked Sendable {
         else { guard let was = sourceWas, w == was.width, h == was.height else { return } }
         lastPixelBuffer = pb
         lastNewPicture = hostMicros()
+        if let line = gaps.note(pts, asked: request.fps) { log(line) }
         // More pictures than asked for, from a source that can't be told: the ones between are left out (4 ms early is on time).
         // The last of a movement still goes, by startRepeats.
         if sourceFPS > request.fps {

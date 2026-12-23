@@ -475,6 +475,23 @@ enum SelfTest {
         check("then all are typed, in order, once", hold.release() == [1, 2, 3] && hold.release().isEmpty && hold.pass(4, type: "k", at: 12))
         _ = hold.locked(at: 20); _ = hold.pass(5, type: "k", at: 20.1); hold.drop()
         check("nothing is typed once the viewer is gone", hold.release().isEmpty)
+        // 44 s of pictures these gaps apart (ms), over and over: the lines for host.log.
+        func gapLines(_ pattern: [UInt64], asked: Int = 60, seconds: UInt64 = 44) -> [String] {
+            var gaps = PictureGaps(), t: UInt64 = 1_000_000, i = 0, lines: [String] = []
+            while t < (1 + seconds) * 1_000_000 {
+                if let l = gaps.note(t, asked: asked) { lines.append(l) }
+                t += pattern[i % pattern.count] * 1000; i += 1
+            }
+            return lines
+        }
+        let video = gapLines([33, 17, 16, 33, 34]), slow = gapLines([28])
+        check("picture gaps: a busy screen has short ones, a slow service none; said once in five minutes",
+              video.count == 1 && video[0].contains("60 asked for: 40% within 20 ms") && slow.count == 1
+                && slow[0].contains("35.7 pictures") && slow[0].contains("0% within 20 ms of the one before, 100% within 30"),
+              "\(video) \(slow)")
+        check("picture gaps: again after five minutes", gapLines([28], seconds: 345).count == 2)
+        check("picture gaps: nothing to say at full rate, on a still screen, or when fewer are asked for",
+              gapLines([17]).isEmpty && gapLines([200]).isEmpty && gapLines([33], asked: 30).isEmpty)
         let chunks = InputPlanner.textChunks(String(repeating: "a", count: 25))
         check("input: text in chunks of at most 20 UTF-16 units", chunks.map(\.count) == [20, 5])
         let emoji = InputPlanner.textChunks(String(repeating: "😀", count: 15))
