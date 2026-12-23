@@ -1057,6 +1057,10 @@ export class ScreenPauses {
 // --- pacing ---
 
 const LATE_TICK_MS = 20; // the most of a late tick that is made up for
+// What may go at once after a rest: what one of Windows' ticks (15.6 ms) sends anyway. With two of our own 5 ms ticks'
+// worth, a picture a little bigger than that waited for Windows' next tick with its last few packets: 9-13 ms for one
+// busy picture in twenty (6,000 pictures on a made-up clock, December 2026), now none.
+const SAVED_MS = 16;
 
 // Sends queued video packets at up to `burst` times the target bitrate, in 5 ms ticks. If the queue falls more than
 // `maxQueueMs` behind (the encoder overshot badly), everything queued is dropped and a keyframe is requested,
@@ -1105,11 +1109,11 @@ export class Pacer {
   _tick() {
     const t = this.now();
     const rate = this._bytesPerMs();
-    // Refill, but never save up more than two ticks' worth: an idle second must not turn into a burst. Time a late
+    // Refill, but never save up more than SAVED_MS' worth: an idle second must not turn into a burst. Time a late
     // tick took with packets waiting does count, though: Windows' timers come every 15.6 ms whatever was asked, and
     // with only 10 ms of each counted, big frames left at two thirds of the pace and held up the ones behind them.
     const late = this.timer ? Math.min(t - this.last, LATE_TICK_MS) : 0;
-    this.tokens = Math.min(this.tokens + (t - this.last) * rate, Math.max(Math.max(2 * this.tickMs, late) * rate, RTP_MTU + 100));
+    this.tokens = Math.min(this.tokens + (t - this.last) * rate, Math.max(Math.max(SAVED_MS, late) * rate, RTP_MTU + 100));
     this.last = t;
     while (this.queue.length && this.tokens > 0) {
       const f = this.queue[0];
