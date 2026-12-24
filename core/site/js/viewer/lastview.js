@@ -5,7 +5,8 @@
 // screen: a round trip and ~120 ms after the sign-in completed (tests/e2e/latency.bench.mjs, December 2026). With the
 // same window as last time, the size is known before then, and rides on the message that completes the sign-in.
 
-import { QUALITY } from '../shared/proto.js';
+import { QUALITY, EDGE_LADDER } from '../shared/proto.js';
+import { shownScale } from './coords.js';
 
 export const LINK_HINT_MS = 12 * 3600 * 1000; // a link remembered from longer ago than this says little about today's
 
@@ -14,9 +15,26 @@ export function viewGeometry(prefs) {
   return `${innerWidth}x${innerHeight}@${globalThis.devicePixelRatio || 1}/${prefs.get('shape') ?? 'fit'}`;
 }
 
-// The first 'view' of a session, to the computer named `name`.
-export function rememberView(prefs, name, edge) {
-  if (name && Number.isFinite(edge)) prefs.set('lastView', { name, geo: viewGeometry(prefs), edge });
+// The first 'view' of a session, to the computer named `name`: with the computer's picture (`pic`: [width, height]) and the
+// room it had on the page (`room`), for a window of another size (sizedAnew).
+export function rememberView(prefs, name, edge, pic = null, room = null) {
+  if (!name || !Number.isFinite(edge)) return;
+  prefs.set('lastView', { name, geo: viewGeometry(prefs), edge, ...(pic && room ? { pic, less: [innerWidth - room[0], innerHeight - room[1]] } : {}) });
+}
+
+// The same picture in this window: a phone turned round, its browser's bar gone, a window made larger. Null where that can't be
+// told: nothing remembered to go by, too near where the computer picks another size (a wrong one is made twice), or a height
+// that may be the on-screen keyboard's doing.
+function sizedAnew(prefs, v) {
+  if (!Array.isArray(v.pic) || !Array.isArray(v.less)) return null;
+  const [pw, ph] = v.pic, w = innerWidth - v.less[0], h = innerHeight - v.less[1];
+  if (!(pw > 0 && ph > 0 && w > 0 && h > 0)) return null;
+  const at = high => Math.max(pw, ph) * Math.max(...shownScale(w, high, pw, ph, prefs.get('shape') ?? 'fit')) * (globalThis.devicePixelRatio || 1);
+  const edge = at(h), step = px => EDGE_LADDER.find(e => e >= px) ?? EDGE_LADDER.at(-1);
+  if (step(edge * 0.96) !== step(edge * 1.04)) return null;
+  const typing = /^(input|textarea)$/i.test(globalThis.document?.activeElement?.tagName ?? '') && globalThis.matchMedia?.('(pointer: coarse)').matches;
+  if (typing && step(at(h * 2)) !== step(edge)) return null;
+  return Math.round(edge);
 }
 
 // The rate to start no higher than, or null: only what was learned the same way ('webrtc' or 'relay') lately.
@@ -34,10 +52,13 @@ export function signInView(prefs, name, via) {
   return { ...earlyView(prefs, name, via), ...(q in QUALITY ? { quality: q === 'fast' ? 'smooth' : q } : {}) };
 }
 
-// {edge, kbps?} for a sign-in message to the computer named `name`, or null when this window isn't the one it was.
+// {edge, kbps?} for a sign-in message to the computer named `name`, or null when this window isn't the one it was
+// and what it would be in this one can't be told (sizedAnew).
 export function earlyView(prefs, name, via) {
   const v = prefs.get('lastView');
-  if (!name || !v || v.name !== name || v.geo !== viewGeometry(prefs)) return null;
+  if (!name || !v || v.name !== name) return null;
+  const edge = v.geo === viewGeometry(prefs) ? v.edge : sizedAnew(prefs, v);
+  if (!edge) return null;
   const kbps = linkHint(prefs, via);
-  return { edge: v.edge, ...(kbps ? { kbps } : {}) };
+  return { edge, ...(kbps ? { kbps } : {}) };
 }

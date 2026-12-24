@@ -1647,7 +1647,7 @@ export class Viewer {
       // The first also says what this device's link carried last time (by the same way: WebRTC or the relay), so the
       // PC doesn't start the picture faster than that.
       const hint = this.lastViewEdge ? null : this._linkHint();
-      if (!this.lastViewEdge) rememberView(this.prefs, this.hi?.name, edge); // for the next sign-in (lastview.js)
+      if (!this.lastViewEdge) rememberView(this.prefs, this.hi?.name, edge, [vw, vh], [box.width, box.height]); // for the next sign-in (lastview.js)
       this.lastViewEdge = edge;
       this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}) });
     }, this.lastViewEdge ? 600 : 0);

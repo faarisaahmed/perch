@@ -4,6 +4,7 @@
 import { safeStorage } from './macs.js';
 import { QUALITY, DEFAULT_QUALITY } from '../shared/proto.js';
 
+const pair = a => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite); // two numbers (lastView)
 export const PREFS_KEY = 'perch.prefs.v1';
 
 // Remembered for each Mac: its picture quality and shape, and how far the mouse and scrolling go on it.
@@ -64,7 +65,7 @@ const CHECKS = {
   quality: v => (typeof v === 'string' && v in QUALITY ? v : undefined),
   swapCtrlCmd: bool,
   backupName: v => (typeof v === 'string' ? v.slice(0, 40) : undefined),
-  lastView: v => (v && typeof v.name === 'string' && typeof v.geo === 'string' && Number.isFinite(v.edge) ? { name: v.name.slice(0, 64), geo: v.geo.slice(0, 64), edge: v.edge } : undefined),
+  lastView: v => (v && typeof v.name === 'string' && typeof v.geo === 'string' && Number.isFinite(v.edge) ? { name: v.name.slice(0, 64), geo: v.geo.slice(0, 64), edge: v.edge, ...(pair(v.pic) && pair(v.less) ? { pic: v.pic, less: v.less } : {}) } : undefined),
   linkRoom: v => (v && Number.isFinite(v.kbps) && v.kbps > 0 && typeof v.via === 'string' && Number.isFinite(v.at) ? { kbps: v.kbps, via: v.via, at: v.at } : undefined),
   netBlocked: v => (Number.isFinite(v) && v >= 0 ? v : undefined),
   directDead: v => (Number.isFinite(v) && v >= 0 ? v : undefined),

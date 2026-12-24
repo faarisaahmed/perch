@@ -44,3 +44,40 @@ test('the quality chosen here goes with the sign-in, with or without a size', ()
   rememberView(prefs, 'studio', 1200);
   assert.deepEqual(signInView(prefs, 'studio', 'relay'), { edge: 1200, quality: 'smooth' });
 });
+
+test('in a window of another size, the size is worked out from the picture and the room it had', () => {
+  const window = (w, h, dpr = 1) => Object.assign(globalThis, { innerWidth: w, innerHeight: h, devicePixelRatio: dpr });
+  const storage = memStorage();
+  let prefs = new Prefs({ storage });
+  // A laptop, a 40-pixel bar over the picture: 1920x1200 in 1440x860 is 1376 across.
+  window(1440, 900);
+  rememberView(prefs, 'studio', 1376, [1920, 1200], [1440, 860]);
+  prefs = new Prefs({ storage });
+  assert.deepEqual(earlyView(prefs, 'studio', 'relay'), { edge: 1376 }, 'the same window: as it was');
+  window(1100, 900);
+  assert.deepEqual(earlyView(prefs, 'studio', 'relay'), { edge: 1100 }, 'narrower: the width decides');
+  window(1440, 700);
+  assert.deepEqual(earlyView(prefs, 'studio', 'relay'), { edge: 1056 }, 'lower: the height does, less the bar');
+  window(1290, 900);
+  assert.equal(earlyView(prefs, 'studio', 'relay'), null, 'too near 1280, where the computer picks another size');
+  // A phone turned round.
+  window(390, 760, 3);
+  rememberView(prefs, 'studio', 1170, [1920, 1200], [390, 760]);
+  window(844, 370, 3);
+  assert.deepEqual(earlyView(prefs, 'studio', 'relay'), { edge: 1776 });
+  // ... and one with its keyboard up: no telling, where the height decides.
+  globalThis.document = { activeElement: { tagName: 'INPUT' } };
+  globalThis.matchMedia = () => ({ matches: true });
+  try {
+    window(844, 180, 3);
+    assert.equal(earlyView(prefs, 'studio', 'relay'), null);
+    window(390, 420, 3);
+    assert.deepEqual(earlyView(prefs, 'studio', 'relay'), { edge: 1170 }, 'upright it takes nothing from the picture');
+  } finally { delete globalThis.document; delete globalThis.matchMedia; }
+  // Remembered by an older page, or junk: not guessed.
+  rememberView(prefs, 'studio', 1170);
+  window(500, 700);
+  assert.equal(earlyView(prefs, 'studio', 'relay'), null);
+  prefs.set('lastView', { name: 'studio', geo: 'x', edge: 900, pic: [0, 'a'], less: [1e9, 0] });
+  assert.equal(earlyView(prefs, 'studio', 'relay'), null);
+});

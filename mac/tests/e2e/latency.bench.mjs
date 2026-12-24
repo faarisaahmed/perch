@@ -610,6 +610,9 @@ try {
     await page.click('#tbBye');
     for (let i = 0; i < 100 && (await api('state')).result?.session; i++) await sleep(50);
     const again = await openPage(stack, `${stack.base}connect.html?test=1${RELAY ? '&transport=relay' : ''}&brokers=${encodeURIComponent(stack.broker.url.replace(/:\d+/, `:${bt.port}`))}`, { name: 'again' });
+    // PERCH_BENCH_AGAIN_SIZE=<w>x<h>: in a window of another size than the first time.
+    const size = process.env.PERCH_BENCH_AGAIN_SIZE?.split('x').map(Number);
+    if (size) await again.send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
     await again.waitScreen('home');
     await again.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered Mac' });
     await sleep(1500);

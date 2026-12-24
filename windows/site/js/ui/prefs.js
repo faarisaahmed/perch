@@ -5,6 +5,7 @@ import { safeStorage } from './macs.js';
 import { QUALITY, DEFAULT_QUALITY } from '../shared/proto.js';
 import { isAnchor } from '../viewer/dock.js';
 
+const pair = a => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite); // two numbers (lastView)
 export const PREFS_KEY = 'roost.prefs.v1';
 const IDLE = ['stay', 'orb', 'hide'];
 
@@ -54,7 +55,7 @@ export class Prefs {
         if (saved.quality in QUALITY) this.values.quality = saved.quality;
         if (typeof saved.backupName === 'string') this.values.backupName = saved.backupName.slice(0, 40);
         const lv = saved.lastView;
-        if (lv && typeof lv.name === 'string' && typeof lv.geo === 'string' && Number.isFinite(lv.edge)) this.values.lastView = { name: lv.name.slice(0, 64), geo: lv.geo.slice(0, 64), edge: lv.edge };
+        if (lv && typeof lv.name === 'string' && typeof lv.geo === 'string' && Number.isFinite(lv.edge)) this.values.lastView = { name: lv.name.slice(0, 64), geo: lv.geo.slice(0, 64), edge: lv.edge, ...(pair(lv.pic) && pair(lv.less) ? { pic: lv.pic, less: lv.less } : {}) };
         const lr = saved.linkRoom;
         if (lr && Number.isFinite(lr.kbps) && lr.kbps > 0 && typeof lr.via === 'string' && Number.isFinite(lr.at)) this.values.linkRoom = { kbps: lr.kbps, via: lr.via, at: lr.at };
         if (Number.isFinite(saved.netBlocked) && saved.netBlocked >= 0) this.values.netBlocked = saved.netBlocked;
