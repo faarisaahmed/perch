@@ -81,7 +81,7 @@ enum Msg {
     Bitrate(u32),
     /// A new detail cap (None: none), from Sharp giving way to a slow link (host session.mjs QP_MIN_FPS).
     MaxQp(Option<u8>),
-    Reconfigure { w: usize, h: usize, fps: u32, kbps: u32, max_qp: Option<u8>, region: Option<Rect> },
+    Reconfigure { w: usize, h: usize, fps: u32, kbps: u32, max_qp: Option<u8>, high: bool, region: Option<Rect> },
     Move(Rect),
     Stop,
 }
@@ -217,7 +217,7 @@ impl CaptureController {
         let current = self.shown.lock().unwrap().clone();
         if let (Some(cur), Some(s)) = (current, self.session.as_mut()) {
             if cur.display.id == display.id && cur.audio == request.audio {
-                if cur.width == w && cur.height == h && cur.region == region && cur.fps == request.fps && s.request.max_qp == request.max_qp {
+                if cur.width == w && cur.height == h && cur.region == region && cur.fps == request.fps && s.request.max_qp == request.max_qp && s.request.high == request.high {
                     // Same picture: keep the stream, take the new bitrate, and send a keyframe for whoever asked.
                     let _ = s.tx.send(Msg::Bitrate(request.kbps));
                     let _ = s.tx.send(Msg::Keyframe);
@@ -229,7 +229,7 @@ impl CaptureController {
                 }
                 // Same display, new size, region or frame rate: a new encoder on the running stream, so the sound
                 // carries on.
-                let _ = s.tx.send(Msg::Reconfigure { w, h, fps: request.fps, kbps: request.kbps, max_qp: request.max_qp, region });
+                let _ = s.tx.send(Msg::Reconfigure { w, h, fps: request.fps, kbps: request.kbps, max_qp: request.max_qp, high: request.high, region });
                 s.request = request.clone();
                 *self.shown.lock().unwrap() = Some(Shown { display, region, window, width: w, height: h, fps: request.fps, audio: request.audio });
                 info!("capture changed to {w}x{h} at {} fps, {} kbit/s{}", request.fps, request.kbps, if region.is_some() { ", one window" } else { "" });
@@ -241,9 +241,9 @@ impl CaptureController {
         // The encoder is made on its own thread while the screen capture starts: it takes 20 to 30 ms at 1080p (two
         // slices, media/h264.rs) and doesn't need it.
         let started = std::time::Instant::now();
-        let (fps, kbps, max_qp) = (request.fps, request.kbps, request.max_qp);
+        let (fps, kbps, max_qp, high) = (request.fps, request.kbps, request.max_qp, request.high);
         let making = std::thread::Builder::new().name("roost-encoder".into())
-            .spawn(move || { let t = std::time::Instant::now(); H264::new(w, h, fps, kbps, max_qp).map(|e| (e, t.elapsed())) })
+            .spawn(move || { let t = std::time::Instant::now(); H264::for_viewers(w, h, fps, kbps, max_qp, high).map(|e| (e, t.elapsed())) })
             .expect("encoder thread");
         let mut source = match (self.sources)(&display, request.fps) {
             Ok(s) => s,
@@ -408,8 +408,8 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                 Ok(Msg::Bitrate(k)) => enc.set_bitrate(k),
                 Ok(Msg::MaxQp(q)) => if q != max_qp { max_qp = q; relaxed = false; rebuild_cap(&mut enc, q); },
                 Ok(Msg::Move(r)) => { region = Some(r); source.configure(region, enc.width, enc.height); }
-                Ok(Msg::Reconfigure { w, h, fps: f, kbps, max_qp: q, region: r }) => {
-                    match enc.resized(w, h, f, kbps, q) {
+                Ok(Msg::Reconfigure { w, h, fps: f, kbps, max_qp: q, high, region: r }) => {
+                    match enc.resized(w, h, f, kbps, q, high) {
                         Ok(()) => {
                             fps = f;
                             pacer = Pacer { due: Instant::now() }; // not the old rate's next turn, up to a second away

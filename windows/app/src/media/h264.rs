@@ -1,5 +1,6 @@
 //! H.264 encoding with OpenH264 (Cisco, BSD): software, so it works on every Windows PC, including N editions with
-//! no Media Foundation. Constrained Baseline, which every browser decodes; its rate control meets the bitrate by
+//! no Media Foundation. Constrained Baseline, which every browser decodes, or, for viewers that all agreed to it, Constrained
+//! High, which here is Baseline with CABAC: the same picture in fewer bits. Its rate control meets the bitrate by
 //! skipping frames rather than overshooting (the same behaviour Perch gets from VideoToolbox's low-latency mode).
 use super::yuv::I420;
 use openh264_sys2::{ISVCEncoder, SEncParamExt, SFrameBSInfo};
@@ -70,6 +71,7 @@ pub struct H264 {
     pub fps: u32,
     pub kbps: u32,
     pub max_qp: Option<u8>,
+    pub high: bool,
     slices: u32,
     force_next: bool,
     content: Content,
@@ -193,6 +195,12 @@ impl H264 {
         Self::with_slices(width, height, fps, kbps, max_qp, Self::slices_for(cores))
     }
 
+    /// The same, in the High profile if `high`.
+    pub fn for_viewers(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, high: bool) -> Result<Self, String> {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        Self::in_profile(width, height, fps, kbps, max_qp, Self::slices_for(cores), high)
+    }
+
     /// Two slices where OpenH264 has its assembly (x64): fast enough, and four lose up to 3 dB. On Windows ARM it is
     /// plain C, near 20 ms a 1080p frame in two slices, over the 16.7 a frame 60 a second allows: four there.
     pub fn slices_for(cores: usize) -> u32 {
@@ -206,14 +214,19 @@ impl H264 {
     /// four: 6.0 ms but 1.7 dB worse, so two.
     pub fn with_slices(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, slices: u32)
         -> Result<Self, String> {
-        let enc = Self::make(width, height, fps, kbps, max_qp, slices, false)?;
-        Ok(Self { enc, out: Default::default(), width, height, fps, kbps, max_qp, slices, force_next: true, content: Default::default(), pace: Default::default() })
+        Self::in_profile(width, height, fps, kbps, max_qp, slices, false)
     }
 
-    fn make(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, slices: u32, moving: bool) -> Result<Raw, String> {
+    fn in_profile(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, slices: u32, high: bool) -> Result<Self, String> {
+        let enc = Self::make(width, height, fps, kbps, max_qp, slices, high, false)?;
+        Ok(Self { enc, out: Default::default(), width, height, fps, kbps, max_qp, high, slices, force_next: true, content: Default::default(), pace: Default::default() })
+    }
+
+    fn make(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, slices: u32, high: bool, moving: bool) -> Result<Raw, String> {
         // Bigger pictures get the faster search, so 4K at 30 frames a second stays real time on ordinary CPUs.
         let complexity = if width * height > 2_100_000 { Complexity::Low } else { Complexity::Medium };
         let mut p = params(width, height, fps, kbps, max_qp, complexity, slices);
+        if high { cabac(&mut p); }
         if moving {
             p.iUsageType = openh264_sys2::CAMERA_VIDEO_REAL_TIME;
             p.bEnableSceneChangeDetect = false;
@@ -225,7 +238,7 @@ impl H264 {
 
     /// The same encoder made anew with what `self` says now; its next picture is whole. The old one stays if that fails.
     fn remake(&mut self) -> Result<(), String> {
-        self.enc = Self::make(self.width, self.height, self.fps, self.kbps, self.max_qp, self.slices, self.content.moving)?;
+        self.enc = Self::make(self.width, self.height, self.fps, self.kbps, self.max_qp, self.slices, self.high, self.content.moving)?;
         self.out = Default::default();
         self.force_next = true;
         self.pace.told = self.fps as f32;
@@ -236,10 +249,10 @@ impl H264 {
     pub fn set_max_qp(&mut self, max_qp: Option<u8>) -> Result<(), String> { self.max_qp = max_qp; self.remake() }
 
     /// For another size, frame rate, bitrate and cap, still knowing what kind of screen it is.
-    pub fn resized(&mut self, width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>) -> Result<(), String> {
-        let enc = Self::make(width, height, fps, kbps, max_qp, self.slices, self.content.moving)?;
+    pub fn resized(&mut self, width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, high: bool) -> Result<(), String> {
+        let enc = Self::make(width, height, fps, kbps, max_qp, self.slices, high, self.content.moving)?;
         (self.enc, self.out, self.force_next) = (enc, Default::default(), true);
-        (self.width, self.height, self.fps, self.kbps, self.max_qp) = (width, height, fps, kbps, max_qp);
+        (self.width, self.height, self.fps, self.kbps, self.max_qp, self.high) = (width, height, fps, kbps, max_qp, high);
         self.pace.told = fps as f32;
         Ok(())
     }
@@ -376,6 +389,12 @@ fn params(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, 
     p
 }
 
+/// The High profile, which OpenH264 means as CABAC and nothing else.
+fn cabac(p: &mut SEncParamExt) {
+    p.iEntropyCodingModeFlag = 1;
+    p.sSpatialLayers[0].uiProfileIdc = openh264_sys2::PRO_HIGH;
+}
+
 /// Defaults with the fields `params` sets copied over (everything else as OpenH264 defaults it).
 fn overlay(mut d: SEncParamExt, p: &SEncParamExt) -> SEncParamExt {
     d.iPicWidth = p.iPicWidth; d.iPicHeight = p.iPicHeight; d.iRCMode = p.iRCMode; d.bEnableFrameSkip = p.bEnableFrameSkip;
@@ -385,8 +404,9 @@ fn overlay(mut d: SEncParamExt, p: &SEncParamExt) -> SEncParamExt {
     d.bEnableBackgroundDetection = p.bEnableBackgroundDetection; d.bEnableLongTermReference = p.bEnableLongTermReference;
     d.iComplexityMode = p.iComplexityMode; d.uiIntraPeriod = p.uiIntraPeriod; d.iLoopFilterDisableIdc = p.iLoopFilterDisableIdc;
     d.iMinQp = p.iMinQp; d.iMaxQp = p.iMaxQp; d.iSpatialLayerNum = p.iSpatialLayerNum; d.iTemporalLayerNum = p.iTemporalLayerNum;
-    d.iLtrMarkPeriod = p.iLtrMarkPeriod;
+    d.iLtrMarkPeriod = p.iLtrMarkPeriod; d.iEntropyCodingModeFlag = p.iEntropyCodingModeFlag;
     let (dl, pl) = (&mut d.sSpatialLayers[0], &p.sSpatialLayers[0]);
+    dl.uiProfileIdc = pl.uiProfileIdc;
     dl.bVideoSignalTypePresent = pl.bVideoSignalTypePresent; dl.bColorDescriptionPresent = pl.bColorDescriptionPresent;
     dl.bFullRange = pl.bFullRange; dl.uiColorPrimaries = pl.uiColorPrimaries;
     dl.uiTransferCharacteristics = pl.uiTransferCharacteristics; dl.uiColorMatrix = pl.uiColorMatrix;
@@ -502,6 +522,27 @@ mod tests {
             if let Some(f) = e.encode(&pic, i == 0, 400 + i * 33).unwrap() { key = Some(f); break; }
         }
         assert!(key.expect("the keyframe comes, even if rate control skips one").keyframe);
+    }
+
+    /// The High profile (CABAC) for viewers that take it: said in the SPS with no B pictures (constraint sets 4 and 5), kept
+    /// when the encoder is made anew, left when a viewer without it joins, and whole pictures come out of it.
+    #[test]
+    fn high_for_viewers_that_take_it() {
+        let sps = |b: &[u8]| { let at = b.windows(5).position(|x| x[..4] == [0, 0, 0, 1] && x[4] & 0x1f == 7).expect("an SPS") + 5; (b[at], b[at + 1]) };
+        let mut e = H264::for_viewers(640, 360, 30, 2000, None, true).unwrap();
+        let mut d = openh264::decoder::Decoder::new().unwrap();
+        let (mut pic, mut shown) = (I420::new(640, 360), 0);
+        for i in 0..8 {
+            synthetic::draw(&mut pic, i, None);
+            if i == 4 { e.set_max_qp(Some(40)).unwrap(); }
+            if let Some(f) = e.encode(&pic, false, i * 33).unwrap() {
+                if i == 0 || i == 4 { assert!(f.keyframe); assert_eq!(sps(&f.annex_b), (100, 0b1100)); }
+                shown += d.decode(&f.annex_b).unwrap().is_some() as u32;
+            }
+        }
+        assert!(shown >= 5, "{shown} pictures");
+        e.resized(640, 360, 30, 2000, None, false).unwrap();
+        assert_eq!(sps(&e.encode(&pic, false, 400).unwrap().unwrap().annex_b).0, 66);
     }
 
     /// A page of text-like marks (dark 1 to 2 pixel strokes on white), `rows` pixels tall.
@@ -702,8 +743,9 @@ mod tests {
             }
         };
         type Tweak = fn(&mut SEncParamExt);
-        let variants: [(&str, Tweak); 3] = [
+        let variants: [(&str, Tweak); 4] = [
             ("roost", |_| {}),
+            ("high", cabac),
             ("paced always", |p| p.iMinQp = 10), // 0.2.57
             ("as told 1x", |p| { p.iMinQp = 10; p.sSpatialLayers[0].iMaxSpatialBitrate /= MOST_OVER }), // until 0.2.56
         ];
@@ -711,12 +753,14 @@ mod tests {
             Ok(r) => { let v: Vec<u32> = r.split(',').map(|n| n.parse().unwrap()).collect(); vec![(v[0], v[1], v[2])] }
             Err(_) => vec![(30u32, 30u32, 3000u32), (60, 30, 6000), (60, 60, 6000)],
         };
+        let named = std::env::var("VARIANTS").unwrap_or_default();
         for (asked, fps, kbps) in rates { for kind in kinds.iter().copied() { for (name, tweak) in variants {
+            if !named.is_empty() && !named.split(',').any(|v| v == name) { continue; }
             let mut p = params(w, h, asked, kbps, None, Complexity::Medium, 2);
             tweak(&mut p);
             let mut enc = Raw::new().unwrap();
             enc.init(&p).unwrap();
-            let mut e = H264 { enc, out: Default::default(), width: w, height: h, fps: asked, kbps, max_qp: None, slices: 2, force_next: true, content: Default::default(), pace: Default::default() };
+            let mut e = H264 { enc, out: Default::default(), width: w, height: h, fps: asked, kbps, max_qp: None, high: name == "high", slices: 2, force_next: true, content: Default::default(), pace: Default::default() };
             let mut d = openh264::decoder::Decoder::new().unwrap();
             let (mut out, mut keys, mut bytes, mut most, mut took) = (0, 0, 0usize, 0usize, 0.0);
             let (mut seen, mut psnr) = (vec![0u8; w * h], vec![]);

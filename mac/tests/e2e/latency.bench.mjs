@@ -32,6 +32,7 @@
 // spoil: the page's memory after a garbage collection, the host's and the app's, their processor use, and the frame rate.
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
+// PERCH_BENCH_LOG=<path> keeps the app's and host's whole log.
 // PERCH_BENCH_BASELINE=1 (with PERCH_BENCH_RELAY): a browser without H.264's High profile, to compare the two.
 // PERCH_BENCH_SHOTS=1 also reads the time off screenshots: "to the screen" is only Chrome's guess (it has no screen here).
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
@@ -556,6 +557,7 @@ try {
   if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) {
     for (const line of perch.log.split('\n')) if (/ bitrate \d+ kbit\/s| capture changed|pretend link/.test(line)) console.log('  host: ' + line.replace(/^.*?(INFO|DEBUG)\s+/, '').slice(0, 160));
   }
+  if (process.env.PERCH_BENCH_LOG) writeFileSync(process.env.PERCH_BENCH_LOG, perch.log);
   if (!process.env.PERCH_BENCH_NO_INPUT) {
     const d = await measureInput(page);
     console.log(d ? `input     mouse move to the Mac: ${pct(d, 0.5)} ms median, ${pct(d, 0.95)} p95, ${d.at(-1)} worst (${d.length} moves)`
