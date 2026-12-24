@@ -5,6 +5,8 @@
 //   (cd app && cargo build --release) && node tests/e2e/real.bench.mjs [seconds per screen] [busy scroll wheel pages small typing]
 // Prints for each kind of screen: the pictures the page drew a second, those the viewer showed, the delay from drawing
 // to showing (median, 95th percentile), the longest gaps, and what roost.exe and its host took of one CPU core.
+// ROOST_BENCH_STARTS=<n>: instead, signs in n times more and says how long each took from the code to the first picture, and
+// the pictures shown in each of the first four seconds.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -106,7 +108,28 @@ try {
   await sleep(6000); // the size and the bitrate settle
   const host = Number(/host started: .*\(pid (\d+)\)/.exec(log)?.[1]);
   console.log(`screen ${sw}x${sh}, ${process.env.NUMBER_OF_PROCESSORS} cores`);
-  for (const kind of KINDS) {
+  const STARTS = Number(process.env.ROOST_BENCH_STARTS) || 0;
+  if (STARTS) await src.eval(`window.kind = '${KINDS[0]}'`);
+  for (let i = 1, tab = page; i <= STARTS; i++) {
+    await stack.auth.credentials(); // (the passkey goes with its tab: kept for the next one)
+    await tab.close(); await sleep(2500);
+    const from = log.length;
+    tab = await openPage(stack, `${stack.base}connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}`, { name: `start${i}`, view: { width: 1920, height: 1080, mobile: false } });
+    await tab.waitScreen('home'); await tab.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered PC' });
+    await sleep(1500);
+    await tab.eval(`(() => { const T = window.__s = { shown: [] }; const v = document.getElementById('video');
+      document.getElementById('code').addEventListener('input', () => { T.typed ??= performance.now(); }, true);
+      const step = now => { T.shown.push(performance.now()); v.requestVideoFrameCallback(step); }; v.requestVideoFrameCallback(step); })()`);
+    await tab.click('#macList button'); await tab.waitScreen(['code', 'passkey'], { timeoutMs: 20000 });
+    if ((await tab.screen()) === 'passkey') await tab.click('#btnPasskeyGo');
+    await tab.waitScreen('code', { timeoutMs: 20000 }); await tab.click('#code'); await tab.type(await freshCode());
+    await tab.waitScreen('viewer', { timeoutMs: 20000 }); await sleep(5500);
+    const T = JSON.parse(await tab.eval('JSON.stringify(window.__s)')), t0 = T.shown[0];
+    console.log(`START ${KINDS[0]} ${i}: code to the first picture ${Math.round(t0 - T.typed)} ms · shown in each second ${[0, 1, 2, 3].map(k => T.shown.filter(t => t >= t0 + k * 1000 && t < t0 + k * 1000 + 1000).length).join(' ')} · longest gap ${Math.round(Math.max(...T.shown.slice(1).map((t, k) => t - T.shown[k])))} ms`);
+    console.log(log.slice(from).split('\n').filter(l => /signed in|capture (started|changed)|sound (started|not)|bitrate|first pictures/.test(l)).slice(0, 7).map(l => `  ${l.slice(11, 200)}`).join('\n'));
+    if (i === STARTS) await tab.close();
+  }
+  if (!STARTS) for (const kind of KINDS) {
     await src.eval(`window.kind = '${kind}'`); await sleep(4000);
     const c0 = cpu([roost.pid, host]), d0 = await src.eval('window.drawn'), s0 = await page.eval(STATS), t0 = Date.now();
     await page.eval('Object.assign(window.__b, { on: true, d: [], t: [] }), 1'); await sleep(SECONDS * 1000);
@@ -115,7 +138,7 @@ try {
     const took = (Date.now() - t0) / 100, gaps = b.t.slice(1).map((t, i) => t - b.t[i]), ok = b.d.filter(d => d < 5000);
     console.log(`BENCH ${kind.padEnd(6)} ${b.size} · drawn ${((d1 - d0) / secs).toFixed(1)} fps · arrived ${((s1[0] - s0[0]) / secs).toFixed(1)}, decoded ${((s1[1] - s0[1]) / secs).toFixed(1)}, shown ${(b.t.length / secs).toFixed(1)} fps · ${((s1[3] - s0[3]) / 125 / secs).toFixed(0)} kbit/s · delay ${q(ok, .5)?.toFixed(0)} ms, p95 ${q(ok, .95)?.toFixed(0)} (${ok.length} of ${b.d.length} read) · gaps p95 ${q(gaps, .95)?.toFixed(0)} ms, worst ${Math.max(...gaps).toFixed(0)} · roost.exe ${((c1[0] - c0[0]) / took).toFixed(0)}% of a core, host ${((c1[1] - c0[1]) / took).toFixed(0)}%`);
   }
-  await page.close(); await sleep(1500); // Roost says what the session's pictures cost
+  if (!STARTS) await page.close(); await sleep(1500); // Roost says what the session's pictures cost
   console.log(log.split('\n').filter(l => /capture (started|changed)|GDI|sound started|pictures:|detail cap|bitrate|picture at most|as a film|a screen again/.test(l)).map(l => l.slice(14)).join('\n'));
 } catch (e) { console.log(`${e.stack}\n${log.slice(-3000)}`); process.exitCode = 1; } finally {
   roost?.kill(); await stack.close(); await desk.close();

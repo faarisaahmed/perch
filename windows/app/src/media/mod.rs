@@ -1,4 +1,5 @@
 pub mod h264;
+mod lines;
 pub mod moved;
 pub mod opus;
 pub mod synthetic;

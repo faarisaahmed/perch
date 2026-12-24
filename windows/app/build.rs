@@ -4,21 +4,33 @@
 #[path = "src/icon.rs"]
 mod icon;
 
-/// OpenH264's ARM assembly for Windows, which openh264-sys2 leaves out (.cargo/config.toml): assembled with clang from the
-/// very sources that crate compiles its C++ from.
-fn neon() {
-    use std::path::{Path, PathBuf};
-    use std::process::Command;
-    let target = std::env::var("TARGET").unwrap();
+/// Where openh264-sys2 keeps OpenH264's sources.
+fn openh264() -> std::path::PathBuf {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.lock");
-    let said = Command::new(std::env::var("CARGO").unwrap())
-        .args(["metadata", "--format-version", "1", "--locked", "--filter-platform", &target])
+    let said = std::process::Command::new(std::env::var("CARGO").unwrap())
+        .args(["metadata", "--format-version", "1", "--locked", "--filter-platform", &std::env::var("TARGET").unwrap()])
         .output().expect("cargo metadata");
     assert!(said.status.success(), "cargo metadata: {}", String::from_utf8_lossy(&said.stderr));
     let said: serde_json::Value = serde_json::from_slice(&said.stdout).expect("cargo metadata");
     let manifest = said["packages"].as_array().unwrap().iter().find(|p| p["name"] == "openh264-sys2").expect("openh264-sys2")["manifest_path"].as_str().unwrap();
-    let codec = Path::new(manifest).parent().unwrap().join("upstream").join("codec");
+    std::path::Path::new(manifest).parent().unwrap().join("upstream").join("codec")
+}
+
+/// The faster search along rows and columns (src/media/lines.cpp), with OpenH264's own headers.
+fn lines(codec: &std::path::Path) {
+    println!("cargo:rerun-if-changed=src/media/lines.cpp");
+    let mut lib = cc::Build::new();
+    for dir in ["api/wels", "common/inc", "encoder/core/inc", "encoder/plus/inc", "processing/interface"] { lib.include(codec.join(dir)); }
+    lib.cpp(true).std("c++14").opt_level(2).warnings(false).file("src/media/lines.cpp").compile("roost_lines");
+}
+
+/// OpenH264's ARM assembly for Windows, which openh264-sys2 leaves out (.cargo/config.toml): assembled with clang from the
+/// very sources that crate compiles its C++ from.
+fn neon(codec: &std::path::Path) {
+    use std::path::PathBuf;
+    use std::process::Command;
+    let target = std::env::var("TARGET").unwrap();
     let clang = [PathBuf::from("clang"), PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe")].into_iter()
         .find(|c| Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success()))
         .expect("Roost for Windows ARM needs clang (LLVM) to assemble OpenH264's ARM code: winget install LLVM.LLVM");
@@ -45,8 +57,10 @@ fn neon() {
 fn main() {
     println!("cargo:rerun-if-changed=src/icon.rs");
     println!("cargo:rerun-if-changed=res/roost.manifest");
+    let codec = openh264();
+    lines(&codec);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") { return; }
-    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") { neon(); }
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") { neon(&codec); }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let ico = out.join("roost.ico");
     std::fs::write(&ico, icon::ico(icon::Variant::Normal)).expect("icon");
