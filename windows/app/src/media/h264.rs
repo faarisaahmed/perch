@@ -45,7 +45,6 @@ impl Raw {
         Ok(())
     }
 
-    #[cfg(test)]
     fn params(&self) -> SEncParamExt {
         let mut p = SEncParamExt::default();
         call!(self, GetOption, openh264_sys2::ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, (&raw mut p).cast());
@@ -314,13 +313,22 @@ impl H264 {
     }
 
     /// A new target bitrate on the running encoder (no keyframe needed).
+    ///
+    /// The most allowed (MOST_OVER) goes to the layer itself: said for all layers it is written down and never used
+    /// (openh264's welsEncoderExt.cpp), so it stayed what it was when the encoder was made. A session that had climbed
+    /// from 6 to 18 Mbit/s had pictures held back for 0.3 to 1 s on end, every 2.5 s, whenever the whole screen moved.
+    /// It only ever goes up: it is there to be out of the way, and the target alone keeps a slow link's bitrate.
     pub fn set_bitrate(&mut self, kbps: u32) {
+        use openh264_sys2::{SBitrateInfo, ENCODER_OPTION_BITRATE, ENCODER_OPTION_MAX_BITRATE, SPATIAL_LAYER_0, SPATIAL_LAYER_ALL};
         self.kbps = kbps;
-        let mut info = openh264_sys2::SBitrateInfo { iLayer: openh264_sys2::SPATIAL_LAYER_ALL, iBitrate: (kbps * 1000) as i32 };
-        let mut max = openh264_sys2::SBitrateInfo { iLayer: openh264_sys2::SPATIAL_LAYER_ALL, iBitrate: (kbps * 1000) as i32 * MOST_OVER };
-        // The max has to go first when raising the target, or the encoder clamps the target to the old max.
-        call!(self.enc, SetOption, openh264_sys2::ENCODER_OPTION_MAX_BITRATE, (&raw mut max).cast());
-        call!(self.enc, SetOption, openh264_sys2::ENCODER_OPTION_BITRATE, (&raw mut info).cast());
+        let bps = (kbps * 1000) as i32;
+        // First, as the target may not be over it.
+        if bps * MOST_OVER > self.enc.params().sSpatialLayers[0].iMaxSpatialBitrate {
+            let mut max = SBitrateInfo { iLayer: SPATIAL_LAYER_0, iBitrate: bps * MOST_OVER };
+            call!(self.enc, SetOption, ENCODER_OPTION_MAX_BITRATE, (&raw mut max).cast());
+        }
+        let mut info = SBitrateInfo { iLayer: SPATIAL_LAYER_ALL, iBitrate: bps };
+        call!(self.enc, SetOption, ENCODER_OPTION_BITRATE, (&raw mut info).cast());
     }
 }
 
@@ -663,6 +671,16 @@ mod tests {
     }
 
     #[test]
+    fn a_new_bitrate_brings_the_most_allowed_with_it() {
+        let mut e = H264::new(640, 360, 60, 6000, None).unwrap();
+        for (kbps, most) in [(6000, 12_000), (9000, 18_000), (18_000, 36_000), (20_000, 40_000), (5000, 40_000), (300, 40_000), (14_000, 40_000)] {
+            e.set_bitrate(kbps as u32);
+            let l = &e.enc.params().sSpatialLayers[0];
+            assert_eq!((l.iSpatialBitrate, l.iMaxSpatialBitrate), (kbps * 1000, most * 1000));
+        }
+    }
+
+    #[test]
     fn the_encoder_is_told_how_often_pictures_come() {
         let told = |gaps: &[u64], fps: u32| {
             let (mut p, mut at) = (Pace::default(), 0);
@@ -809,13 +827,19 @@ mod tests {
             e.pace.held = name.starts_with("as told");
             let (mut last, mut longest) = (0u64, 0u64);
             let mut sent: Vec<(u64, usize)> = vec![];
+            // CLIMB=6000: from there up to the bitrate asked for, a quarter more each second and a half, as a session does.
+            let climb: u32 = std::env::var("CLIMB").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            if climb > 0 { e.set_bitrate(climb); }
+            let mut row = 0;
             for i in 0..n {
+                if climb > 0 && i > 0 && i % (fps as usize * 3 / 2) == 0 && e.kbps < kbps { let k = (e.kbps * 5 / 4).min(kbps); e.set_bitrate(k); }
                 // Given half of what was asked for, a PC is uneven about it too.
                 let at = (i * 1000 / fps as usize) as u64 + if asked != fps { [0, 9, 3, 14, 6][i % 5] } else { 0 };
                 draw(kind, at as usize * 60 / 1000, &mut pic);
                 let t = std::time::Instant::now();
                 let r = e.encode(&pic, false, at).unwrap();
                 took += t.elapsed().as_secs_f64() * 1000.0;
+                if r.is_none() { row += 1; } else { if row > 5 { println!("  at {at} ms: {row} held in a row, {} kbit/s, told {:.0}", e.kbps, e.pace.told); } row = 0; }
                 if let Some(f) = r {
                     longest = longest.max(at - last); last = at;
                     sent.push((at, f.annex_b.len()));
