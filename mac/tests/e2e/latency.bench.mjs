@@ -449,6 +449,7 @@ try {
       PERCH_TEST_ORIGIN: `http://localhost:${stack.port}`, PERCH_RP_ID: 'localhost', PERCH_SITE: `${stack.base}connect.html`,
       PERCH_SETUP_PORT: String(setup.port), PERCH_SETUP_KEY: setup.key,
       ...(process.env.PERCH_TEST_NETEM ? { PERCH_TEST_NETEM: process.env.PERCH_TEST_NETEM } : {}),
+      ...(process.env.PERCH_SYNTHETIC_PAGES ? { PERCH_SYNTHETIC_PAGES: process.env.PERCH_SYNTHETIC_PAGES } : {}),
       ...(process.env.PERCH_SYNTHETIC_BUSY ? { PERCH_SYNTHETIC_BUSY: process.env.PERCH_SYNTHETIC_BUSY } : {}),
       ...(process.env.PERCH_SYNTHETIC_STILL ? { PERCH_SYNTHETIC_STILL: process.env.PERCH_SYNTHETIC_STILL } : {}),
     },

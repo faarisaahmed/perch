@@ -87,6 +87,16 @@ const FIRST_ECHOES = 14;    // ... and at most this many
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
 const FIRST_LATE_MS = 30;   // later than the quickest by this much: packets are queueing
 export const PROOF_BYTES = 4096; // a picture smaller than this says nothing about the link
+// A whole new picture (another page or window: 300 KB at 1080p) sent at 2.5 times the bitrate takes 160 ms to leave at
+// 6 Mbit/s, whatever the link carries. On real Windows the longest pause at a page switch was 350-433 ms that way, 250-300
+// at 5 times and 217-300 at 10 (real.bench.mjs pages, 24 December 2026). So where one this big has come through with
+// nothing queueing behind it, the next goes half as fast again, up to 5 times; one that comes late puts an end to it.
+// Only for one that takes longer than SWIFT_MS to leave: when the whole screen moves, every picture is big, and they fill
+// the link as it is.
+const SWIFT_MS = 40;
+const SWIFT_BURST = 5;
+const SWIFT_LATE_MS = 12;      // more than an empty round trip after its last packet: it had to queue
+const SWIFT_REST_MS = 60_000;  // then not tried again for this long, and twice as long each time
 const MEASURE_KBPS = 1600; // paced as for this bitrate at least (Pacer sends 2.5 times as fast), while finding out
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
 // The viewer's "The connection is slow" note follows `link`, which only changes once the link has looked slow (or
@@ -1152,8 +1162,8 @@ export class ScreenPauses {
 // because a late frame is worth less than a fresh one. A keyframe at the head of the queue gets extra time for its
 // own size, so a big keyframe on a slow link is not dropped over and over.
 export class Pacer {
-  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300 }) {
-    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs });
+  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0 }) {
+    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps });
     this.queue = [];   // frames: {packets, next, bytes, keyframe, at, ts}
     this.tokens = 0;   // bytes we may still send now
     this.last = now();
@@ -1167,9 +1177,15 @@ export class Pacer {
     return n;
   }
 
-  _bytesPerMs() {
-    return Math.max(FLOOR_KBPS, this.rateKbps()) * this.burst / 8;
+  // (`swiftKbps`: the link has been seen to take this much at once, see SWIFT_MS.)
+  _bytesPerMs(f = this.queue[0]) {
+    const rate = Math.max(FLOOR_KBPS, this.rateKbps());
+    if (!f || !this.whole(f)) return rate * this.burst / 8;
+    return Math.max(rate * this.burst, Math.min(rate * SWIFT_BURST, this.swiftKbps())) / 8;
   }
+
+  // A whole new picture: far more than one's share of the bitrate.
+  whole(f) { return f.bytes * 8 > Math.max(FLOOR_KBPS, this.rateKbps()) * this.burst * SWIFT_MS; }
 
   // Returns false when the frame was refused because the queue overflowed (the caller then waits for a keyframe).
   push(frame) {
@@ -1275,6 +1291,7 @@ export class MediaSender {
     this.onKeyframe = onKeyframe;
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
+    this.swift = { kbps: 0, notBefore: 0, rest: SWIFT_REST_MS }; // see SWIFT_MS
     this.echoing = null;  // the one on its way: { n, at, bytes, from }
     this.answered = null; // the first pictures' cut, until what was sent before it is past: see _lossOver
     this.firsts = null;   // the echoes behind a session's first pictures, with nothing remembered: see _judgeFirst
@@ -1303,6 +1320,7 @@ export class MediaSender {
       rateKbps: () => (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease && !this.stillPoor ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
       send: (p, f) => { f.sentFrom ??= this.now(); this._sendVideoPacket(p, f); },
       onSent: f => this._measure(f),
+      swiftKbps: () => (this.bitrate.unspent ? this.swift.kbps : 0),
       onOverflow: (freshKeyframe) => {
         this.droppedAt = now();
         if (freshKeyframe) return;
@@ -1361,7 +1379,12 @@ export class MediaSender {
     const t = this.now();
     if (!this.bitrate.ceilingHinted && !early) {
       const q = this.firsts;
-      if (!q || q.n >= FIRST_ECHOES || t - q.at > FIRST_MS) return;
+      if (!q || q.n >= FIRST_ECHOES || t - q.at > FIRST_MS) {
+        if (!this.pacer.whole(f) || !this.bitrate.unspent || t < this.swift.notBefore || (this.echoing && t - this.echoing.at < 1000)) return;
+        this.echoing = { n: (this.echoing?.n ?? 0) + 1, at: t, sentAt: t, bytes: f.bytes, from: f.sentFrom, pace: this.pacer._bytesPerMs(f) * 8 };
+        this.echo(this.echoing.n);
+        return;
+      }
       q.out.set(-++q.n, { from: f.sentFrom, bytes: f.bytes });
       this.echo(-q.n);
       return;
@@ -1377,10 +1400,19 @@ export class MediaSender {
     if (!e || e.n !== n || e.done) return;
     e.done = true;
     e.at = -Infinity; // the next may go at once
+    if (e.pace) { this._judgeSwift(e); return; }
     const before = this.bitrate.target, kbps = e.bytes * 8 / Math.max(1, this.now() - e.from);
     if (this.bitrate.earlyVerdict) { this.bitrate.noteQuicker(kbps); return; }
     this.bitrate.noteProven(kbps, this.bitrate.preset.kbps);
     this.stillPoor = this.bitrate.target <= before;
+  }
+
+  // A whole new picture's echo: back within an empty round trip of its last packet, the link took it as fast as it went.
+  _judgeSwift(e) {
+    const rtts = this.bitrate.rtts, s = this.swift, t = this.now();
+    if (!rtts.length || !this.bitrate.unspent) return;
+    if (t - e.sentAt <= Math.min(...rtts.map(r => r[1])) * 1000 + SWIFT_LATE_MS) { s.kbps = Math.max(s.kbps, e.pace * 1.5); return; }
+    Object.assign(s, { kbps: 0, notBefore: t + s.rest, rest: s.rest * 2 });
   }
 
   // With nothing remembered a session starts at the preset's bitrate, and on a slower link its buffer overflowed: 30-70%

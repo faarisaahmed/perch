@@ -1668,6 +1668,54 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
   }
 });
 
+// Pages of `kb` kB every 1.5 s at 6 Mbit/s over a pretend link of `rate` kbit/s with `rtt` ms there and back, its clock
+// made up. How long each took from its first packet until all of it was there, and the pace at the end over the bitrate.
+function pages({ rate, rtt = 4, kb = 300, n = 8, slowAt = Infinity, swift = true }) {
+  let t = 1000, free = 0;
+  const backs = [], took = [];
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: k => { if (k > 0) backs.push({ k, at: Math.max(free, t) + rtt }); } });
+  m.enabled = true;
+  m.bitrate.rtts = [[t, rtt / 1000]];
+  if (!swift) m.pacer.swiftKbps = () => 0;
+  m.pacer.send = (p, f) => { f.sentFrom ??= t; free = Math.max(free, t) + p.payload.length * 8 / (t > slowAt ? 8000 : rate); f.there = free + rtt / 2 - f.sentFrom; };
+  const sent = m.pacer.onSent;
+  m.pacer.onSent = f => { took.push(Math.round(f.there)); sent(f); };
+  m.pacer.now = () => t;
+  m.pacer.last = t;
+  const every = globalThis.setInterval;
+  globalThis.setInterval = () => 1; // (the ticks come from the loop below)
+  try {
+    for (let ms = 0; ms < n * 1500; ms++) {
+      t = 1000 + ms;
+      if (ms % 1500 === 0) m.pacer.push({ packets: Array.from({ length: kb }, () => ({ payload: Buffer.alloc(1000) })), bytes: kb * 1000, keyframe: false });
+      if (ms % 5 === 0) m.pacer._tick();
+      for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.k); }
+    }
+  } finally { globalThis.setInterval = every; }
+  const whole = { bytes: kb * 1000 };
+  const pace = m.pacer._bytesPerMs(whole) * 8 / m.bitrate.target, usual = m.pacer._bytesPerMs({ bytes: 60_000 }) * 8 / m.bitrate.target;
+  m.bitrate.lastDecrease = t;
+  const afterCut = m.pacer._bytesPerMs(whole) * 8 / m.bitrate.target;
+  m.pacer.timer = null;
+  m.stop();
+  return { took, pace, usual, afterCut };
+}
+
+test('a whole new picture goes faster where the last came through without queueing, and no faster where it did not', () => {
+  const fast = pages({ rate: 100_000 }), was = pages({ rate: 100_000, swift: false });
+  assert.equal(was.pace, 2.5);
+  assert.equal(fast.pace, 5, 'twice as fast');
+  assert.equal(fast.usual, 2.5, 'one of many when the whole screen moves: as before');
+  assert.ok(fast.took.at(-1) < was.took.at(-1) * 0.6, `${was.took} -> ${fast.took}`);
+  assert.equal(fast.afterCut, 2.5, 'a link that ran out: as before');
+  for (const link of [{ rate: 4000 }, { rate: 8000 }, { rate: 12_000 }, { rate: 20_000 }, { rate: 25_000, rtt: 40 }]) {
+    const a = pages(link), b = pages({ ...link, swift: false });
+    assert.equal(a.pace, 2.5, `${JSON.stringify(link)}: ${a.pace}`);
+    a.took.forEach((x, i) => assert.ok(x <= b.took[i] + 5, `${JSON.stringify(link)}: never later (${b.took} -> ${a.took})`));
+  }
+  assert.equal(pages({ rate: 100_000, slowAt: 8000 }).pace, 2.5, 'a link that gets slower: back at the first that comes late');
+});
+
 test('a first session on a slow link: what was lost before its first cut is not cut for again, and a fresh picture goes out', async () => {
   let t = 1000;
   const video = fakeSender(1111), keyframes = [];

@@ -12,7 +12,9 @@
 //     to compress as scrolling text or a video, so every frame is as big as the bitrate allows (for the latency
 //     bench, where the plain pattern's small frames say nothing about pacing);
 //   * with PERCH_SYNTHETIC_STILL=1, the same noise on every frame and no scrolling: a desktop nobody touches, one big
-//     first picture and next to nothing after it.
+//     first picture and next to nothing after it;
+//   * with PERCH_SYNTHETIC_PAGES=1, a still page of finer noise that is another one every 90 pictures: somebody
+//     changing pages or windows, one big picture each time.
 import Foundation
 import CoreVideo
 
@@ -23,6 +25,7 @@ public final class SyntheticVideoSource {
 
     private let busy = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_BUSY"] == "1"
     private let still = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_STILL"] == "1"
+    private let pages = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_PAGES"] == "1"
     private var noise: UInt32 = 0x1234_5678
 
     public init(width: Int, height: Int) {
@@ -50,8 +53,10 @@ public final class SyntheticVideoSource {
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
 
-        let shift = still ? 0 : index * 4
+        let shift = still || pages ? 0 : index * 4
         if still { noise = 0x1234_5678 }
+        if pages { noise = 0x1234_5678 &+ UInt32(truncatingIfNeeded: index / 90) &* 7919 }
+        let grain = pages ? 8 : 16
         let box = max(min(width, height) / 8, 16)
         let bx = bounce(still ? 0 : index * 7, range: width - box)
         let by = bounce(still ? 0 : index * 5, range: height - box)
@@ -70,14 +75,14 @@ public final class SyntheticVideoSource {
                 continue
             }
             let inBoxRow = y >= by && y < by + box
-            if (busy || still) && y >= height / 2 {
+            if (busy || still || pages) && y >= height / 2 {
                 // 16-pixel blocks of a new grey each frame: nothing to predict from the last frame, but each block
                 // is flat, so it compresses about as well as real busy content instead of not at all.
-                if y % 16 == 0 || y == height / 2 {
-                    for bxi in 0..<((width + 15) / 16) {
+                if y % grain == 0 || y == height / 2 {
+                    for bxi in 0..<((width + grain - 1) / grain) {
                         noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5
                         let v = UInt8(16 + noise % 220)
-                        for x in (bxi * 16)..<min(width, bxi * 16 + 16) { row[x] = v }
+                        for x in (bxi * grain)..<min(width, (bxi + 1) * grain) { row[x] = v }
                     }
                 } else {
                     let above = row - yStride
