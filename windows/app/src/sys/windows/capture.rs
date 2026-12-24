@@ -758,9 +758,9 @@ mod pointer_tests {
         assert!(!drawn, "Windows still draws it");
         assert!(before.0 && hidden.0 && after.0);
         assert!(hidden.1 > before.1 && after.1 > hidden.1, "it moves");
-        // (What is under it can change its shape meanwhile, so as it was before or after.)
-        let same = |shown: usize| hidden.2.abs_diff(shown) * 4 < shown;
-        assert!(hidden.2 > 20 && (same(before.2) || same(after.2)), "the same arrow: {}, {} and {} pixels", before.2, hidden.2, after.2);
+        // (What is under it gives it its shape: once 144 pixels before and after, over text, and an arrow's 364 between.)
+        let like = |shown: usize| hidden.2 < shown * 4 && shown < hidden.2 * 4;
+        assert!(hidden.2 > 20 && like(before.2) && like(after.2), "a pointer still: {}, {} and {} pixels", before.2, hidden.2, after.2);
         assert!(hidden.3 >= 10, "its moves make pictures: {}", hidden.3);
         // Another size is shown at once, without waiting for something on the screen to move (a blinking cursor is
         // enough, so not waiting at all is the test). Here, as a program may read each display only once at a time.
