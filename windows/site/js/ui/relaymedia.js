@@ -17,6 +17,12 @@ const MAX_DECODE_QUEUE = 4;   // frames waiting to decode before we skip ahead t
 const BEHIND_FOR_MS = 250;
 const MAX_DECODE_QUEUE_HARD = 60; // ...or at once with this many waiting
 const MAX_WRITING = 3;        // decoded pictures handed to the video track and not yet taken; more are dropped
+// Two pictures in one refresh of the screen: only the second is ever seen. On the way they bunch up, and with 15 ms of jitter
+// 51 of 60 a second were seen, all 60 decoded. So none goes up less than EVEN_MS after the last, nor waits over EVEN_MOST_MS:
+// 57 of 60, for 4 ms more on average there; 57.7 for 55.9 and 1.3 ms at 6 Mbit/s with 8 ms of jitter; under 1 ms with 5. At 16
+// it is 58.6 and 6 ms: a pointer that follows the hand is worth more than the last picture and a half. (Recorded arrivals over
+// every phase of a 60 Hz screen, December 2026; catching up faster when late did no better than a smaller EVEN_MS.)
+const EVEN_MS = 15, EVEN_MOST_MS = 20;
 const KEYFRAME_ASK_EVERY_MS = 1000; // while waiting for a keyframe, ask again this often
 const AUDIO_LEAD_S = 0.04;     // how far ahead of "now" sound is scheduled
 const AUDIO_MAX_LAG_S = 0.25;  // more queued than this and what waits is thrown away (latency beats smoothness here)
@@ -136,6 +142,9 @@ export class RelayMedia {
     this.codec = null;
     this.waitKey = true;
     this.closed = false;
+    this.evenMs = EVEN_MS;
+    this.upAt = -Infinity; // when the last picture went up, or will
+    this.toShow = [];      // pictures waiting for their moment: [{frame, at}]
     this.stats = { frames: 0, decoded: 0, skipped: 0, audio: 0, bytes: 0 };
     this.audio = null;
     if (typeof globalThis.AudioContext === 'function') {
@@ -285,7 +294,38 @@ export class RelayMedia {
     this.onKeyframeNeeded();
   }
 
+  // A picture from the decoder: up now, or in a moment if the last one has only just gone up (EVEN_MS).
   _draw(frame) {
+    const t = performance.now(), at = Math.max(t, this.upAt + this.evenMs);
+    // (A hidden page's timers come once a second, and a decoder has only so many pictures to give out.)
+    if (this.closed || at - t > EVEN_MOST_MS || globalThis.document?.hidden) {
+      this._showWaiting(Infinity);
+      this.upAt = t;
+      this._show(frame);
+    } else if (at > t || this.toShow.length) {
+      this.upAt = at;
+      this.toShow.push({ frame, at });
+      this._waitToShow();
+    } else {
+      this.upAt = t;
+      this._show(frame);
+    }
+  }
+
+  _waitToShow() {
+    if (this.showTimer || !this.toShow.length) return;
+    this.showTimer = setTimeout(() => {
+      this.showTimer = null;
+      this._showWaiting(performance.now() + 0.5);
+      this._waitToShow();
+    }, Math.max(0, this.toShow[0].at - performance.now()));
+  }
+
+  _showWaiting(until) {
+    while (this.toShow.length && this.toShow[0].at <= until) this._show(this.toShow.shift().frame);
+  }
+
+  _show(frame) {
     if (this.writer) {
       // The track takes the picture (and closes it). Should the page stop taking pictures (a hidden tab), they are
       // dropped here rather than held: a decoder has only so many to give out before it stops.
@@ -410,6 +450,8 @@ export class RelayMedia {
   close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.showTimer);
+    this._showWaiting(Infinity); // (only given back, now)
     if (this._onGesture) {
       for (const type of ['pointerdown', 'keydown', 'touchend']) document.removeEventListener(type, this._onGesture, true);
       this._onGesture = null;

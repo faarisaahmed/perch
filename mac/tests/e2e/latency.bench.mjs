@@ -36,6 +36,8 @@
 // PERCH_BENCH_HIGH=1, PERCH_BENCH_BASELINE=1 (with PERCH_BENCH_RELAY): a browser without HEVC, or without H.264's High
 // profile either, to compare them.
 // PERCH_BENCH_SHOTS=1 also reads the time off screenshots: "to the screen" is only Chrome's guess (it has no screen here).
+// PERCH_BENCH_ARRIVALS=<path> (with PERCH_BENCH_RELAY) keeps when each picture came and was decoded, as JSON.
+// PERCH_BENCH_UNEVEN=1 (with PERCH_BENCH_RELAY): the page shows pictures as they come, to compare.
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
 // decoder's picture, that to its painting, and the gap between arrivals.
 import { spawn, execFileSync } from 'node:child_process';
@@ -273,6 +275,8 @@ async function measure(page, preset) {
     const step = (now) => { if (T.lastOut) T.paint.push(now - T.lastOut); v.requestVideoFrameCallback(step); };
     v.requestVideoFrameCallback(step);
   })()`);
+  // PERCH_BENCH_UNEVEN=1: over the relay, pictures up as they come, not evenly (ui/relaymedia.js EVEN_MS).
+  if (process.env.PERCH_BENCH_UNEVEN) await page.eval(`(() => { const m = window.__perch.conn.media; if (m) m.evenMs = -1e9; })()`);
   // Over the relay: when each frame arrives and is drawn, with its capture time, to tell bunching on the way from
   // bunching at the source.
   await page.eval(`(() => { const m = window.__perch.conn.media; if (!m || window.__perch.conn.pc || m.__wrapped) return;
@@ -301,6 +305,7 @@ async function measure(page, preset) {
     const show = g => `p10 ${pct(g, 0.1).toFixed(1)} p50 ${pct(g, 0.5).toFixed(1)} p90 ${pct(g, 0.9).toFixed(1)}, under 4 ms ${g.filter(x => x < 4).length}/${g.length}`;
     const draws = gaps('draw', e => e.t);
     const stalls = draws.filter(g => g > 200);
+    if (process.env.PERCH_BENCH_ARRIVALS) writeFileSync(process.env.PERCH_BENCH_ARRIVALS, JSON.stringify(arr));
     console.log(`          relay gaps (ms): capture times ${show(gaps('in', e => e.pts))}; arrivals ${show(gaps('in', e => e.t))}; draws ${show(draws)}`);
     console.log(`          relay stalls (no new picture for over 200 ms): ${stalls.length}, ${(stalls.reduce((a, b) => a + b, 0) / 1000).toFixed(1)} s in all${stalls.length ? `, longest ${Math.round(stalls.at(-1))} ms` : ''}`);
   }
