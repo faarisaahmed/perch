@@ -566,7 +566,7 @@ mod tests {
     /// A page of text-like marks (dark 1 to 2 pixel strokes on white), `rows` pixels tall.
     fn text_page(w: usize, rows: usize, seed: usize) -> Vec<u8> {
         let mut y = vec![235u8; w * rows];
-        let mut r = seed as u32 * 2654435761 + 12345;
+        let mut r = (seed as u32).wrapping_mul(2654435761).wrapping_add(12345);
         let mut rnd = || { r ^= r << 13; r ^= r >> 17; r ^= r << 5; r as usize };
         for line in (6..rows - 16).step_by(20) {
             let mut x = 12;

@@ -98,7 +98,14 @@ try {
   for (let i = 0; ; i++) { try { if ((await api('state')).rendezvous?.some(b => b.connected)) break; } catch {} if (i > 150) throw new Error('Roost did not come up'); await sleep(200); }
   secret = fromBase32((await api('totpStart', {})).result.secret);
   await api('totpConfirm', { code: await freshCode() });
-  const { result: pairing } = await api('pairStart', {});
+  // (Roost's own setup guide may make a link of its own just now, in this one's place: the one that stays, as in app.test.mjs.)
+  let { result: pairing } = await api('pairStart', {});
+  for (let same = 0; same < 4;) {
+    await sleep(500);
+    const now = (await api('state')).pairing;
+    same = now?.link === pairing.link ? same + 1 : 0;
+    pairing = now ?? (await api('pairStart', {})).result;
+  }
   const page = await openPage(stack, pairing.link.replace('connect.html#', `connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'real', view: { width: 1920, height: 1080, mobile: false } });
   await page.waitScreen('pair', { timeoutMs: 20000 }); await page.click('#btnCreate');
   await page.waitScreen('code', { timeoutMs: 20000 }); await page.click('#code'); await page.type(await freshCode());

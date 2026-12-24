@@ -276,13 +276,19 @@ jobs:
           if ($v -ne $older) { throw "installed $v, not $older" }
 
           if (Test-Path $result) { Remove-Item $result }
-          $first = Start-Process powershell -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$script`"", '-Update', '-NoStart', '-Dir', "`"$dir`""
-          Start-Sleep -Seconds 4
+          # One at a time: while another install has the lock (held here, as how long a real one takes varies), an update
+          # stops and changes nothing.
+          $lock = New-Object System.Threading.Mutex($false, 'Local\RoostInstall')
+          if (-not $lock.WaitOne(0)) { throw 'the lock was taken' }
           $second = & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Update -NoStart -Dir $dir *>&1 | Out-String
           "second: $second"
           if ($second -notmatch 'another Roost install is already running') { throw 'the second update did not stop for the first' }
-          $first.WaitForExit()
+          $v = (Get-Content (Join-Path $dir 'VERSION') -Raw).Trim()
+          if ($v -ne $older) { throw "the refused update installed $v" }
+          if (Test-Path $result) { throw 'the refused update wrote update-result.txt' }
+          $lock.ReleaseMutex()
 
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Update -NoStart -Dir $dir
           $v = (Get-Content (Join-Path $dir 'VERSION') -Raw).Trim()
           if ($v -ne $latest) { throw "after updating: $v, not $latest" }
           if (-not (Test-Path $result)) { throw 'no update-result.txt' }
@@ -290,5 +296,5 @@ jobs:
           "update-result.txt: $said"
           if ($said -ne "installed $latest") { throw "update-result.txt says '$said'" }
           if (Test-Path ($dir + '.new')) { throw 'the unpacked copy was left behind' }
-          'two updates at once: one installed, the other stopped'
-          exit 0  # the refused second run left exit code 1 behind, as it should
+          'an update during another install stopped; the next one installed'
+          exit 0
