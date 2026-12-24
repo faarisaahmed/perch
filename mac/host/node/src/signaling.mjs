@@ -248,6 +248,8 @@ export class Signaling {
     entry.session.viewSoon = msg.view === 1;
     // Over the relay, a newer viewer takes sound inside the video messages (shared/wsrelay.js VIDEO bit 1).
     entry.session.soundWithVideo = msg.av === 1;
+    // And decodes H.264's High profile (WebRTC agrees on that by itself, in the SDP).
+    entry.session.relayHigh = !!relay && msg.high === 1;
     try {
       if (relay) await entry.session.answerRelay(msg.ws, (keys, text) => this.hub.relayPeer(entry.session, keys, text));
       else await entry.session.answer(msg.sdp);

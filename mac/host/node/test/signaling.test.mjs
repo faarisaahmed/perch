@@ -254,6 +254,23 @@ test('with the Worker relay offered, a direct answer is logged with the viewer\'
   assert.ok(lines.some(l => l === `answer ${h.sid.slice(0, 6)}: direct (viewer addresses: host 1, STUN 1 (IPv4), TURN 0; this Mac can be reached by none)`), lines.join('\n'));
 });
 
+test('over the relay, a viewer that says so gets the High profile; a direct answer never by this', async () => {
+  for (const [answer, want] of [[{ ws: 'w', high: 1 }, true], [{ ws: 'w' }, false], [{ sdp: 'v=0\r\n', high: 1 }, false]]) {
+    const sessions = [];
+    const rv = new FakeRendezvous();
+    const sig = new Signaling({ rendezvous: rv, now: () => 1_000_000, hub: {
+      hv: '9.9.9', refusal: () => null, unauthenticatedCount: () => 0, relayOffer: async () => 'relay-offer', relayPeer: () => ({}),
+      createSession: (h, kind) => { const s = new FakeSession({ ...h, kind }); s.answerRelay = async () => {}; sessions.push(s); return s; },
+    } });
+    const hostId = randomBytes(16);
+    await sig.setHost(hostId, randomBytes(32));
+    const topic = await hostTopic(hostId), h = hello();
+    await rv.deliver(topic, h);
+    await rv.deliver(topic, { t: 'answer', sid: h.sid, ...answer });
+    assert.equal(sessions[0].relayHigh, want, JSON.stringify(answer));
+  }
+});
+
 test('a flood on the name topic (only the Mac name needed) never blocks the owner\'s passkey devices', async () => {
   const { rv, sig, sessions, topic, tick } = await setup();
   const nt = await nameTopic('amber-otter-4821');

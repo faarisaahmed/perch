@@ -32,6 +32,8 @@
 // spoil: the page's memory after a garbage collection, the host's and the app's, their processor use, and the frame rate.
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
+// PERCH_BENCH_BASELINE=1 (with PERCH_BENCH_RELAY): a browser without H.264's High profile, to compare the two.
+// PERCH_BENCH_SHOTS=1 also reads the time off screenshots: "to the screen" is only Chrome's guess (it has no screen here).
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
 // decoder's picture, that to its painting, and the gap between arrivals.
 import { spawn, execFileSync } from 'node:child_process';
@@ -230,6 +232,31 @@ async function soak(page, minutes) {
   }
 }
 
+// How old the picture is in what Chrome has put together for the screen (a screenshot), to check the page's own word for
+// it: expectedDisplayTime is only Chrome's guess, and headless Chrome has no screen. [when asked for, when done] in ms; below
+// zero: made after the asking.
+async function shotAges(page) {
+  const out = [];
+  for (let i = 0; i < 12; i++) {
+    const r = await page.eval(`(() => { const r = document.getElementById('video').getBoundingClientRect(), v = document.getElementById('video');
+      const k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight), w = v.videoWidth * k, h = v.videoHeight * k;
+      return { x: r.x + (r.width - w) / 2, y: r.y + (r.height - h) / 2, w, k, vw: v.videoWidth }; })()`);
+    const asked = Date.now();
+    const { data } = await page.send('Page.captureScreenshot', { format: 'png', clip: { x: r.x, y: r.y, width: r.w, height: 32 * r.k, scale: 1 } });
+    const got = Date.now();
+    const stamp = await page.eval(`(async () => {
+      const b = Uint8Array.from(atob('${data}'), c => c.charCodeAt(0));
+      const im = await createImageBitmap(new Blob([b], { type: 'image/png' }));
+      const c = new OffscreenCanvas(im.width, im.height), g = c.getContext('2d'); g.drawImage(im, 0, 0);
+      const row = g.getImageData(0, Math.round(24.5 / 32 * im.height), im.width, 1).data;
+      let s = 0; for (let bit = 0; bit < 32; bit++) if (row[Math.floor((bit + 0.5) * im.width / 32) * 4] > 128) s += 2 ** bit;
+      return s; })()`);
+    out.push([asked, got].map(t => (t - stamp) | 0));
+    await sleep(150);
+  }
+  return out;
+}
+
 async function measure(page, preset) {
   await page.eval(`window.__perch.conn.send({ t: 'quality', preset: '${preset}' })`);
   await sleep(4000); // the new capture settles (a new encoder, a keyframe)
@@ -264,6 +291,7 @@ async function measure(page, preset) {
     series.push(`${Math.round((now.bytes - prev.bytes) * 8 / 1000)}@${now.h}/${now.fdec - prev.fdec}f`);
     prev = now;
   }
+  const shots = process.env.PERCH_BENCH_SHOTS ? await shotAges(page) : null;
   const st = await page.eval(`(() => { const s = window.__bench; window.__bench = null; return s; })()`);
   const arr = await page.eval(`(() => { const a = window.__arr; window.__arr = null; return a; })()`);
   if (arr?.length) {
@@ -280,7 +308,7 @@ async function measure(page, preset) {
   const rv = st.recv.slice().sort((x, y) => x - y);
   const d = k => s1[k] - s0[k];
   return {
-    preset,
+    preset, shots,
     p50: pct(a, 0.5), p95: pct(a, 0.95), max: a.at(-1), mean: a.reduce((x, y) => x + y, 0) / (a.length || 1),
     recv50: pct(rv, 0.5), recv95: pct(rv, 0.95),
     cb50: pct(st.cb.slice().sort((x, y) => x - y), 0.5), cb95: pct(st.cb.slice().sort((x, y) => x - y), 0.95),
@@ -442,6 +470,8 @@ try {
   // The tab first, with a note of when each screen shows (in the page's own time, from the navigation's start), then
   // the pairing link: the time to the pairing screen, measured in the page, not by polling for it.
   const page = await openPage(stack, `${stack.base}privacy.html`, { name: 'bench', ...(SCALE ? { view: { width: 1280, height: 800, scale: SCALE } } : {}) });
+  if (process.env.PERCH_BENCH_BASELINE) await page.s.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (globalThis.VideoDecoder) {
+    const can = VideoDecoder.isConfigSupported.bind(VideoDecoder); VideoDecoder.isConfigSupported = async c => c.codec.startsWith('avc1.64') ? { supported: false } : can(c); }` });
   await page.s.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => {
     window.__screens = {}; const main = document.getElementById('main'); new MutationObserver(() => {
       const s = [...main.querySelectorAll(':scope > .screen')].find(x => !x.hidden); if (s) window.__screens[s.id.slice(2)] ??= performance.now(); })
@@ -512,6 +542,7 @@ try {
         const T = window.__rt; return T ? ['dec', 'paint', 'gap'].map(k => k + ' ' + q(T[k], 0.5) + '/' + q(T[k], 0.95)).join(' · ') : 'none'; })()`);
       console.log(`          relay in the page (median/p95 ms): ${rt}`);
     }
+    if (r.shots) console.log(`          age of the picture in 12 screenshots (when asked for..when done, ms): ${r.shots.map(x => x.map(Math.round).join('..')).join('  ')}`);
     console.log(`          CPU while measuring: app ${r.cpu.app.toFixed(0)}%, host ${r.cpu.host.toFixed(0)}% (of one core)`);
     if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) console.log(`          each second (kbit/s@height): ${r.series.join(' ')}`);
     if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES || RELAY) {

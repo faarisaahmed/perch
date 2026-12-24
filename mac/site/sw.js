@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'cb7c5df38b04f150',
+    'version': '0a3fe01fa722c972',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -29,7 +29,7 @@ const PAGES = {
       'js/ui/prefs.js': '4efc0921c640581e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '088cb3159ff28633',
-      'js/ui/connection.js': '39830d324e8e6f87',
+      'js/ui/connection.js': '3c06b124641af7ca',
       'js/ui/nearby.js': '5fe2dd63d3a473e1',
       'js/ui/signin.js': '8cf3e8226bb9898b',
       'js/ui/screens.js': '72df2b93f63866f8',
@@ -47,7 +47,7 @@ const PAGES = {
       'js/shared/cipher.js': 'fd8d8723d7950af1',
       'js/shared/proto.js': 'ab48d9418b706c62',
       'js/shared/relay.js': '96664e385e30aa91',
-      'js/ui/relaymedia.js': '18454e6a0a14fec0',
+      'js/ui/relaymedia.js': '46fbb4dcbe35143e',
       'js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
       'js/ui/deadpath.js': '68f926c7895e77a0',
       'js/shared/route.js': 'c3be82b2747bf4e7',
@@ -88,7 +88,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'e84addcd1e9cbd67',
+    'version': 'a110d08ef9845e79',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -100,7 +100,7 @@ const PAGES = {
       'windows/js/ui/prefs.js': 'caefae42e1d25df9',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '3e8827b03eb58e51',
-      'windows/js/ui/connection.js': 'c9fa2ba81e2f9884',
+      'windows/js/ui/connection.js': '40c9ac04ccd7f73e',
       'windows/js/ui/nearby.js': '5fe2dd63d3a473e1',
       'windows/js/ui/signin.js': 'c85614cb7d36ff41',
       'windows/js/ui/screens.js': 'a9d5043b1d9b393c',
@@ -119,7 +119,7 @@ const PAGES = {
       'windows/js/shared/proto.js': 'ab48d9418b706c62',
       'windows/js/viewer/dock.js': '9231e381e3eb153c',
       'windows/js/shared/relay.js': '96664e385e30aa91',
-      'windows/js/ui/relaymedia.js': '4ce6e539db934b5b',
+      'windows/js/ui/relaymedia.js': '30709dc689e8e690',
       'windows/js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
       'windows/js/ui/deadpath.js': '68f926c7895e77a0',
       'windows/js/shared/route.js': 'c3be82b2747bf4e7',

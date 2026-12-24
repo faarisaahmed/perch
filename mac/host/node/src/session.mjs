@@ -476,9 +476,9 @@ export class Session {
     const path = this.peer.route?.();
     if (path) this.log?.info(`route: ${ROUTE_WORDS[path.kind].toLowerCase()} (${path.local} ↔ ${path.remote})` +
       `${this.linkedAt ? `, up ${((this.linkedAt - this.createdAt) / 1000).toFixed(1)} s after the hello` : ''}`);
-    // Which H.264 profile this viewer agreed to, known before the Mac is asked for a picture (the Worker relay has no
-    // such agreement: Baseline there).
-    this.videoProfile = this.peer.videoProfile === 'high' ? 'high' : 'baseline';
+    // Which H.264 profile this viewer agreed to, known before the Mac is asked for a picture (over the Worker
+    // relay, by the answer's high: 1).
+    this.videoProfile = this.peer.videoProfile === 'high' || this.relayHigh ? 'high' : 'baseline';
     const info = this.guest ? this.hub.guestSignedIn(this) : this.hub.sessionSignedIn(this);
     this.quality = info.quality;
     this._presetRates();

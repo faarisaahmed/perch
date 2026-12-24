@@ -17,7 +17,7 @@
 import { cleanIceServers, hasRelay } from '../shared/relay.js';
 import { readOffer, makeAnswer, newEcdh, sessionKeys, roomUrl, Channel as RelayCipher, T as RELAY_T, readVideo, readAudio,
   fromUtf8, ackPayload } from '../shared/wsrelay.js';
-import { RelayMedia, relayMediaSupported } from './relaymedia.js';
+import { RelayMedia, relayMediaSupported, highProfileSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
@@ -223,6 +223,7 @@ export class Connection {
     // A hello only reaches the PC through services both sides are connected to: it goes now through those already
     // connected, and to the slower ones as they connect, until the PC answers (waiting for all of them first cost
     // two and a half seconds whenever one never answered).
+    if (relayMediaSupported()) highProfileSupported(); // asked now, so that an answer by the relay needn't wait for it
     await this.rdv.send(topic, key, {
       t: 'hello', sid: this.sid, pv: PROTO, route, label: this.label,
       ...(this.pairId ? { pairId: toB64url(this.pairId) } : {}),
@@ -289,7 +290,9 @@ export class Connection {
       }
     }
     // view: 1 says this page reports its screen size the moment it is signed in, so the first picture may wait for it.
-    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(this.relayWhy ? { why: this.relayWhy } : {}) }
+    // high: 1: this browser takes H.264's High profile over the relay too (over WebRTC the two agree on it themselves).
+    const high = this.via === 'relay' && await highProfileSupported();
+    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(high ? { high: 1 } : {}), ...(this.relayWhy ? { why: this.relayWhy } : {}) }
       : { t: 'answer', sid: this.sid, sdp: this.answerSdp, view: 1 });
     this._answeredOn = { topic, key };
     this._answeredAt = Date.now();

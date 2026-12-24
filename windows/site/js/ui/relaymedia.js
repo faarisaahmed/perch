@@ -43,6 +43,24 @@ export function relayMediaSupported() {
     && typeof globalThis.HTMLCanvasElement?.prototype.captureStream === 'function';
 }
 
+// Can this browser decode H.264's High profile as well as the Baseline every computer sends? High takes far fewer bits for the
+// same picture. WebRTC agrees on it by itself; over the relay the answer says so (high: 1). Not where only Baseline would be
+// decoded in hardware. Asked once a page; false when in doubt.
+const HIGH = 'avc1.640c33', BASELINE = 'avc1.42c033';
+let highAsked = null;
+export function highProfileSupported(Decoder = globalThis.VideoDecoder) {
+  if (Decoder !== globalThis.VideoDecoder) return askHigh(Decoder);
+  return highAsked ??= askHigh(Decoder);
+}
+async function askHigh(Decoder) {
+  const can = async (codec, more = {}) => (await Decoder.isConfigSupported({ codec, codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true, ...more })).supported === true;
+  const hw = { hardwareAcceleration: 'prefer-hardware' };
+  try {
+    if (!await can(HIGH)) return false;
+    return await can(HIGH, hw) || !await can(BASELINE, hw);
+  } catch { return false; }
+}
+
 // "avc1.PPCCLL" from the SPS in an Annex-B access unit, or null when it has none.
 export function codecFromAnnexB(data) {
   for (let i = 0; i + 4 < data.length; i++) {

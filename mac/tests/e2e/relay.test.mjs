@@ -197,6 +197,8 @@ test('signing in again over the relay: the pinned Mac’s signed offer, passkey,
   await assertPlaying(page);
   assert.equal(await page.eval(`window.__perch.conn.via`), 'relay');
   assert.equal((await app.call('state')).session?.transport, 'relay');
+  // Chrome said it decodes H.264's High profile, so that is what the Mac was asked to make.
+  assert.equal(app.commands.findLast(c => c.c === 'capture' && c.on)?.profile, 'high');
   // Changing the quality goes over the relay's control channel and reaches the Mac.
   await page.eval(`window.__perch.conn.send({ t: 'quality', preset: 'smooth' })`);
   await app.waitFor(() => app.commands.some(c => c.c === 'capture' && c.kbps <= 4000), { what: 'smooth quality at the Mac' });
