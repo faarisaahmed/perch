@@ -1,4 +1,5 @@
-// Lets lines.rs do OpenH264's search along a block's row and column. Compiled by build.rs with OpenH264's own headers, as
+// What OpenH264 has no options for: lines.rs does its search along a block's row and column, and a big picture doesn't hold
+// back those after it. Compiled by build.rs with OpenH264's own headers, as
 // this takes its inner structures; what to do with them is all in lines.rs.
 #include <cstdint>
 #include <sstream>
@@ -49,4 +50,12 @@ extern "C" const void* roost_quicken (ISVCEncoder* encoder) {
   if (!known || f->pfVerticalFullSearch != down || f->pfHorizontalFullSearch != across) return nullptr;
   f->pfVerticalFullSearch = f->pfHorizontalFullSearch = search;
   return f;
+}
+
+// Eight pictures share a budget, and once one took a tenth more than that, every other picture was held back until it was
+// made good: 0.2 s after each new page, and often while one scrolled. Three times the budget now; what bounds it is the half
+// second's worth that may go out ahead of the bitrate, as before. (The option for it is read only before there is an encoder.)
+extern "C" void roost_go_on (ISVCEncoder* encoder) {
+  sWelsEncCtx* ctx = static_cast<CWelsH264SVCEncoder*> (encoder)->m_pEncContext;
+  if (ctx && ctx->pWelsSvcRc) ctx->pWelsSvcRc[0].iRcVaryPercentage = 200;
 }

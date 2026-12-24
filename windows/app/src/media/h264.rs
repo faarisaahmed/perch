@@ -22,6 +22,8 @@ unsafe impl Send for H264 {}
 extern "C" {
     /// lines.cpp: gives an encoder the faster search of lines.rs. Null if it keeps its own.
     fn roost_quicken(encoder: *mut ISVCEncoder) -> *const ();
+    /// lines.cpp: a big picture doesn't hold back the ones after it.
+    fn roost_go_on(encoder: *mut ISVCEncoder);
 }
 
 #[cfg(test)]
@@ -50,6 +52,8 @@ impl Raw {
         let mut format = openh264_sys2::videoFormatI420 as i32;
         call!(self, SetOption, openh264_sys2::ENCODER_OPTION_TRACE_LEVEL, (&raw mut quiet).cast());
         call!(self, SetOption, openh264_sys2::ENCODER_OPTION_DATAFORMAT, (&raw mut format).cast());
+        // (For a film, a picture that big is a new scene, and the next ones are big as well.)
+        if full.iUsageType == openh264_sys2::SCREEN_CONTENT_REAL_TIME { unsafe { roost_go_on(self.0); } }
         #[cfg(test)]
         if OWN_SEARCH.get() { return Ok(()); }
         self.1 = super::lines::Lines::new(unsafe { roost_quicken(self.0) }, full.iPicWidth as usize, full.iPicHeight as usize);
@@ -800,6 +804,22 @@ mod tests {
             for (i, (a, b)) in own.iter().zip(&fast).enumerate() { assert!(a == b, "{w}x{h}: picture {i} differs"); }
             assert!(own.iter().flatten().count() > 12, "{w}x{h}: hardly any pictures");
         }
+    }
+
+    /// After a new page every picture goes out: every other one was held back until the page's cost was made good.
+    #[test]
+    fn a_new_page_holds_nothing_back() {
+        let (w, h) = (1920usize, 1080usize);
+        let mut e = H264::in_profile(w, h, 60, 6000, None, 2, true).unwrap();
+        let mut pic = I420::new(w, h);
+        pic.u.fill(128); pic.v.fill(128);
+        let mut held = 0;
+        for i in 0..40usize {
+            if i % 20 == 0 { pic.y.copy_from_slice(&text_page(w, h, 1 + i / 20)); }
+            pic.y[900 * w + 20 + i * 12..][..8].fill(40);
+            if e.encode(&pic, false, i as u64 * 33).unwrap().is_none() && i > 20 { held += 1; }
+        }
+        assert_eq!(held, 0);
     }
 
     /// Another page after a still one: as it comes, or as a whole picture asked for. What its first picture weighs and takes,
