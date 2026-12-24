@@ -113,6 +113,11 @@ export const HOLD_AT = 0.87;
 const DRAIN_MS = 2000; // a full link's buffer has emptied this long after its last sign,
 const FILL_MS = 1500;  // and was filling for up to this long before the first (see _knowsEmpty)
 const PROBE_CUT = 0.87;
+// Over the relay: the shortest round trip falling by over QUEUE_FULL_MS says there was a queue all along, and it is only
+// now emptying: no more is sent until it has stopped falling for this long. Each round trip on the way down is the shortest
+// so far, so none showed a queue: a 400 kbit/s link was called clean at 493, 367 and 312 ms, sent 297 -> 452 kbit/s
+// meanwhile, and the picture stayed 400 ms late (tests/e2e/latency.bench.mjs, PERCH_BENCH_RELAY=400,40,10, December 2026).
+const EMPTYING_MS = 1500;
 // Loss above this backs up the browser's estimate too (a few percent comes and goes on any Wi-Fi).
 const LOSS_HINT = 0.03;
 // How long a hint counts for.
@@ -237,6 +242,7 @@ export class BitrateController {
     this.ceilingGuessed = false; // the ceiling is where the browser's estimate (not loss or a queue) cut the target
     this.trying = false;        // climbing into rates this link hasn't carried yet (rampUp)
     this.quietCutAt = -Infinity; // the last queue on a quiet screen (QUIET_OFFERED)
+    this.emptyingAt = -Infinity; // when the shortest round trip last fell by a lot (EMPTYING_MS)
     this.carried = [];          // the last CARRIES_OVER_MS: { t, sent, got }
     this.bests = [];            // what got through for a while, over BEST_OVER_MS: { t, got }, only those not since beaten
     this.dipFor = WEAK_CEILING_MS; // how long the last ceiling found in a dip is remembered,
@@ -539,6 +545,7 @@ export class BitrateController {
     if (!Number.isFinite(rtt) || rtt <= 0) return;
     const t = this.now();
     this.rtt = rtt;
+    if (this.rtts.length && (this.baseRtt - rtt) * 1000 > QUEUE_FULL_MS) this.emptyingAt = t;
     this.rtts.push([t, rtt]);
     while (this.rtts.length > 1 && t - this.rtts[0][0] > RTT_WINDOW_MS) this.rtts.shift();
     let min = Infinity;
@@ -678,6 +685,9 @@ export class BitrateController {
 
   _hinted(t) { return t - this.hintAt < HINT_MS; }
 
+  // A queue there since before the shortest round trip known is emptying (see EMPTYING_MS), where the link has shown its limit.
+  _emptying(t) { return this.ceilingMeasured && this.ceiling > 0 && t - this.emptyingAt < EMPTYING_MS; }
+
   // The share of the last second's packets the browser had to ask for again (see STEADY_LOSS). Loss that stays after a
   // cut for it isn't ours (a link that simply loses some, however little it carries): then left alone until it is half
   // as bad again, or gone.
@@ -777,7 +787,7 @@ export class BitrateController {
       this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
     } else if (!fractionLost && this.queueMs < QUEUE_HINT_MS && this._takeBack(t)) {
       // (done there)
-    } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && !this._losingSteadily()
+    } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && !this._losingSteadily() && !this._emptying(t)
       && t - this.lastDecrease > 2000 && t - this.lastIncrease > 1000) {
       this.why = 'link clean';
       this._set(this._raised(t));

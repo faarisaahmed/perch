@@ -226,6 +226,32 @@ test('bitrate: over the relay, a queue that does not clear once data flows again
   assert.ok(pausing.then >= pausing.soft, `left alone: ${JSON.stringify(pausing)}`);
 });
 
+// A 400 kbit/s link, its buffer filled by the session's first pictures, and a picture that uses all it is given: how late it
+// is (ms of queue) at each report, and the bitrate.
+function filledFromTheStart({ link = 400, over = 1.38, queued = 600, secs = 12 } = {}) {
+  const clock = fakeClock(), late = [], targets = [];
+  let q = queued; // ms
+  const b = new BitrateController({ preset: P.balanced, now: clock.now, sentKbps: () => b?.target ?? 0, deliveredKbps: () => Math.min(link, q > 0 ? link : b.target),
+    offeredKbps: () => b.target, dueKbps: () => b.target });
+  clock.tick(500);
+  b.noteRtt(0.08 + q / 1000);
+  assert.ok(b.noteMeasured(link * over), 'the first pictures said how fast it is, or thought so');
+  for (let i = 0; i < secs * 2; i++) {
+    clock.tick(500);
+    q = Math.max(0, q + (b.target / link - 1) * 500);
+    b.onReport({ fractionLost: 0, rtt: 0.08 + q / 1000 });
+    late.push(Math.round(q)); targets.push(b.target);
+  }
+  return { late, targets };
+}
+
+test('bitrate: over the relay, a queue there since the first picture is let empty before more is sent', () => {
+  const { late, targets } = filledFromTheStart();
+  const told = JSON.stringify({ late, targets });
+  assert.ok(late.slice(12).every(q => q < 200), `the picture catches up: ${told}`);
+  assert.ok(targets.at(-1) >= 300, `and the link is used after: ${told}`);
+});
+
 // Two losses a second apart, then a clean link: the highest target in the half minute after. `clean`: reports with the
 // link's own round trip before that; `with41`, `rtt`: the round trips that come with the losses.
 function afterTwoLosses({ clean = 0, early, with41, rtt }) {
