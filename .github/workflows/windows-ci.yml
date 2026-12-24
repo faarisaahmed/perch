@@ -56,6 +56,12 @@ jobs:
         env:
           ROOST_SELFTEST_LENIENT: '1'
         run: target/${{ matrix.target }}/release/roost.exe --selftest
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Only what changed on the screen is copied, and it makes the whole screen (a real Chrome on a real desktop)
+        shell: bash
+        run: node tests/e2e/parts.mjs "$(cygpath -w "$(find "$PWD/app/target/${{ matrix.target }}/debug" -name 'roost-*.exe' | head -1)")"
       - uses: actions/upload-artifact@v4
         with:
           name: roost-${{ matrix.arch }}

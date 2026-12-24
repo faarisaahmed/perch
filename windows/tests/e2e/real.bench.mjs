@@ -2,7 +2,7 @@
 // screen with a moving page that carries the time it was drawn, roost.exe captures and encodes the screen, and a
 // second (headless) Chrome signs in, shows the picture and reads that time back off every frame. It measures, it
 // doesn't pass or fail. It takes over the screen, so build machines only (or ROOST_BENCH_REAL=1).
-//   (cd app && cargo build --release) && node tests/e2e/real.bench.mjs [seconds per screen] [busy scroll wheel pages small]
+//   (cd app && cargo build --release) && node tests/e2e/real.bench.mjs [seconds per screen] [busy scroll wheel pages small typing]
 // Prints for each kind of screen: the pictures the page drew a second, those the viewer showed, the delay from drawing
 // to showing (median, 95th percentile), the longest gaps, and what roost.exe and its host took of one CPU core.
 import { spawn, execFileSync } from 'node:child_process';
@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { startStack, openPage, sleep } from '../site/lib/browser.mjs';
 import { launchChrome } from './cdp.mjs';
+import { inFront, clearTheFront } from './front.mjs';
 import { fromBase32, totp } from '../../host/src/totp.mjs';
 
 if (process.platform !== 'win32' || !(process.env.CI || process.env.ROOST_BENCH_REAL)) {
@@ -27,7 +28,7 @@ const KINDS = process.argv.slice(3).length ? process.argv.slice(3) : ['small', '
 const freePort = () => new Promise(r => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
 // The page on the PC's screen. Along its top, 32 blocks (bit 0 on the left) hold the wall clock's milliseconds.
-const SOURCE = `<!doctype html><style>html,body{margin:0;overflow:hidden;background:#fff}canvas{display:block}</style><canvas id=c></canvas><script>
+const SOURCE = `<!doctype html><style>html,body{margin:0;overflow:hidden;background:#fff}canvas{display:block}</style><canvas id=c></canvas><canvas id=k style="position:fixed;left:0;top:0"></canvas><canvas id=s width=240 height=60 style="position:fixed;left:200px;top:300px"></canvas><script>
 const c = document.getElementById('c'), x = c.getContext('2d', { alpha: false });
 c.width = innerWidth; c.height = innerHeight; const W = c.width, H = c.height, B = Math.floor(W / 32);
 const text = document.createElement('canvas'); text.width = W; text.height = H * 2; const t = text.getContext('2d');
@@ -36,15 +37,21 @@ for (let y = 0; y < H * 2; y += 20) { t.fillStyle = y % 100 ? '#222' : '#06c';
   t.fillText(Array.from({ length: 40 }, (_, i) => ((y * 31 + i * 7919) % 46656).toString(36)).join(' '), 8, y + 15); }
 const noise = document.createElement('canvas'); noise.width = W + 256; noise.height = H + 256; const n = noise.getContext('2d');
 for (let i = 0; i < 6000; i++) { n.fillStyle = 'hsl(' + (i * 137 % 360) + ' 70% ' + (20 + i % 60) + '%)'; n.fillRect(i * 7907 % noise.width, i * 6101 % noise.height, 8 + i % 60, 8 + i % 43); }
-window.kind = 'small'; window.drawn = 0; let f = 0;
+window.kind = 'small'; window.drawn = 0; let f = 0, was = '';
+const k = document.getElementById('k'), kx = k.getContext('2d', { alpha: false }); k.width = W; k.height = 40;
+const s = document.getElementById('s'), sx = s.getContext('2d');
+// ('typing': a few letters change and nothing else is drawn; the time is on a strip of its own.)
 // (A turn of the wheel every 400 ms, 100 pixels in 150 ms: five down the page, five up again.)
 // ('pages': another page every second and a half, nothing moving in between.)
 const wheel = t => { const n = Math.floor(t / 400), at = k => { k %= 10; return 100 * (k < 5 ? k : 10 - k); }; return Math.round(at(n) + (at(n + 1) - at(n)) * (1 - (1 - Math.min(1, t % 400 / 150)) ** 2)); };
 const draw = () => { f++; window.drawn++;
-  if (kind === 'busy') x.drawImage(noise, -(f * 11 % 256), -(f * 7 % 256));
+  if (kind === 'typing') { if (was !== kind) x.drawImage(text, 0, 0); sx.fillStyle = '#ffd'; sx.fillRect(0, 0, 240, 60); sx.fillStyle = '#222'; sx.font = '20px sans-serif'; sx.fillText((f * 7919 % 46656 + 46656).toString(36), 10, 38); }
+  else if (was === 'typing') sx.clearRect(0, 0, 240, 60);
+  was = kind;
+  if (kind === 'typing') {} else if (kind === 'busy') x.drawImage(noise, -(f * 11 % 256), -(f * 7 % 256));
   else { x.drawImage(text, 0, kind === 'scroll' ? -(f * 9 % H) : kind === 'wheel' ? -wheel(performance.now()) : kind === 'pages' ? -(Math.floor(performance.now() / 1500) * 733 % H) : 0); if (kind === 'small') { x.fillStyle = 'hsl(' + f % 360 + ' 80% 50%)'; x.fillRect(200 + f * 5 % 300, 300, 120, 90); } }
   const now = Date.now() % 2 ** 32;
-  for (let b = 0; b < 32; b++) { x.fillStyle = Math.floor(now / 2 ** b) % 2 ? '#fff' : '#000'; x.fillRect(b * B, 0, B, 40); }
+  for (let b = 0; b < 32; b++) { kx.fillStyle = Math.floor(now / 2 ** b) % 2 ? '#fff' : '#000'; kx.fillRect(b * B, 0, B, 40); }
   requestAnimationFrame(draw); };
 draw();
 </script>`;
@@ -60,11 +67,6 @@ const PROBE = `(() => { const v = document.getElementById('video'); const st = w
 
 const STATS = `(async () => { let o = null; const pc = (window.__roost?.conn)?.pc; (await pc.getStats()).forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') o = [r.framesReceived, r.framesDecoded, r.framesDropped, r.bytesReceived, r.packetsLost]; }); return o; })()`;
 const cpu = pids => execFileSync('powershell', ['-NoProfile', '-Command', pids.map(p => `(Get-Process -Id ${p}).TotalProcessorTime.TotalMilliseconds`).join(';')], { encoding: 'utf8' }).trim().split(/\s+/).map(Number);
-// What stands in front, by Windows: [process id, name, title]. Whatever covers the page is what Roost shows: on GitHub's ARM
-// machines that was Windows' own "Microsoft account" window, a still screen, and read as Roost stuck at 1 fps.
-const IN_FRONT = `Add-Type 'using System; using System.Text; using System.Runtime.InteropServices; public class F { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n); }'
-$h = [F]::GetForegroundWindow(); $p = 0; [void][F]::GetWindowThreadProcessId($h, [ref]$p); $t = New-Object Text.StringBuilder 200; [void][F]::GetWindowText($h, $t, 200); "$p|$((Get-Process -Id $p).ProcessName)|$t"`;
-const inFront = () => { try { return execFileSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(IN_FRONT, 'utf16le').toString('base64')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('|'); } catch { return ['', 'unknown', '']; } };
 const q = (a, p) => a.length ? [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))] : NaN;
 
 const home = mkdtempSync(join(tmpdir(), 'roost-real-'));
@@ -85,13 +87,7 @@ try {
   const src = await desk.cdp.newPage(pathToFileURL(join(home, 'page.html')).href);
   await sleep(1500);
   const [sw, sh] = await src.eval('[innerWidth, innerHeight]');
-  for (let i = 0; i < 4; i++) {
-    const [pid, name, title] = inFront();
-    if (/^chrome$/i.test(name)) break;
-    console.log(`in front of the page: ${name} "${title}"`);
-    if (process.env.CI && Number(pid)) { try { process.kill(Number(pid)); } catch (e) { console.log(`(not closed: ${e.message})`); } }
-    await sleep(1500);
-  }
+  await clearTheFront();
   roost = spawn(APP, ['--allow-system-changes', '--echo-input', '--node', process.execPath, '--host', join(ROOT, 'host/src/main.mjs')], {
     env: { ...process.env, ROOST_TEST: '1', ROOST_HOME: home, ROOST_SECRETS: 'file', ROOST_BROKERS: stack.broker.url, ROOST_ICE: 'none',
       ROOST_TEST_ORIGIN: `http://localhost:${stack.port}`, ROOST_RP_ID: 'localhost', ROOST_SITE: `${stack.base}connect.html`,

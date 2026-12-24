@@ -7,7 +7,7 @@ use crate::planner::Rect;
 use crate::system::{DisplayInfo, SourceError, VideoSource};
 use std::time::{Duration, Instant};
 use windows::core::Interface;
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{RECT, HMODULE, POINT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_9_1};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -61,7 +61,7 @@ pub fn picture_timings(d: &DisplayInfo) -> Result<String, String> {
     if !got { return Err("no picture".into()); }
     let wait = s.took[0];
     let (mut read, mut conv) = (Duration::ZERO, Duration::ZERO);
-    for _ in 0..20 { s.compose(&mut pic)?; read += s.took[0] + s.took[1]; conv += s.took[2]; }
+    for _ in 0..20 { s.stale = Stale::All; s.compose(&mut pic)?; read += s.took[0] + s.took[1]; conv += s.took[2]; }
     let ms = |d: Duration| d.as_secs_f64() * 1000.0 / 20.0;
     Ok(format!("{}x{}: GPU copy wait {:.2} ms, read out {:.2} ms, convert {:.2} ms a picture", s.dw, s.dh,
         wait.as_secs_f64() * 1000.0, ms(read), ms(conv)))
@@ -92,6 +92,14 @@ struct Pointer {
 }
 
 impl Pointer {
+    /// The rows of the picture that `draw` would draw on, as they are now, and where each starts in it.
+    fn under(&self, img: &[u8], iw: usize, ih: usize, ox: i32, oy: i32) -> Vec<(usize, Vec<u8>)> {
+        if !self.visible || self.shape.is_empty() { return vec![]; }
+        let (x0, x1) = ((self.x - ox).clamp(0, iw as i32) as usize, (self.x - ox + self.w as i32).clamp(0, iw as i32) as usize);
+        let (y0, y1) = ((self.y - oy).clamp(0, ih as i32) as usize, (self.y - oy + self.h as i32).clamp(0, ih as i32) as usize);
+        (y0..y1).map(|y| { let at = (y * iw + x0) * 4; (at, img[at..at + (x1 - x0) * 4].to_vec()) }).collect()
+    }
+
     /// Draws the pointer into a BGRA picture whose top-left is at (ox, oy) on the display.
     fn draw(&self, img: &mut [u8], iw: usize, ih: usize, ox: i32, oy: i32) {
         if !self.visible || self.shape.is_empty() { return; }
@@ -224,13 +232,35 @@ struct Duplication {
     pointer: Pointer,
     /// In use while the pointer is hidden on the PC's own screens.
     own: Option<OwnPointer>,
+    /// What is shown, without the pointer, as of the last compose; `stale` says what of it is older than the staging texture.
     crop: Vec<u8>,
+    stale: Stale,
+    /// When the whole screen was last copied, not only what Windows said had changed.
+    whole_at: Instant,
     conv: Converter,
+    #[cfg(test)]
+    proof: Option<Proof>,
     /// When the last picture came off the screen.
     taken: Option<Instant>,
     /// The last picture's times: the GPU copy until the CPU could read it, reading it out (and the pointer), converting.
     took: [Duration; 3],
 }
+
+/// The parts of the screen that changed since they were last read, in its own pixels.
+enum Stale { All, Parts(Vec<RECT>) }
+
+/// Copying the whole screen for a few letters typed took 10 to 20 ms a picture without a graphics chip, and at 4K is 33 MB
+/// each time with one. So only what Windows says has changed is copied, but all of it this often: should a driver ever
+/// leave something out, it isn't wrong for long.
+const WHOLE_EVERY: Duration = Duration::from_secs(2);
+/// Copied whole when it is more than this share of the screen, or in more pieces.
+const MOSTLY: f64 = 0.6;
+const MOST_PARTS: usize = 64;
+
+/// For the tests: every picture made of changed parts, against the whole screen copied at the same moment.
+#[cfg(test)]
+#[derive(Default)]
+struct Proof { parts: u32, whole: u32, wrong: u32, share: f64, on: bool }
 
 // The D3D objects are only ever used from the one capture thread that owns this source.
 unsafe impl Send for Duplication {}
@@ -261,7 +291,8 @@ impl Duplication {
                     let dd = dup.GetDesc();
                     return Ok(Self { device, ctx, dup, staging: None, dw: dd.ModeDesc.Width as usize, dh: dd.ModeDesc.Height as usize,
                         rotation: dd.Rotation, display, region: None, w: 0, h: 0, have: false, anew: false, pointer: Pointer::default(), own: None,
-                        crop: vec![], conv: Converter::default(), taken: None, took: Default::default() });
+                        crop: vec![], stale: Stale::All, whole_at: Instant::now(), conv: Converter::default(), taken: None, took: Default::default(),
+                        #[cfg(test)] proof: None });
                 }
             }
             Err(format!("no DXGI output for {device_name}"))
@@ -282,6 +313,30 @@ impl Duplication {
         Ok(tex)
     }
 
+    fn upright(&self) -> bool {
+        !matches!(self.rotation, DXGI_MODE_ROTATION_ROTATE90 | DXGI_MODE_ROTATION_ROTATE180 | DXGI_MODE_ROTATION_ROTATE270)
+    }
+
+    /// What changed on the screen with the picture just taken, or None for all of it.
+    unsafe fn changed(&self, info: &DXGI_OUTDUPL_FRAME_INFO) -> Option<Vec<RECT>> {
+        if !self.have || !self.upright() || info.TotalMetadataBufferSize == 0 || self.whole_at.elapsed() > WHOLE_EVERY { return None; }
+        let bytes = info.TotalMetadataBufferSize as usize;
+        let mut moves = vec![DXGI_OUTDUPL_MOVE_RECT::default(); bytes / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>() + 1];
+        let mut dirty = vec![RECT::default(); bytes / std::mem::size_of::<RECT>() + 1];
+        let mut n = 0u32;
+        self.dup.GetFrameMoveRects(std::mem::size_of_val(&moves[..]) as u32, moves.as_mut_ptr(), &mut n).ok()?;
+        moves.truncate(n as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>());
+        self.dup.GetFrameDirtyRects(std::mem::size_of_val(&dirty[..]) as u32, dirty.as_mut_ptr(), &mut n).ok()?;
+        dirty.truncate(n as usize / std::mem::size_of::<RECT>());
+        // (What was moved is read again where it went.)
+        let (dw, dh) = (self.dw as i32, self.dh as i32);
+        let parts: Vec<RECT> = moves.iter().map(|m| m.DestinationRect).chain(dirty)
+            .map(|p| RECT { left: p.left.clamp(0, dw), top: p.top.clamp(0, dh), right: p.right.clamp(0, dw), bottom: p.bottom.clamp(0, dh) })
+            .filter(|p| p.right > p.left && p.bottom > p.top).collect();
+        let area: f64 = parts.iter().map(|p| (p.right - p.left) as f64 * (p.bottom - p.top) as f64).sum();
+        (!parts.is_empty() && parts.len() <= MOST_PARTS && area <= MOSTLY * dw as f64 * dh as f64).then_some(parts)
+    }
+
     /// Copies what is shown out of the staging texture (turning it upright if the display is rotated), draws the
     /// pointer on it, and converts it.
     fn compose(&mut self, out: &mut I420) -> Result<(), String> {
@@ -292,18 +347,27 @@ impl Duplication {
         let (rx, ry) = (r.x.max(0.0) as usize, r.y.max(0.0) as usize);
         let (rw, rh) = ((r.w as usize).min(fw.saturating_sub(rx)), (r.h as usize).min(fh.saturating_sub(ry)));
         if rw < 2 || rh < 2 { return Err("nothing to show".into()); }
-        self.crop.resize(rw * rh * 4, 0);
+        if self.crop.len() != rw * rh * 4 { self.crop.resize(rw * rh * 4, 0); self.stale = Stale::All; }
         let t = Instant::now();
-        unsafe {
+        self.took = Default::default();
+        let stale = std::mem::replace(&mut self.stale, Stale::Parts(vec![]));
+        // (Only the pointer moved: nothing to read.)
+        if !matches!(&stale, Stale::Parts(p) if p.is_empty()) { unsafe {
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).map_err(|e| e.to_string())?;
             self.took[0] = t.elapsed();
             let pitch = map.RowPitch as usize;
             let src = std::slice::from_raw_parts(map.pData as *const u8, pitch * self.dh);
-            if !rotated && self.rotation != DXGI_MODE_ROTATION_ROTATE180 {
-                for y in 0..rh {
-                    let s = (ry + y) * pitch + rx * 4;
-                    self.crop[y * rw * 4..(y + 1) * rw * 4].copy_from_slice(&src[s..s + rw * 4]);
+            if self.upright() {
+                let all = [RECT { left: 0, top: 0, right: self.dw as i32, bottom: self.dh as i32 }];
+                for p in match &stale { Stale::All => &all[..], Stale::Parts(p) => &p[..] } {
+                    let (x0, x1) = ((p.left as usize).max(rx), (p.right as usize).min(rx + rw));
+                    let (y0, y1) = ((p.top as usize).max(ry), (p.bottom as usize).min(ry + rh));
+                    if x0 >= x1 { continue; }
+                    for y in y0..y1 {
+                        let (s, d, n) = (y * pitch + x0 * 4, ((y - ry) * rw + x0 - rx) * 4, (x1 - x0) * 4);
+                        self.crop[d..d + n].copy_from_slice(&src[s..s + n]);
+                    }
                 }
             } else {
                 // Upright (x, y) on the display ← (sx, sy) in the duplicated, unrotated desktop.
@@ -321,12 +385,14 @@ impl Duplication {
                 }
             }
             self.ctx.Unmap(&staging, 0);
-        }
+        } }
+        let under = self.pointer.under(&self.crop, rw, rh, rx as i32, ry as i32);
         self.pointer.draw(&mut self.crop, rw, rh, rx as i32, ry as i32);
         self.took[1] = t.elapsed() - self.took[0];
         let src = Bgra { width: rw, height: rh, stride: rw * 4, data: &self.crop };
         self.conv.convert(&src, self.w, self.h, out);
         self.took[2] = t.elapsed() - self.took[0] - self.took[1];
+        for (at, was) in under { self.crop[at..at + was.len()].copy_from_slice(&was); }
         Ok(())
     }
 }
@@ -337,6 +403,7 @@ impl VideoSource for Duplication {
         self.w = w;
         self.h = h;
         self.anew = true;
+        self.stale = Stale::All;
     }
 
     fn next(&mut self, out: &mut I420, timeout: Duration) -> Result<bool, SourceError> {
@@ -384,7 +451,24 @@ impl VideoSource for Duplication {
             if info.LastPresentTime != 0 {
                 if let Some(r) = res.as_ref() {
                     if let (Ok(tex), Ok(staging)) = (r.cast::<ID3D11Texture2D>(), self.staging()) {
-                        self.ctx.CopyResource(&staging, &tex);
+                        match self.changed(&info) {
+                            Some(parts) => {
+                                for p in &parts {
+                                    let part = D3D11_BOX { left: p.left as u32, top: p.top as u32, front: 0, right: p.right as u32, bottom: p.bottom as u32, back: 1 };
+                                    self.ctx.CopySubresourceRegion(&staging, 0, part.left, part.top, 0, &tex, 0, Some(&part));
+                                }
+                                #[cfg(test)]
+                                self.prove(&tex, &staging, Some(&parts));
+                                if let Stale::Parts(p) = &mut self.stale { p.extend(parts); }
+                            }
+                            None => {
+                                self.ctx.CopyResource(&staging, &tex);
+                                self.stale = Stale::All;
+                                self.whole_at = Instant::now();
+                                #[cfg(test)]
+                                self.prove(&tex, &staging, None);
+                            }
+                        }
                         self.have = true;
                         changed = true;
                     }
@@ -494,11 +578,74 @@ impl VideoSource for GdiSource {
 }
 
 #[cfg(test)]
+impl Duplication {
+    unsafe fn prove(&mut self, tex: &ID3D11Texture2D, staging: &ID3D11Texture2D, parts: Option<&[RECT]>) {
+        let Some(mut p) = self.proof.take() else { return };
+        match parts {
+            None => p.whole += 1,
+            Some(parts) => {
+                p.parts += 1;
+                p.share += parts.iter().map(|r| (r.right - r.left) as f64 * (r.bottom - r.top) as f64).sum::<f64>() / (self.dw * self.dh) as f64;
+                if p.on {
+                    let kept = self.staging.take();
+                    let whole = self.staging().unwrap();
+                    self.staging = kept;
+                    self.ctx.CopyResource(&whole, tex);
+                    let (mut a, mut b) = (D3D11_MAPPED_SUBRESOURCE::default(), D3D11_MAPPED_SUBRESOURCE::default());
+                    self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut a)).unwrap();
+                    self.ctx.Map(&whole, 0, D3D11_MAP_READ, 0, Some(&mut b)).unwrap();
+                    let row = |m: &D3D11_MAPPED_SUBRESOURCE, y: usize| std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), self.dw * 4);
+                    if (0..self.dh).any(|y| row(&a, y) != row(&b, y)) { p.wrong += 1; }
+                    self.ctx.Unmap(staging, 0);
+                    self.ctx.Unmap(&whole, 0);
+                }
+            }
+        }
+        self.proof = Some(p);
+    }
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::*;
+
+    /// On whatever the screen shows for six seconds (tests/e2e/parts.mjs has a page on it): the changed parts put into the
+    /// last picture are the whole screen, and what is made of them is what a source that starts anew makes.
+    #[test]
+    #[ignore]
+    fn the_changed_parts_make_the_whole_screen() {
+        let (dev, r) = screens::device_name(screens::displays()[0].id).unwrap();
+        let mut d = Duplication::new(&dev, r).unwrap();
+        let (w, h) = (d.dw & !1, d.dh & !1);
+        d.configure(None, w, h);
+        let mut pic = I420::new(w, h);
+        for on in [true, false] {
+            d.proof = Some(Proof { on, ..Default::default() });
+            let (t, mut n, mut took) = (Instant::now(), 0u32, [Duration::ZERO; 3]);
+            while t.elapsed() < Duration::from_secs(3) {
+                if n % 3 == 0 { super::pointer_tests::nudge(if n % 60 < 30 { 7 } else { -7 }); } // its picture must not stay behind
+                if d.next(&mut pic, Duration::from_millis(40)).unwrap() { n += 1; for (s, x) in took.iter_mut().zip(d.took) { *s += x; } }
+            }
+            let p = d.proof.take().unwrap();
+            let ms = |x: Duration| x.as_secs_f64() * 1000.0 / n.max(1) as f64;
+            println!("PARTS {n} pictures: {} of changed parts ({:.1}% of the screen on average), {} whole, {} WRONG{}; copy {:.2}, read {:.2}, convert {:.2} ms",
+                p.parts, 100.0 * p.share / p.parts.max(1) as f64, p.whole, p.wrong, if on { "" } else { " (not compared)" }, ms(took[0]), ms(took[1]), ms(took[2]));
+            assert_eq!(p.wrong, 0);
+        }
+        // The pointer left nothing of itself behind either.
+        let kept = d.crop.clone();
+        d.stale = Stale::All;
+        d.compose(&mut pic).unwrap();
+        assert!(kept == d.crop, "what was kept isn't what is on the screen");
+    }
+}
+
+#[cfg(test)]
 mod pointer_tests {
     use super::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT};
 
-    fn nudge(dx: i32) {
+    pub(super) fn nudge(dx: i32) {
         let i = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy: 1, dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } } };
         unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32); }
     }
