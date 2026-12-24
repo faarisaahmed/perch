@@ -1597,27 +1597,31 @@ test('sender: over WebRTC the bitrate goes below the relay\'s floor, for a link 
 
 // A session's first pictures (16 kB, one each 17 ms) over a pretend link: `rate` kbit/s, `rtt` ms there and back, and
 // held back for a while at some moment (`stall`: [from, until]). The target a second on, and when it was first cut.
-function firstPictures({ rate = Infinity, rtt = 40, stall = null }) {
+// `busy`: the page takes so many ms over each answer at first. `later`: then a 12 kB picture every 300 ms for so long (ms).
+function firstPictures({ rate = Infinity, rtt = 40, stall = null, busy = 0, later = 0 }) {
   let t = 1000;
   const backs = [];
-  let free = 0;
+  let free = 0, page = 0;
   const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: n => {
     let there = Math.max(free, t) + rtt / 2;
     if (stall && there > stall[0] && there < stall[1]) there = stall[1];
+    if (busy && t < 1500) there = page = Math.max(page, there) + busy;
     backs.push({ n, at: there + rtt / 2 });
   } });
   m.start();
-  let cutAt = 0;
-  for (let ms = 1; ms <= 600; ms++) {
+  let cutAt = 0, low = Infinity;
+  for (let ms = 1; ms <= 600 + later; ms++) {
     t = 1000 + ms;
     if (ms % 17 === 0 && ms <= 400) {
       const from = t;
       free = Math.max(free, t) + 16000 * 8 / rate;
       m._measure({ bytes: 16000, keyframe: ms === 17, sentFrom: from });
     }
+    if (ms > 1000 && ms % 300 === 0) { free = Math.max(free, t) + 12000 * 8 / rate; m._measure({ bytes: 12000, sentFrom: t }); }
     for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); if (!cutAt && m.bitrate.lastDecrease) cutAt = ms; }
+    low = Math.min(low, m.bitrate.target);
   }
-  const r = { target: m.bitrate.target, cutAt, guessed: m.bitrate.ceilingGuessed };
+  const r = { target: m.bitrate.target, cutAt, low, unspent: m.bitrate.unspent, guessed: m.bitrate.ceilingGuessed };
   m.stop();
   return r;
 }
@@ -1628,6 +1632,31 @@ test('a first session on a slow link: its first pictures say how fast it is, wit
     assert.ok(r.target > rate * 0.75 && r.target < rate * 0.85, `${rate}: ${r.target}`);
     assert.ok(r.cutAt > 0 && r.cutAt < 450, `${rate}: after ${r.cutAt} ms`);
     assert.equal(r.guessed, false, 'climbed past gently');
+  }
+});
+
+test('... and a page slow to answer as it starts is taken for that only until a picture has got through quicker', () => {
+  const was = firstPictures({ rtt: 12, busy: 44 });
+  assert.ok(was.cutAt > 0 && was.target > 2000 && was.target < 2500, `an iPhone at home, read as 2.9 Mbit/s: ${was.target}`);
+  const now = firstPictures({ rtt: 12, busy: 44, later: 1500 });
+  assert.ok(now.low < 2500 && now.target === 6000 && now.unspent, `back where it was, and clean: ${now.target}`);
+  // A picture got through at 3.4 Mbit/s, round trip and all, shows that much and no more.
+  const far = firstPictures({ rtt: 25, busy: 60, later: 900 });
+  assert.ok(far.target > far.low, `further away: ${far.low} to ${far.target}`);
+  // A preset chosen in between keeps the reading, and lets go of it the same way.
+  let t = 1000;
+  const b = new BitrateController({ preset: P.balanced, now: () => t });
+  b.noteMeasured(2900);
+  t += 500;
+  b.setPreset(P.smooth);
+  assert.ok(b.earlyVerdict && b.target < P.smooth.kbps, `${b.target}`);
+  assert.equal(b.noteQuicker(3000), false, 'as fast as it was read: it stands');
+  assert.equal(b.noteQuicker(20000), true);
+  assert.ok(b.unspent && !b.earlyVerdict && b.target >= P.smooth.kbps, `${b.target}`);
+  // A link that is slow stays so.
+  for (const rate of [1000, 2000, 4000]) {
+    const r = firstPictures({ rate, later: 3000 });
+    assert.ok(r.target < rate * 0.85 && !r.unspent, `${rate}: ${r.target}`);
   }
 });
 

@@ -365,6 +365,22 @@ export class BitrateController {
     return true;
   }
 
+  // Still going by that reading, and nothing since has said the link ran out (0: a preset was chosen after it).
+  get earlyVerdict() { return this.ceiling > 0 && this.ceilingAt === this.earlyAt && (this.lastDecrease === this.earlyAt || !this.lastDecrease); }
+
+  // ... and a picture has got through at `kbps` since (never more than the link carries). A phone's page busy starting its
+  // decoder answers later and later too: on the home network an iPhone was read as 2.9 Mbit/s half a second in, and the
+  // bitrate took 40 s from 2.3 back to 3.7 (host.log, 24 December 2026). Clearly over the reading: it was that.
+  noteQuicker(kbps) {
+    if (!this.earlyVerdict || kbps < this.ceiling * SURE_OVER) return false;
+    const to = Math.min(kbps * PROVEN_USE, this.cutFrom);
+    this.why = `a picture got through at ${kbps < 20000 ? Math.round(kbps) : 'over 20000'}: not the slow link it looked like`;
+    if (to >= this.cutFrom) this.ceiling = this.lastDecrease = 0;
+    else this.ceiling = kbps;
+    if (to > this.target) { this._set(to); this.lastIncrease = this.now(); }
+    return true;
+  }
+
   // A session that started low with nothing remembered, and its first pictures say the link carries about `kbps`
   // (WsMediaSender._judgeRoom): go on from ROOM_SHARE of that, at most where the preset starts. 0: they
   // don't say, but nothing queues.
@@ -1340,9 +1356,10 @@ export class MediaSender {
   // While going by the viewer's memory of a poor link: a message right behind a picture big enough to tell comes back once
   // the picture is through, so the link carries at least the picture in that time (over the relay, the acks say it).
   _measure(f) {
-    if (!this.echo || this.bitrate.lastDecrease || f.bytes < PROOF_BYTES) return;
+    const early = this.bitrate.earlyVerdict; // (the first pictures' reading is held to what comes after it: noteQuicker)
+    if (!this.echo || (this.bitrate.lastDecrease && !early) || f.bytes < PROOF_BYTES) return;
     const t = this.now();
-    if (!this.bitrate.ceilingHinted) {
+    if (!this.bitrate.ceilingHinted && !early) {
       const q = this.firsts;
       if (!q || q.n >= FIRST_ECHOES || t - q.at > FIRST_MS) return;
       q.out.set(-++q.n, { from: f.sentFrom, bytes: f.bytes });
@@ -1360,8 +1377,9 @@ export class MediaSender {
     if (!e || e.n !== n || e.done) return;
     e.done = true;
     e.at = -Infinity; // the next may go at once
-    const before = this.bitrate.target;
-    this.bitrate.noteProven(e.bytes * 8 / Math.max(1, this.now() - e.from), this.bitrate.preset.kbps);
+    const before = this.bitrate.target, kbps = e.bytes * 8 / Math.max(1, this.now() - e.from);
+    if (this.bitrate.earlyVerdict) { this.bitrate.noteQuicker(kbps); return; }
+    this.bitrate.noteProven(kbps, this.bitrate.preset.kbps);
     this.stillPoor = this.bitrate.target <= before;
   }
 
