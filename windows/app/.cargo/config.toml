@@ -1,4 +1,7 @@
-# OpenH264's own ARM assembly (NEON) on Windows: openh264-sys2 leaves it out there, as cl.exe can't assemble it, and the
-# encoder was plain C, up to three times slower. This makes its C++ call the assembly, which build.rs assembles.
+# Two changes to how OpenH264's C++ is compiled for Windows (openh264-sys2 takes no options, but the cc crate reads these):
+#   - on ARM, its own assembly (NEON), which openh264-sys2 leaves out there, as cl.exe can't assemble it: the encoder was
+#     plain C, up to three times slower. build.rs assembles it.
+#   - two slow steps of its search for text that moved go to src/media/moved.rs, by giving them those names.
 [env]
-CXXFLAGS_aarch64_pc_windows_msvc = "-DHAVE_NEON_AARCH64 -D__aarch64__"
+CXXFLAGS_aarch64_pc_windows_msvc = "-DHAVE_NEON_AARCH64 -D__aarch64__ -DSumOf8x8BlockOfFrame_AArch64_neon=roost_sum_of_8x8 -DFillQpelLocationByFeatureValue_AArch64_neon=roost_fill_places"
+CXXFLAGS_x86_64_pc_windows_msvc = "-DSumOf8x8BlockOfFrame_sse2=roost_sum_of_8x8 -DSumOf8x8BlockOfFrame_sse4=roost_sum_of_8x8 -DFillQpelLocationByFeatureValue_sse2=roost_fill_places"

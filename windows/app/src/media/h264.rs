@@ -571,6 +571,49 @@ mod tests {
         for r in 0..h { for c in 0..w { p.y[r * w + c] = 40 + (at(c + ox, r + oy) % 180) as u8; } }
     }
 
+    /// Bigger pictures by slices: time, bytes and how close the picture is, for text that scrolls and a game (cargo test
+    /// --release big_pictures -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn big_pictures() {
+        use openh264::formats::YUVSource;
+        for (w, h, kbps) in [(1920usize, 1080usize, 8000u32), (2560, 1440, 12000), (2880, 1800, 14000), (3840, 2160, 16000)] {
+            if std::env::var("ROOST_BIG_ONLY").is_ok_and(|v| v != w.to_string()) { continue; }
+            let page = text_page(w, h * 3, 7);
+            for what in ["text", "game"] {
+                if std::env::var("ROOST_BIG_WHAT").is_ok_and(|v| v != what) { continue; }
+                let mut line = format!("{w}x{h} {what}:");
+                let pics: Vec<I420> = (0..45).map(|i| {
+                    let mut p = I420::new(w, h);
+                    if what == "text" { p.y.copy_from_slice(&page[i * 24 * w..][..w * h]); } else { game(w, h, i, &mut p); }
+                    p
+                }).collect();
+                for slices in [1u32, 2, 3, 4, 6] {
+                    let mut e = H264::in_profile(w, h, 60, kbps, None, slices, true).unwrap();
+                    let mut d = openh264::decoder::Decoder::new().unwrap();
+                    let (mut took, mut bytes, mut sent, mut err) = (vec![], 0, 0, 0f64);
+                    for (i, pic) in pics.iter().enumerate() {
+                        let t = std::time::Instant::now();
+                        let out = e.encode(pic, false, i as u64 * 1000 / 60).unwrap();
+                        took.push(t.elapsed().as_secs_f64() * 1000.0);
+                        let Some(f) = out else { continue };
+                        bytes += f.annex_b.len();
+                        if let Ok(Some(yuv)) = d.decode(&f.annex_b) {
+                            let (st, y) = (yuv.strides().0, yuv.y());
+                            let sum: u64 = (0..h).step_by(2).map(|r| y[r * st..][..w].iter().zip(&pic.y[r * w..][..w]).map(|(a, b)| (a.abs_diff(*b) as u64).pow(2)).sum::<u64>()).sum();
+                            err += sum as f64 / (w * h / 2) as f64;
+                            sent += 1;
+                        }
+                    }
+                    took.sort_by(f64::total_cmp);
+                    let psnr = 10.0 * (65025.0 / (err / sent as f64).max(1e-6)).log10();
+                    line += &format!("  [{slices}] {:.1}/{:.1} ms {}/45 {} KB {psnr:.1} dB", took[22], took[40], sent, bytes / 1000);
+                }
+                println!("{line}");
+            }
+        }
+    }
+
     #[test]
     fn a_moving_picture_flows_and_a_calm_one_is_a_screen_again() {
         let (w, h, fps) = (640, 360, 30);

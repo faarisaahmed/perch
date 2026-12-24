@@ -217,7 +217,8 @@ fn bands(w: usize, h: usize, out: &mut I420, work: impl Fn(usize, &mut [u8], &mu
 /// `fn name(..)`: the body compiled once for any PC and, on x64, once more with AVX2, used where the processor has it
 /// (Intel since 2013, AMD since 2015). Plain x64 has no way to multiply 32-bit numbers side by side.
 macro_rules! fast {
-    (fn $name:ident($($arg:ident: $t:ty),* $(,)?) $body:block) => {
+    ($(#[$doc:meta])* fn $name:ident($($arg:ident: $t:ty),* $(,)?) $body:block) => {
+        $(#[$doc])*
         #[allow(clippy::too_many_arguments)]
         fn $name($($arg: $t),*) {
             #[allow(clippy::too_many_arguments)]
@@ -235,6 +236,7 @@ macro_rules! fast {
         }
     };
 }
+pub(crate) use fast;
 
 fast! { fn plain_band(src: &[u8], stride: usize, w: usize, h: usize, first: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
     let cw = w.div_ceil(2);
