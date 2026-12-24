@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '3df06b0ada0b25b6',
+    'version': 'ab40696792563465',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -36,7 +36,7 @@ const PAGES = {
       'js/ui/passkey.js': '542a1e96312b18e7',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
       'js/ui/messages.js': '8e29486830966f37',
-      'js/ui/icons.js': '83ba8be387b54ae8',
+      'js/ui/icons.js': '3089f707a6cb8fa8',
       'js/blank.js': '5e5a8efe7b050cea',
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
@@ -57,20 +57,21 @@ const PAGES = {
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
       'css/perch.css': '81c355e7df336556',
-      'css/connect.css': 'c40252a9a8dfcbbb',
+      'css/connect.css': '5a0e901584052b3e',
       'css/platform.css': 'a81024046cd583f3',
-      'css/gamepad.css': 'fdbe8f11dfaf1f53',
+      'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': '0c5a35b6260841e4',
-      'js/viewer/viewer.js': '979fb3562ce62006',
+      'js/viewer/viewer.js': '027bfedd831a27f9',
       'js/viewer/pointer.js': 'ea620ba7414ba68c',
-      'js/viewer/keyboard.js': '61fe5d8b72403dd5',
+      'js/viewer/keyboard.js': '28d97bd1498be461',
       'js/viewer/banners.js': '42f614e439e7d757',
-      'js/viewer/actions.js': 'd0af838407a00c2d',
+      'js/viewer/actions.js': '0c61287ec64bbae3',
       'js/viewer/gamepad-ui.js': 'a281d114905f064e',
-      'js/viewer/ring.js': '0ef87089ba95955e',
+      'js/viewer/ring.js': '2e71ee9e1f01869b',
+      'js/viewer/ring-editor.js': '0fabc4bf5c444c32',
       'js/viewer/bindings.js': '70146d10247752f6',
       'js/viewer/bar.js': '04e998ba4299c21e',
-      'js/viewer/controls-editor.js': '744a6e8ffd4f439d',
+      'js/viewer/controls-editor.js': '5c00b011b1f8d0de',
       'js/viewer/help-ui.js': '07584496ea038407',
       'js/viewer/stats.js': 'd8f4146eda80c3bf',
       'js/viewer/coords.js': 'ad41b64a2f67e619',
@@ -84,7 +85,7 @@ const PAGES = {
       'js/viewer/touch.js': 'd67ae578199cd091',
       'js/viewer/clicks.js': 'fd48e60b52579f9b',
       'js/viewer/gamepad.js': 'ee8b3b8f5ec858cf',
-      'js/viewer/help.js': '86109a7ee4154954'
+      'js/viewer/help.js': '1304e1bb494b9d6c'
     }
   },
   'windows/connect.html': {

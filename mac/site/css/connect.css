@@ -422,6 +422,13 @@ input:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .key:active { background: rgba(255, 255, 255, .18); }
 .key[aria-pressed="true"] { background: #2dd4bf; color: #04201d; border-color: #2dd4bf; }
 .keys-list { display: contents; }
+.key.tool { position: sticky; z-index: 1; display: grid; place-items: center; background: #252a33; padding: 0 11px; }
+.key.tool[hidden] { display: none; }
+.key.tool.first { left: 0; box-shadow: -8px 0 0 #161920, 6px 0 8px #161920; }
+.key.tool.last { right: 0; box-shadow: 8px 0 0 #161920, -6px 0 8px #161920; }
+.key.tool[aria-pressed="true"] { background: #2dd4bf; }
+/* A phone held upright: the keyboard, the four modifiers, both scroll buttons and the way out, all without sliding it. */
+@media (max-width: 480px) { .keysbar { gap: 5px; } .key { min-width: 40px; padding: 0 9px; } .key.tool { padding: 0 8px; } }
 .key.edit { color: #5eead4; border-style: dashed; font-size: 1.2rem; }
 
 /* The phone keyboard button, always on screen on touch devices, and its invisible text box lying on top of it. */

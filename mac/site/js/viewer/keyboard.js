@@ -243,6 +243,9 @@ export class KeyboardInput {
     for (const m of msgs) this.session.sendInput(m);
   }
 
+  // A shortcut picked elsewhere (the wheel, a gesture), pressed as the keys bar would.
+  press(s) { if (this.enabled()) this._press(s); }
+
   _press(s) {
     // One of the Mac's special keys (volume, brightness, media): the Mac app presses it itself.
     if (s.sys) this.session.sendInput({ t: 'sys', k: s.sys });

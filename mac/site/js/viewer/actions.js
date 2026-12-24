@@ -5,6 +5,8 @@
 //
 // words: other words people use for it, so "frozen" finds Refresh the picture. short: its name on a tile in the
 // phone's sheet (glyph: a character to show there instead of the control's icon).
+import { findShortcut } from './shortcuts.js';
+
 export const ACTIONS = [
   { id: 'keyboard', label: 'Open or close the keyboard', words: 'type typing soft on screen', target: 'tbKeyboard' },
   { id: 'game', label: 'Game controls on or off', short: 'Game', words: 'gaming play games joystick controller gamepad stick dpad buttons wasd layout preset touch controls', target: 'optGame' },
@@ -42,13 +44,28 @@ export const TILES = ['keys', 'game', 'sound', 'paste', 'zoom', 'refresh', 'disp
 // …and what else can be put there (Settings > Controls > Bars).
 export const TILE_CHOICES = [...TILES, 'gameEdit', 'controls', 'editKeys', 'remap', 'search'];
 
-// The shortcut ring (hold the bird, viewer/ring.js): the usual ones, at most RING_MAX, and what else can go there.
+// The shortcut wheel (hold the bird, viewer/ring.js): the usual ones, at most RING_MAX, and what else can go there. A
+// shortcut on the Mac can too, as 'mac:<id>' (viewer/shortcuts.js: the catalog's, or one of the person's own).
 export const RING = ['game', 'keys', 'sound', 'paste', 'zoom', 'refresh', 'fullscreen', 'screenOff'];
 export const RING_MAX = 8;
 export const RING_CHOICES = [...new Set([...RING, ...TILE_CHOICES, 'smooth', 'balanced', 'sharp', 'capture', 'fit', 'settings', 'disconnect'])];
 export function ringOf(v) {
   if (!Array.isArray(v)) return [...RING];
-  return [...new Set(v.filter(id => RING_CHOICES.includes(id)))].slice(0, RING_MAX);
+  return [...new Set(v.filter(id => RING_CHOICES.includes(id) || isRingKey(id)))].slice(0, RING_MAX);
+}
+// (One of the person's own may have been removed since: viewer.js leaves out what it can't find. The scroll buttons
+// are for holding, which the wheel can't do.)
+const isRingKey = id => {
+  if (typeof id !== 'string' || !id.startsWith('mac:') || id.length > 60) return false;
+  const s = findShortcut(id.slice(4));
+  return s ? !s.scroll : /^mac:[ct]:./.test(id);
+};
+
+// A Mac shortcut on the wheel: what's written on the button (its keys, short), and its name under it.
+export function ringKeyLook(s) {
+  const keys = /\(([^)]+)\)$/.exec(s.title)?.[1];
+  const mark = s.label.length > 5 && keys && s.group !== 'Yours' ? keys.replace(/\s/g, '') : s.label;
+  return { mark, label: s.group === 'Yours' ? s.name || s.label : s.title.replace(/\s*\([^)]*\)$/, '') };
 }
 
 // The sheet's buttons as chosen (ids, in order), or the usual ones. Unknown or repeated ids are dropped.

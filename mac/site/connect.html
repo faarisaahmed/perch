@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="perch-build" content="3df06b0ada0b25b6">
+<meta name="perch-build" content="ab40696792563465">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <!-- connect-src: the public message services (shared/proto.js BROKERS), Worker relays (wss://*.workers.dev, see
      shared/wsrelay.js) and, for tests run on this computer, loopback
@@ -409,12 +409,14 @@
   <div id="stats" class="stats" aria-live="off" hidden></div>
 
   <div id="keysBar" class="keysbar" role="toolbar" aria-label="Special keys" hidden>
+    <button type="button" id="keysType" class="key tool first" data-icon="keyboard" title="Keyboard" aria-label="Show the keyboard" aria-pressed="false" hidden></button>
     <button type="button" class="key mod" data-mod="8" aria-pressed="false" title="Command">⌘</button>
     <button type="button" class="key mod" data-mod="4" aria-pressed="false" title="Option">⌥</button>
     <button type="button" class="key mod" data-mod="2" aria-pressed="false" title="Control">⌃</button>
     <button type="button" class="key mod" data-mod="1" aria-pressed="false" title="Shift">⇧</button>
     <span id="keysList" class="keys-list"></span>
     <button type="button" id="keysEdit" class="key edit" title="Choose keys" aria-label="Choose the keys on this bar">＋</button>
+    <button type="button" id="keysClose" class="key tool last" data-icon="close" title="Close" aria-label="Put the keys away" hidden></button>
   </div>
 
   <!-- Settings > Controls: what gestures, mouse buttons and Perch's own shortcuts do, what the bars show, and a code
@@ -453,8 +455,9 @@
       <h3>Phone sheet</h3>
       <p class="fine">The big buttons the bird opens on a phone, in this order. Disconnect is always last.</p>
       <div id="ceTiles" class="ce-list"></div>
-      <h3>Shortcut ring</h3>
-      <p class="fine">Hold the bird on a phone and these open around it, up to 8: slide onto one and let go.</p>
+      <h3>Shortcut wheel</h3>
+      <p class="fine">Hold the bird on a phone and these open around it, up to 8: slide onto one and let go. The pencil in its middle changes them right there, and adds Mac shortcuts.</p>
+      <button type="button" id="ceRingEdit" class="btn small" data-icon="pencil" hidden>Change it on the wheel</button>
       <div id="ceRing" class="ce-list"></div>
       <h3>Toolbar</h3>
       <p class="fine">The buttons on the bar. Settings and Disconnect always stay, and the search finds everything either way.</p>

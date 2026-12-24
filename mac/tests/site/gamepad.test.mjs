@@ -7,7 +7,7 @@ import {
   KEY_GROUPS, MAX_LAYOUTS, MAX_CONTROLS, DEAD,
 } from '../../site/js/viewer/gamepad.js';
 import { fan, aimed } from '../../site/js/viewer/ring.js';
-import { ringOf, RING, RING_MAX, RING_CHOICES, ACTIONS, tilesOf } from '../../site/js/viewer/actions.js';
+import { ringOf, ringKeyLook, RING, RING_MAX, RING_CHOICES, ACTIONS, tilesOf } from '../../site/js/viewer/actions.js';
 import { SHIFT, CTRL, META } from '../../site/js/viewer/keys.js';
 import { exportCode, importCode } from '../../site/js/viewer/bindings.js';
 
@@ -223,4 +223,30 @@ test('sliding toward an item picks it; near the bird, or far from every item, pi
   assert.equal(aimed(spots, 0, 0, 90, 10), 0);
   assert.equal(aimed(spots, 0, 0, 10, 90), 1);
   assert.equal(aimed(spots, 0, 0, 400, 400), -1, 'far from both');
+});
+
+test('the wheel: Mac shortcuts can go on it, and changing it keeps each button once', async () => {
+  const { place, swap, layout } = await import('../../site/js/viewer/ring-editor.js');
+  const { findShortcut, CATALOG } = await import('../../site/js/viewer/shortcuts.js');
+  assert.deepEqual(ringOf(['mac:copy', 'mac:nope', 'mac:scrollUp', 'mac:c:⌘KeyK', 'mac:', 7, 'game', 'mac:copy']), ['mac:copy', 'mac:c:⌘KeyK', 'game']);
+  assert.deepEqual(ringKeyLook(findShortcut('missionControl')), { mark: '⌃↑', label: 'Mission Control' });
+  assert.deepEqual(ringKeyLook(findShortcut('copy')), { mark: '⌘C', label: 'Copy' });
+  for (const s of CATALOG) assert.ok(ringKeyLook(s).mark && ringKeyLook(s).label, s.id);
+  assert.deepEqual(place(['a', 'b', 'c'], 1, 'x', 8), ['a', 'x', 'c']);
+  assert.deepEqual(place(['a', 'b', 'c'], 0, 'c', 8), ['c', 'b', 'a'], 'already on it: they change places');
+  assert.deepEqual(place(['a', 'b'], 2, 'x', 8), ['a', 'b', 'x'], 'added');
+  assert.deepEqual(place(['a', 'b'], 2, 'x', 2), ['a', 'b'], 'full');
+  assert.deepEqual(place(['a', 'b'], 2, 'a', 8), ['a', 'b'], 'once');
+  assert.deepEqual(swap(['a', 'b', 'c'], 0, 2), ['c', 'b', 'a']);
+  // The panel: on screen, clear of the wheel, and big enough to use, wherever the bird is, on small and large phones.
+  for (const [w, h] of [[390, 844], [844, 390], [375, 667], [667, 375], [430, 932]]) {
+    for (const x of [40, w - 40]) for (const y of [40, h / 2, h - 110]) for (const n of [1, 6, 8]) {
+      const { y: at, spots, rect: r } = layout(n, x, y, w, h);
+      if (h > 800) assert.equal(at, y, 'around the bird itself where there is room');
+      const where = `${w}x${h}, bird ${x},${y}, ${n} buttons: ${JSON.stringify(r)}`;
+      assert.ok(r.left >= 0 && r.top >= 0 && r.left + r.width <= w && r.top + r.height <= h, where);
+      assert.ok(r.width >= 180 && r.height >= 130, where);
+      for (const s of spots) assert.ok(s.x + 28 <= r.left || s.x - 28 >= r.left + r.width || s.y + 28 <= r.top || s.y - 28 >= r.top + r.height, where);
+    }
+  }
 });

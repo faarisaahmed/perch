@@ -4,7 +4,7 @@ import { GESTURES, MOUSE_BUTTONS, choices, bindingOf, cleanBindings, sameAs, des
   comboWarning, hotkeysOf, cleanHotkeys, MAX_HOTKEYS, SHARED, exportCode, importCode } from './bindings.js';
 import { ACTIONS, TILE_CHOICES, tilesOf, BAR_BUTTONS, barHideOf, RING_CHOICES, RING_MAX, ringOf } from './actions.js';
 import { cleanLayouts } from './gamepad.js';
-import { SWIPE_ACTIONS, cleanBar, cleanCustom, cleanRemap } from './shortcuts.js';
+import { SWIPE_ACTIONS, cleanBar, cleanCustom, cleanRemap, findShortcut } from './shortcuts.js';
 import { defaultPrefs } from '../ui/prefs.js';
 
 const el = (tag, props = {}, ...kids) => {
@@ -47,6 +47,7 @@ export class ControlsEditor {
     on('ceResetBars', 'click', () => { this._set('tiles', null); this._set('barHide', []); this._set('ring', null); this.render(); });
     on('ceAddHotkey', 'click', () => (this.listen ? this._stopListening() : this._listen()));
     on('ceRemap', 'click', () => { this.close(); this.v._openRemap(); });
+    on('ceRingEdit', 'click', () => { this.close(); this.v._editRing(); });
     on('ceKeysBar', 'click', () => { this.close(); this.v._openKeysEditor(); });
     on('ceCopy', 'click', () => this._copy());
     on('ceApply', 'click', () => this._apply());
@@ -223,6 +224,7 @@ export class ControlsEditor {
     const tiles = tilesOf(this.v.prefs.get('tiles'));
     this._orderList('ceTiles', tiles, TILE_CHOICES, next => { this._set('tiles', next); this._renderBars(); });
     const ring = ringOf(this.v.prefs.get('ring'));
+    this.$('ceRingEdit').hidden = !this.v.phone;
     this._orderList('ceRing', ring, RING_CHOICES, next => { this._set('ring', next); this._renderBars(); }, RING_MAX);
     // The toolbar: which buttons are on it.
     const hidden = barHideOf(this.v.prefs.get('barHide'));
@@ -239,7 +241,8 @@ export class ControlsEditor {
     this.$(id).replaceChildren(...order.map(aid => {
       const a = ACTION_BY_ID.get(aid);
       const on = shown.includes(aid);
-      const name = a.short ?? a.label;
+      // (A Mac shortcut on the wheel: by its name, or its keys if it's one of the person's own that has gone.)
+      const name = a ? a.short ?? a.label : findShortcut(aid.slice(4), cleanCustom(this.v.prefs.get('customKeys')))?.title ?? aid.slice(6);
       const box = el('input', { type: 'checkbox', checked: on, disabled: !on && shown.length >= max });
       box.addEventListener('change', () => save(box.checked ? [...shown, aid] : shown.filter(x => x !== aid)));
       const item = el('label', { className: 'ke-item' }, box, el('span', { className: 'ce-tile-name', textContent: name }));

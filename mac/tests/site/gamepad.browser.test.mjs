@@ -3,7 +3,7 @@
 // the keys, mouse buttons and movement the layout says, and everything held must be let go when the controls go.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startStack, openPage, PHONE_LANDSCAPE, UA, sleep } from './lib/browser.mjs';
+import { startStack, openPage, PHONE, PHONE_LANDSCAPE, UA, sleep } from './lib/browser.mjs';
 
 let stack;
 test.before(async () => { stack = await startStack({ broker: false }); });
@@ -164,6 +164,109 @@ test('phone: hold the bird for the shortcut ring, slide onto Game and let go', a
   const hide = await spot(page, '.ring-item[data-action="game"]');
   await page.tap(hide.x, hide.y);
   await page.waitFor(`document.getElementById('padLayer').hidden`, { what: 'the controls hidden by a tap on the ring' });
+  assert.deepEqual(page.problems(), []);
+});
+
+test('phone: the wheel is changed where it is: a Mac shortcut on it, one added, two swapped, one removed, and kept', async () => {
+  let page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone, name: 'ring-edit' });
+  await ready(page);
+  await page.eval(`(() => { const v = window.__perch.viewer; v.prefs.set('ring', null); v.prefs.set('dock', 'right'); v.prefs.set('dockY', 1); v._placeToolbar(); })()`);
+  const hold = async (id = 1) => {
+    const bird = await spot(page, '#birdFab');
+    await page.touch('touchStart', [{ id, x: bird.x, y: bird.y }]);
+    await sleep(500);
+    await page.touch('touchEnd', []);
+    await sleep(150);
+  };
+  const on = () => page.eval(`[...document.querySelectorAll('.ring .ring-item')].map(b => b.dataset.action)`);
+  const press = async sel => { const s = await spot(page, sel); assert.ok(s, `${sel} is there`); await page.tap(s.x, s.y); await sleep(120); };
+  await hold();
+  assert.equal(await page.eval(`!!document.querySelector('.ring.editing')`), false, 'letting go of the bird doesn’t start changing it');
+  const before = await on(), was = await spot(page, `.ring-item[data-action="${before[1]}"]`);
+  await press('.ring-mid');
+  assert.equal(await page.eval(`!!document.querySelector('.ring.editing')`), true, 'the pencil does');
+  const still = await spot(page, `.ring-item[data-action="${before[1]}"]`);
+  assert.ok(Math.hypot(still.x - was.x, still.y - was.y) < 1, 'the buttons stay where they were');
+  // The panel is on screen, and over none of the wheel's buttons.
+  const clash = await page.eval(`(() => { const p = document.querySelector('.ring-panel').getBoundingClientRect();
+    return p.left < 0 || p.top < 0 || p.right > innerWidth || p.bottom > innerHeight
+      || [...document.querySelectorAll('.ring .ring-item, .ring .ring-mid')].some(b => { const r = b.getBoundingClientRect(); return r.left < p.right && r.right > p.left && r.top < p.bottom && r.bottom > p.top; }); })()`);
+  assert.equal(clash, false, 'the panel clear of the wheel');
+
+  // The second button becomes Copy (⌘C).
+  await press(`.ring-item[data-action="${before[1]}"]`);
+  await page.eval(`document.querySelector('.ring-choice[data-id="mac:copy"]').scrollIntoView({ block: 'center' })`);
+  await press('.ring-choice[data-id="mac:copy"]');
+  let want = before.map((x, i) => (i === 1 ? 'mac:copy' : x));
+  assert.deepEqual(await on(), want);
+  // Dragged onto the first: the two change places.
+  const a = await spot(page, '.ring-item[data-action="mac:copy"]'), b = await spot(page, `.ring-item[data-action="${before[0]}"]`);
+  await page.touch('touchStart', [{ id: 3, x: a.x, y: a.y }]);
+  for (let i = 1; i <= 5; i++) { await page.touch('touchMove', [{ id: 3, x: a.x + (b.x - a.x) * i / 5, y: a.y + (b.y - a.y) * i / 5 }]); await sleep(20); }
+  await page.touch('touchEnd', []);
+  await sleep(100);
+  [want[0], want[1]] = [want[1], want[0]];
+  assert.deepEqual(await on(), want, 'swapped');
+  // The one now chosen (the one dragged) taken off, and another added.
+  await page.eval(`[...document.querySelectorAll('.ring-panel-head .btn')].find(b => b.textContent === 'Remove').click()`);
+  want = want.slice(1);
+  assert.deepEqual(await on(), want, 'removed');
+  await page.eval(`[...document.querySelectorAll('.ring-panel-head .btn')].find(b => b.textContent === '+ Add').click()`);
+  await page.eval(`document.querySelector('.ring-choice[data-id="mac:missionControl"]').click()`);
+  want = [...want, 'mac:missionControl'];
+  assert.deepEqual(await on(), want, 'added at the end');
+  await page.shot('ring-edit');
+  await press('.ring-mid');
+  assert.equal(await page.eval(`!!document.querySelector('.ring')`), false, 'Done');
+  assert.deepEqual(page.problems(), []);
+
+  // Next visit: as it was left, and the Mac shortcut presses its keys there.
+  await page.close();
+  page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone, name: 'ring-edit-2' });
+  await ready(page);
+  await hold(2);
+  assert.deepEqual(await on(), want, 'kept');
+  const n = await count(page);
+  await press('.ring-item[data-action="mac:missionControl"]');
+  assert.deepEqual(keysIn(await messages(page, n)).filter(k => /Arrow/.test(k)).map(k => k.replace(/\+.*/, '')), ['ArrowUp↓', 'ArrowUp↑']);
+  // A button held on the open wheel: change that one.
+  await hold(4);
+  const third = await spot(page, `.ring-item[data-action="${want[2]}"]`);
+  await page.touch('touchStart', [{ id: 5, x: third.x, y: third.y }]);
+  await sleep(600);
+  await page.touch('touchEnd', []);
+  await sleep(100);
+  assert.equal(await page.eval(`document.querySelector('.ring.editing .ring-item.chosen')?.dataset.action`), want[2]);
+  assert.deepEqual(page.problems(), []);
+});
+
+test('phone: the keys and the keyboard: whichever comes first, closing works the same', async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone, name: 'keys-keyboard' });
+  await ready(page);
+  const state = () => page.eval(`[!document.getElementById('keysBar').hidden, document.activeElement.id === 'softkbd']`);
+  const press = async sel => { const s = await spot(page, sel); await page.tap(s.x, s.y); await sleep(350); };
+  const KEYS = '#tbKeys', FAB = '#kbdFab', TYPE = '#keysType', SHUT = '#keysClose';
+  // The keyboard first: both come, both go.
+  await press(FAB); assert.deepEqual(await state(), [true, true]);
+  await press(FAB); assert.deepEqual(await state(), [false, false]);
+  // The keys first (from the sheet or the wheel), then the keyboard: closing it still puts both away.
+  const keys = async () => { await page.eval(`document.querySelector('${KEYS}').click()`); await sleep(350); }; // the dock moves up clear of them
+  await keys(); assert.deepEqual(await state(), [true, false]);
+  await press(FAB); assert.deepEqual(await state(), [true, true]);
+  await press(FAB); assert.deepEqual(await state(), [false, false], 'not left behind');
+  // The keys' own keyboard button brings the keyboard and takes it away, and the keys stay.
+  await keys();
+  await press(TYPE); assert.deepEqual(await state(), [true, true]);
+  assert.equal(await page.eval(`document.querySelector('${TYPE}').getAttribute('aria-pressed')`), 'true');
+  await press(TYPE); assert.deepEqual(await state(), [true, false]);
+  // And their own way out, with or without the keyboard.
+  await press(SHUT); assert.deepEqual(await state(), [false, false]);
+  await press(FAB); await press(SHUT); assert.deepEqual(await state(), [false, false]);
+  assert.equal(await page.eval(`document.getElementById('tbKeys').getAttribute('aria-pressed')`), 'false');
+  // Swiped along to its end, the bar's two buttons stay in reach.
+  await press(FAB);
+  await page.eval(`document.getElementById('keysBar').scrollLeft = 9999`);
+  for (const sel of [TYPE, SHUT]) { const s = await spot(page, sel); assert.ok(s.x > 0 && s.x < PHONE.width, `${sel} at ${s.x}`); }
   assert.deepEqual(page.problems(), []);
 });
 

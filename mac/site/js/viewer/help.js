@@ -82,7 +82,7 @@ export function helpSections(ctx) {
 
   const perch = ctx.kind === 'phone'
     ? [['The bird', 'Quick buttons, Settings and the search. It sings the connection: three notes and green is good, two and yellow slow, one and red poor'],
-        ['Hold the bird', 'Your shortcuts in a ring around it, game controls among them: slide onto one and let go'],
+        ['Hold the bird', 'Your shortcuts in a wheel around it: slide onto one and let go. The pencil in the middle changes them'],
         ['Drag the bird', 'Moves it up, down or to the other side']]
     : [['The bar', 'Picture, sound, displays and Settings. The bird on it sings the connection: three notes and green is good, two and yellow slow, one and red poor'],
         ['The bar’s grip ⠿', 'Drag it to slide the bar along its edge, or pull it away to another edge'],

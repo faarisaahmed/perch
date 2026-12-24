@@ -1,7 +1,9 @@
-// The shortcut ring: hold the bird on a phone and a fan of the person's favourite actions opens around it. Slide the
+// The shortcut wheel: hold the bird on a phone and a fan of the person's favourite actions opens around it. Slide the
 // finger onto one and let go to do it, all in one touch; or let go on the bird and tap one. Nothing more on screen
-// until then. Which actions, and in what order: Settings > Controls > Bars (viewer.js decides which are there).
+// until then. The pencil in the middle, or holding a button, changes what's on it, there and then (ring-editor.js; also
+// in Settings > Controls > Bars).
 // fan() is pure (tested in Node); Ring draws it.
+import { icon } from '../ui/icons.js';
 
 // Where n items go around a point (x, y) on a w × h screen: a fan on the open side of it (away from the edges it's
 // near), far enough out that neighbours don't touch, and every item whole on screen. Item centres, in pixels.
@@ -72,6 +74,11 @@ export function aimed(spots, x, y, px, py, { start = 30, reach = 70 } = {}) {
   return bestD <= reach ? best : -1;
 }
 
+const HOLD_EDIT_MS = 450; // a button on the open wheel held this long: change it
+
+// A tick under the finger, where the phone has one. (Chrome won't before the page's first tap, and says so in its log.)
+export const buzz = ms => { if (navigator.userActivation?.hasBeenActive !== false) navigator.vibrate?.(ms); };
+
 export class Ring {
   // root: where it's drawn (the viewer). onClose(): it closed, with or without a choice.
   constructor({ root, onClose = () => {} }) {
@@ -82,8 +89,9 @@ export class Ring {
 
   get open() { return !!this.el; }
 
-  // items: [{id, label, mark (an element), run()}]. (x, y): the bird's centre, in the root's pixels.
-  show(items, x, y) {
+  // items: [{id, label, mark (an element), run()}]. (x, y): the bird's centre, in the root's pixels. onEdit(i): change
+  // the wheel, starting with its button i.
+  show(items, x, y, { onEdit = null } = {}) {
     this.close(false);
     const r = this.root.getBoundingClientRect();
     this.spots = fan(items.length, x, y, r.width, r.height);
@@ -93,7 +101,7 @@ export class Ring {
     const wrap = document.createElement('div');
     wrap.className = 'ring';
     wrap.setAttribute('role', 'menu');
-    wrap.setAttribute('aria-label', 'Shortcuts');
+    wrap.setAttribute('aria-label', 'Shortcut wheel');
     this.buttons = items.map((it, i) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -109,9 +117,18 @@ export class Ring {
       name.textContent = it.label;
       b.append(it.mark, name);
       b.addEventListener('click', e => { e.stopPropagation(); this._run(i); });
+      if (onEdit) {
+        // Held: change this one.
+        let timer = null;
+        const stop = () => clearTimeout(timer);
+        b.addEventListener('pointerdown', () => { stop(); timer = setTimeout(() => { if (this.el === wrap) { this.close(false); onEdit(i); } }, HOLD_EDIT_MS); });
+        for (const type of ['pointerup', 'pointercancel', 'pointerleave']) b.addEventListener(type, stop);
+        b.addEventListener('contextmenu', e => e.preventDefault());
+      }
       return b;
     });
     wrap.append(...this.buttons);
+    if (onEdit) wrap.append(editButton(x, y, () => { this.close(false); onEdit(0); }));
     // A tap anywhere else closes it.
     wrap.addEventListener('pointerdown', e => { if (e.target === wrap) { e.preventDefault(); this.close(); } });
     wrap.addEventListener('keydown', e => {
@@ -122,7 +139,7 @@ export class Ring {
     });
     this.el = wrap;
     this.root.append(wrap);
-    navigator.vibrate?.(8);
+    buzz(8);
   }
 
   // The finger still down, sliding: light up the item it points to.
@@ -133,7 +150,7 @@ export class Ring {
     this.buttons[this.hot]?.classList.remove('hot');
     this.hot = i;
     this.buttons[i]?.classList.add('hot');
-    if (i >= 0) navigator.vibrate?.(4);
+    if (i >= 0) buzz(4);
   }
 
   // The finger lifted: on an item, that's the choice. Otherwise the ring stays open for a tap.
@@ -159,4 +176,24 @@ export class Ring {
     this.el = null;
     if (tell) this.onClose();
   }
+}
+
+// The pencil in the middle of the open wheel.
+function editButton(x, y, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'ring-mid';
+  b.setAttribute('aria-label', 'Change what’s on the wheel');
+  b.style.left = `${x}px`;
+  b.style.top = `${y}px`;
+  b.append(icon('pencil', { size: 24 }));
+  const name = document.createElement('span');
+  name.className = 'ring-name';
+  name.textContent = 'Change';
+  b.append(name);
+  // Only for a press of its own: it's right under the finger that held the bird, whose click lands here as it lifts.
+  let pressed = false;
+  b.addEventListener('pointerdown', () => { pressed = true; });
+  b.addEventListener('click', e => { e.stopPropagation(); if (pressed || e.detail === 0) onClick(); });
+  return b;
 }

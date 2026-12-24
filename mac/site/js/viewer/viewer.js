@@ -6,9 +6,10 @@
 import { PointerInput } from './pointer.js';
 import { KeyboardInput } from './keyboard.js';
 import { Banners } from './banners.js';
-import { searchActions, matches, ACTIONS, tilesOf, BAR_BUTTONS, barHideOf, ringOf } from './actions.js';
+import { searchActions, matches, ACTIONS, tilesOf, BAR_BUTTONS, barHideOf, ringOf, RING_CHOICES, RING_MAX, ringKeyLook } from './actions.js';
 import { GamePad } from './gamepad-ui.js';
 import { Ring } from './ring.js';
+import { RingEditor } from './ring-editor.js';
 import { GESTURES, MOUSE_BUTTONS, bindingOf, clicksFor, comboOf, hotkeysOf } from './bindings.js';
 import { edgeFor, middleFor, stepFrom } from './bar.js';
 import { ControlsEditor } from './controls-editor.js';
@@ -227,6 +228,7 @@ export class Viewer {
     this.keys?.releaseAll();
     this.pad?.releaseAll();
     this.ring?.close();
+    this.ringEditor?.close(false);
     this._clearTimers();
     this.$('endedTitle').textContent = m.title;
     this.$('endedBody').textContent = m.body;
@@ -293,6 +295,7 @@ export class Viewer {
     this.help?.destroy();
     this.pad?.destroy();
     this.ring?.close();
+    this.ringEditor?.close(false);
     this.pointer?.detach();
     this.keys?.detach();
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
@@ -1693,6 +1696,10 @@ export class Viewer {
     // Held still for a moment instead: the shortcut ring opens around it (slide onto one and let go).
     let drag = null;
     this.ring = new Ring({ root: this.root, onClose: () => this.surface.focus({ preventScroll: true }) });
+    this.ringEditor = new RingEditor({ root: this.root, max: RING_MAX, look: id => this._ringLook(id), groups: () => this._ringGroups(),
+      ids: () => this._ringIds(), save: ids => this._saveRing(ids), onClose: () => this.surface.focus({ preventScroll: true }) });
+    // The phone turned while it's open: the bird, and so the wheel, has moved.
+    this._on(window, 'resize', () => requestAnimationFrame(() => requestAnimationFrame(() => { const c = this._birdCentre(); this.ringEditor.move(c.x, c.y); })));
     const at = e => { const r = this.root.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     this._on(bird, 'pointerdown', e => {
       if (e.button) return;
@@ -1705,7 +1712,7 @@ export class Viewer {
         if (!items.length) return;
         drag.ring = true;
         const b = bird.getBoundingClientRect(), r = this.root.getBoundingClientRect();
-        this.ring.show(items, b.left + b.width / 2 - r.left, b.top + b.height / 2 - r.top);
+        this.ring.show(items, b.left + b.width / 2 - r.left, b.top + b.height / 2 - r.top, { onEdit: i => this._editRing(i) });
       }, RING_HOLD_MS);
     });
     this._on(bird, 'contextmenu', e => e.preventDefault());
@@ -1755,19 +1762,67 @@ export class Viewer {
   // The bird's height is kept apart while game controls are on: they want the corners, so it goes to the top.
   _dockKey() { return this.pad?.shown ? 'padDockY' : 'dockY'; }
 
-  // The shortcut ring's actions: as chosen in Settings > Controls > Bars, those that can be used here.
+  // The shortcut wheel's buttons: as chosen (on it, or in Settings > Controls > Bars), those that can be used here.
+  _ringIds() { return ringOf(this.prefs.get('ring')).filter(id => this._ringUsable(id)); }
+
+  _ringUsable(id) {
+    if (id.startsWith('mac:')) return !!this.inputAllowed && !!findShortcut(id.slice(4), this.customKeys);
+    const a = ACTIONS.find(x => x.id === id);
+    return !!a && this._actionAvailable(a);
+  }
+
   _ringItems() {
-    const byId = new Map(ACTIONS.map(a => [a.id, a]));
-    return ringOf(this.prefs.get('ring')).map(id => byId.get(id)).filter(a => a && this._actionAvailable(a)).map(a => {
-      const mark = document.createElement('span');
-      mark.setAttribute('aria-hidden', 'true');
-      const target = a.target && this.$(a.target);
-      if (a.glyph) mark.textContent = a.glyph;
-      else if (a.quality) mark.textContent = { smooth: 'S', balanced: 'B', sharp: 'HD' }[a.quality];
-      else mark.append(icon(a.id === 'sound' && this.video.muted ? 'muted' : target?.dataset.icon || 'info', { size: 24 }));
-      const label = a.id === 'game' ? (this.pad?.shown ? 'Hide game' : 'Game') : a.short ?? a.label.replace(/^Picture: /, '');
-      return { id: a.id, label, mark, run: () => this._runAction(a) };
-    });
+    return this._ringIds().map(id => ({ id, ...this._ringLook(id), run: () => {
+      if (id.startsWith('mac:')) this.keys.press(findShortcut(id.slice(4), this.customKeys));
+      else this._runAction(ACTIONS.find(a => a.id === id));
+    } }));
+  }
+
+  // Change the wheel right where it is, starting with its button `at`.
+  _editRing(at = 0) {
+    this._toggleMenu(false);
+    const c = this._birdCentre();
+    this.ringEditor.show(c.x, c.y, at);
+  }
+
+  _birdCentre() {
+    const r = this.root.getBoundingClientRect(), b = this.$('birdFab').getBoundingClientRect();
+    return { x: b.left + b.width / 2 - r.left, y: b.top + b.height / 2 - r.top };
+  }
+
+  _saveRing(ids) {
+    // (Those chosen that can't be used on this device are kept, while there's room.)
+    this.prefs.set('ring', ids && ringOf([...ids, ...ringOf(this.prefs.get('ring')).filter(id => !this._ringUsable(id))]));
+  }
+
+  // Everything that can go on the wheel here.
+  _ringGroups() {
+    const keys = list => list.filter(s => !s.scroll).map(s => `mac:${s.id}`);
+    return [
+      { name: 'Perch', ids: RING_CHOICES },
+      { name: 'Your own keys', ids: keys(this.customKeys) },
+      ...GROUPS.map(g => ({ name: g === 'Keys' ? 'Keys' : `Mac: ${g.replace(/^Mac controls$/, 'brightness').toLowerCase()}`, ids: keys(CATALOG.filter(s => s.group === g)) })),
+    ].map(g => ({ ...g, ids: g.ids.filter(id => this._ringUsable(id)) }));
+  }
+
+  // How a button on the wheel looks: its name, its full name, and its icon or keys.
+  _ringLook(id) {
+    const mark = document.createElement('span');
+    mark.className = 'ring-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    if (id.startsWith('mac:')) {
+      const s = findShortcut(id.slice(4), this.customKeys), look = ringKeyLook(s);
+      mark.textContent = look.mark;
+      if (look.mark.length > 2) mark.classList.add(look.mark.length > 4 ? 'long' : 'mid');
+      return { label: look.label, title: s.title, mark };
+    }
+    const a = ACTIONS.find(x => x.id === id);
+    const target = a.target && this.$(a.target);
+    if (a.glyph) mark.textContent = a.glyph;
+    else if (a.quality) mark.textContent = { smooth: 'S', balanced: 'B', sharp: 'HD' }[a.quality];
+    else mark.append(icon(a.id === 'sound' && this.video.muted ? 'muted' : target?.dataset.icon || 'info', { size: 24 }));
+    const label = a.id === 'game' ? (this.pad?.shown ? 'Hide game' : 'Game') : a.short ?? a.label.replace(/^Picture: /, '');
+    return { label, title: a.label, mark };
   }
 
   // --- game controls (viewer/gamepad-ui.js) ---
@@ -2213,7 +2268,8 @@ export class Viewer {
 
   _pressId(id) {
     const s = findShortcut(id, this.customKeys);
-    if (s) for (const m of pressMessages(s.code, s.key, s.m)) this.session.sendInput(m);
+    if (s?.sys) this.session.sendInput({ t: 'sys', k: s.sys });
+    else if (s) for (const m of pressMessages(s.code, s.key, s.m)) this.session.sendInput(m);
   }
 
   // ⌘ stays held between swipes, so the app switcher stays up and each swipe moves along it; let go a moment later.
@@ -2573,7 +2629,24 @@ export class Viewer {
   // the keyboard is open closes it. The special keys (⌘, Esc, arrows…) come up with the keyboard.
   _wireKeyboardButton() {
     const fab = this.$('kbdFab'), box = this.$('softkbd'), bar = this.$('keysBar'), keysBtn = this.$('tbKeys');
-    let barWasHidden = true;
+    // The keys and the keyboard go together: opening the keyboard brings the keys, and closing it, however that is
+    // done, puts both away. On their own the keys have a keyboard button (keysType) and a way out (keysClose). It used
+    // to depend on which had been opened first.
+    let keep = false;
+    const type = this.$('keysType'), shut = this.$('keysClose');
+    type.hidden = shut.hidden = !this.touchFirst;
+    this._on(type, 'click', () => {
+      if (document.activeElement !== box) { this.keys.showSoftKeyboard(); return; }
+      keep = true; // the keys stay
+      box.blur();
+    });
+    this._on(shut, 'click', () => {
+      box.blur();
+      bar.hidden = true;
+      keysBtn.setAttribute('aria-pressed', 'false');
+      this._closeKeysEditor();
+      this.surface.focus({ preventScroll: true });
+    });
     const closeIfOpen = e => {
       if (document.activeElement !== box) return;
       e.preventDefault();
@@ -2589,17 +2662,23 @@ export class Viewer {
       this._inviteKeyboard(null);
       fab.classList.add('open');
       fab.setAttribute('aria-label', 'Hide the keyboard');
-      barWasHidden = bar.hidden;
+      // (One that opened by itself, for a text box on the Mac, leaves keys that were there already.)
+      keep = this.autoKeyboard && !bar.hidden;
       bar.hidden = false;
+      type.setAttribute('aria-pressed', 'true');
+      type.setAttribute('aria-label', 'Hide the keyboard, keep the keys');
       keysBtn.setAttribute('aria-pressed', 'true');
     });
     this._on(box, 'blur', () => {
       fab.classList.remove('open');
       fab.setAttribute('aria-label', 'Show the keyboard');
-      if (barWasHidden) {
+      type.setAttribute('aria-pressed', 'false');
+      type.setAttribute('aria-label', 'Show the keyboard');
+      if (!keep) {
         bar.hidden = true;
         keysBtn.setAttribute('aria-pressed', 'false');
       }
+      keep = false;
     });
     this._syncKeyboardButton();
   }

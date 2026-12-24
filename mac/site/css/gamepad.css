@@ -1,4 +1,4 @@
-/* Game controls over the picture (js/viewer/gamepad-ui.js), and the shortcut ring that opens from the bird
+/* Game controls over the picture (js/viewer/gamepad-ui.js), and the shortcut wheel that opens from the bird
    (js/viewer/ring.js). Sizes are in --pad-u, the screen's shorter side, so a layout looks the same on any phone. */
 
 .pad-layer {
@@ -115,7 +115,7 @@
 .pad-template strong { font-size: 15px; }
 .pad-template span { color: #aab2bf; }
 
-/* The shortcut ring */
+/* The shortcut wheel */
 .ring { position: absolute; inset: 0; z-index: 6; background: rgba(0, 0, 0, .25); touch-action: none; }
 .ring-item {
   position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; padding: 0;
@@ -126,11 +126,55 @@
 .ring-item.hot, .ring-item:focus-visible { background: #2dd4bf; color: #04201d; transform: scale(1.14); outline: none; }
 .ring-name {
   position: absolute; top: 100%; margin-top: 3px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  max-width: 92px; overflow: hidden; text-overflow: ellipsis;
   font-size: 11px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgba(0, 0, 0, .9); pointer-events: none;
 }
 .ring-item.hot .ring-name { color: #fff; }
 @keyframes ring-in { from { transform: translate(var(--from-x), var(--from-y)) scale(.4); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .ring-item { animation: none; } }
+/* Its keys, written small enough to fit: ⌘C, ⌃⌘Q, Tab → */
+.ring-mark { display: grid; place-items: center; line-height: 1.1; }
+.ring-mark.mid { font-size: 15px; }
+.ring-mark.long { font-size: 11px; max-width: 48px; text-align: center; overflow-wrap: anywhere; }
+/* Where the bird is: the pencil, then Done. */
+.ring-mid {
+  position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; padding: 0; display: grid; place-items: center;
+  border: 1px dashed #5eead4; background: rgba(22, 25, 32, .98); color: #5eead4; font: 700 14px system-ui, sans-serif;
+}
+.ring-mid.done { background: #2dd4bf; border: 1px solid #2dd4bf; color: #04201d; }
+.ring-mid:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+/* Changing it, right there */
+.ring.editing { background: rgba(0, 0, 0, .55); z-index: 7; }
+.ring.editing .ring-item { animation: none; touch-action: none; }
+.ring.editing .ring-item:focus-visible:not(.chosen) { background: rgba(22, 25, 32, .96); color: #e8ebf0; transform: none; outline: 3px solid #fff; }
+.ring.editing .ring-item.chosen { background: #2dd4bf; color: #04201d; transform: none; box-shadow: 0 0 0 4px rgba(45, 212, 191, .35); }
+.ring.editing .ring-item.dragging { z-index: 2; opacity: .92; }
+.ring-panel {
+  position: absolute; display: flex; flex-direction: column; gap: 6px; padding: 10px; border-radius: 16px; box-sizing: border-box;
+  background: rgba(22, 25, 32, .98); border: 1px solid rgba(255, 255, 255, .16); box-shadow: 0 10px 30px rgba(0, 0, 0, .5);
+}
+.ring-panel[data-side="left"] { padding-left: calc(env(safe-area-inset-left) + 10px); }
+.ring-panel[data-side="right"] { padding-right: calc(env(safe-area-inset-right) + 10px); }
+.ring-panel[data-side="bottom"] { padding-bottom: calc(env(safe-area-inset-bottom) + 10px); }
+.ring-panel-head { display: flex; align-items: center; gap: 2px; }
+.ring-panel-head .btn { flex: none; margin: 0; padding: 0 8px; }
+.ring-panel-head strong { flex: 1; min-width: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ring-choices { overflow-y: auto; overscroll-behavior: contain; flex: 1; min-height: 0; }
+.ring-choices h3 { margin: 10px 0 6px; font-size: 12px; font-weight: 700; color: #5eead4; }
+.ring-choices h3:first-child { margin-top: 0; }
+.ring-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px; }
+.ring-choice {
+  display: grid; grid-template-rows: 28px auto; justify-items: center; align-items: center; gap: 2px; min-height: 64px; padding: 6px 2px; min-width: 0;
+  border-radius: 12px; border: 1px solid rgba(255, 255, 255, .12); background: rgba(255, 255, 255, .05); color: #e8ebf0; font: 600 17px system-ui, sans-serif;
+  touch-action: manipulation;
+}
+.ring-choice .ring-mark.long { max-width: 66px; }
+.ring-choice-name { max-width: 100%; overflow: hidden; text-align: center; font-size: 11px; line-height: 1.2; color: #c9d0db;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.ring-choice.on { border-color: rgba(94, 234, 212, .6); }
+.ring-choice[aria-pressed="true"] { background: #2dd4bf; border-color: #2dd4bf; color: #04201d; }
+.ring-choice[aria-pressed="true"] .ring-choice-name { color: #04201d; }
 
 /* The page's own label, section and text-box sizes are for its forms: compact here. */
 .pad-panel label, .pad-sheet label, .pad-panel .check, .pad-sheet .check { margin: 0; }

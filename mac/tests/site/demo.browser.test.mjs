@@ -1314,6 +1314,12 @@ test('phone: the keys bar’s scroll buttons — a tap is one step, holding keep
   // Both in view as the bar opens, without sliding it sideways.
   const inView = await page.eval(`['scrollUp', 'scrollDown'].every(id => { const r = document.querySelector('#keysBar [data-key="' + id + '"]').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })`);
   assert.equal(inView, true, 'both scroll buttons fit on the screen');
+  // …and not under the bar's own close button, on a small phone too.
+  for (const view of [{ ...PHONE, width: 375, height: 667 }, PHONE]) {
+    await page.setView({ view });
+    const clear = await page.eval(`document.querySelector('#keysBar [data-key="scrollDown"]').getBoundingClientRect().right <= document.getElementById('keysClose').getBoundingClientRect().left`);
+    assert.equal(clear, true, `the scroll buttons clear of the close button at ${view.width}`);
+  }
 
   // A tap: one step down, about a mouse wheel's notch.
   const down = await at('scrollDown');
