@@ -1695,16 +1695,19 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
 
 // Pages of `kb` kB every 1.5 s at 6 Mbit/s over a pretend link of `rate` kbit/s with `rtt` ms there and back, its clock
 // made up. How long each took from its first packet until all of it was there, and the pace at the end over the bitrate.
-function pages({ rate, rtt = 4, kb = 300, n = 8, slowAt = Infinity, swift = true }) {
+// `first`: a session's start, the first of them the picture it starts with, small ones between them, and its first echo
+// 45 ms late, as on real Windows.
+function pages({ rate, rtt = 4, kb = 300, n = 8, slowAt = Infinity, swift = true, first = false }) {
   let t = 1000, free = 0;
   const backs = [], took = [];
-  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: k => { if (k > 0) backs.push({ k, at: Math.max(free, t) + rtt }); } });
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: k => { if (k > 0 || first) backs.push({ k, at: Math.max(free, t) + rtt + (k ? 0 : 45) }); } });
+  if (first) m.start();
   m.enabled = true;
   m.bitrate.rtts = [[t, rtt / 1000]];
   if (!swift) m.pacer.swiftKbps = () => 0;
   m.pacer.send = (p, f) => { f.sentFrom ??= t; free = Math.max(free, t) + p.payload.length * 8 / (t > slowAt ? 8000 : rate); f.there = free + rtt / 2 - f.sentFrom; };
   const sent = m.pacer.onSent;
-  m.pacer.onSent = f => { took.push(Math.round(f.there)); sent(f); };
+  m.pacer.onSent = f => { if (f.bytes === kb * 1000) took.push(Math.round(f.there)); sent(f); };
   m.pacer.now = () => t;
   m.pacer.last = t;
   const every = globalThis.setInterval;
@@ -1713,6 +1716,7 @@ function pages({ rate, rtt = 4, kb = 300, n = 8, slowAt = Infinity, swift = true
     for (let ms = 0; ms < n * 1500; ms++) {
       t = 1000 + ms;
       if (ms % 1500 === 0) m.pacer.push({ packets: Array.from({ length: kb }, () => ({ payload: Buffer.alloc(1000) })), bytes: kb * 1000, keyframe: false });
+      else if (first && ms % 100 === 0) m.pacer.push({ packets: Array.from({ length: 6 }, () => ({ payload: Buffer.alloc(1000) })), bytes: 6000, keyframe: false });
       if (ms % 5 === 0) m.pacer._tick();
       for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.k); }
     }
@@ -1739,6 +1743,19 @@ test('a whole new picture goes faster where the last came through without queuei
     a.took.forEach((x, i) => assert.ok(x <= b.took[i] + 5, `${JSON.stringify(link)}: never later (${b.took} -> ${a.took})`));
   }
   assert.equal(pages({ rate: 100_000, slowAt: 8000 }).pace, 2.5, 'a link that gets slower: back at the first that comes late');
+});
+
+test('the picture a session starts with tells it too: the first page after it goes faster already', () => {
+  for (const rtt of [4, 60]) {
+    const link = { rate: 100_000, rtt, first: true, n: 3 }, now = pages(link), was = pages({ ...link, swift: false });
+    assert.equal(now.took[0], was.took[0]);
+    assert.ok(now.took[1] < was.took[1] * 0.75, `${rtt} ms: ${was.took} -> ${now.took}`);
+  }
+  for (const slow of [{ rate: 8000 }, { rate: 11_000 }, { rate: 12_000 }, { rate: 13_500 }, { rate: 11_000, rtt: 60 }, { rate: 13_500, rtt: 60 }]) {
+    const link = { ...slow, first: true }; // (before another page: one that comes late would put an end to it)
+    assert.equal(pages({ ...link, n: 1 }).pace, 2.5, JSON.stringify(slow));
+    assert.deepEqual(pages({ ...link, n: 2 }).took, pages({ ...link, n: 2, swift: false }).took, JSON.stringify(slow));
+  }
 });
 
 test('a first session on a slow link: what was lost before its first cut is not cut for again, and a fresh picture goes out', async () => {

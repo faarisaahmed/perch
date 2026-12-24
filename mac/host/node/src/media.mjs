@@ -85,6 +85,7 @@ const UNSURE_OVER = 1.2, SURE_OVER = 1.25; // see unsure, noteTried
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
 const FIRST_ECHOES = 14;    // ... and at most this many
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
+const FIRST_EMPTY_MS = 200; // what a whole first picture left queueing is through by then (_judgeFirstWhole)
 const FIRST_LATE_MS = 30;   // later than the quickest by this much: packets are queueing
 export const PROOF_BYTES = 4096; // a picture smaller than this says nothing about the link
 // A whole new picture (another page or window: 300 KB at 1080p) sent at 2.5 times the bitrate takes 160 ms to leave at
@@ -1385,7 +1386,7 @@ export class MediaSender {
         this.echo(this.echoing.n);
         return;
       }
-      q.out.set(-++q.n, { from: f.sentFrom, bytes: f.bytes });
+      q.out.set(-++q.n, { from: f.sentFrom, bytes: f.bytes, sentAt: t, pace: this.pacer.whole(f) ? this.pacer._bytesPerMs(f) * 8 : 0 });
       this.echo(-q.n);
       return;
     }
@@ -1415,6 +1416,20 @@ export class MediaSender {
     Object.assign(s, { kbps: 0, notBefore: t + s.rest, rest: s.rest * 2 });
   }
 
+  // The picture a session starts with is mostly a whole one: the page after it needn't go slowly to find out again. How long
+  // an empty round trip takes isn't known yet, and the session's first echo takes 17-66 ms on real Windows whatever the link
+  // (24 December 2026): one back at once will do, and any other waits for one behind a later picture to say.
+  _judgeFirstWhole(q, e, t) {
+    if (!e.bytes) return;
+    const back = t - e.sentAt;
+    q.least = Math.min(q.least ?? Infinity, back);
+    if (e.pace) q.whole = { back, pace: e.pace, at: t };
+    const w = q.whole;
+    if (!w || !this.bitrate.unspent || w.back > q.rtts[0] + SWIFT_LATE_MS) return;
+    if (w.back > SWIFT_LATE_MS && (t - w.at < FIRST_EMPTY_MS || w.back > q.least + SWIFT_LATE_MS)) return;
+    this.swift.kbps = Math.max(this.swift.kbps, w.pace * 1.5);
+  }
+
   // With nothing remembered a session starts at the preset's bitrate, and on a slower link its buffer overflowed: 30-70%
   // of the first second lost, and the first cut only after it. An echo behind each of the first pictures says it sooner:
   // on a full link each comes back later than the one before, and the time between two is the time the link took for the
@@ -1431,6 +1446,7 @@ export class MediaSender {
     else if (e.bytes) q.first = q.rtts.length ? rate(rtt - q.rtts[0]) : Infinity;
     if (e.bytes) q.last = t;
     q.rtts.push(rtt);
+    this._judgeFirstWhole(q, e, t);
     const late = rtt - Math.min(...q.rtts), rtts = q.rtts.slice(-3);
     if (late < FIRST_LATE_MS || rtts.some((x, i) => i && x <= rtts[i - 1])) return;
     const two = q.rates.slice(-2), kbps = two.length === 2 ? Math.max(...two)
