@@ -431,10 +431,11 @@ test('pacer: when far behind it drops what is queued and asks for a keyframe', (
 
 // The seconds a busy screen takes from the preset's bitrate to three times it, with these round trips (ms, over and over),
 // and how many of its steps were a quarter up.
-function climb(rtts, { delivered = () => null, first = [] } = {}) {
+function climb(rtts, { delivered = () => null, first = [], shown = 0 } = {}) {
   const clock = fakeClock();
   const preset = { ...P.balanced, kbps: 10000, maxKbps: 30000 };
-  const b = new BitrateController({ preset, now: clock.now, sentKbps: () => b?.target ?? preset.kbps, deliveredKbps: delivered });
+  const b = new BitrateController({ preset, now: clock.now, sentKbps: () => b?.target ?? preset.kbps, deliveredKbps: delivered,
+    provenSince: () => shown });
   let leaps = 0;
   for (const ms of first) { clock.tick(1100); b.noteRtt(ms / 1000); }
   for (let i = 0; i < 60; i++) {
@@ -455,6 +456,15 @@ test('bitrate: on the home network a busy screen has what it needs in a few seco
   assert.ok(climb([2], { delivered: () => 1e6 }).s > 14, 'not over the relay');
   const filling = climb([18], { first: [2, 2, 2, 2] });
   assert.ok(filling.leaps <= 1, `short round trips from while the screen was still are forgotten after one step: ${filling.leaps}`);
+});
+
+test('bitrate: over the relay it climbs quickly only as far as pictures have been seen to get through', () => {
+  const relay = shown => climb([30], { delivered: () => 1e6, shown });
+  assert.deepEqual(relay(0), climb([30]), 'nothing seen: as carefully as ever');
+  assert.deepEqual(relay(10000), relay(0), 'nor when what was seen is no more than what is sent already');
+  assert.ok(relay(60000).s < 8, `seen to carry it all: ${relay(60000).s} s`);
+  const part = relay(20000); // 70% of it: 14 Mbit/s
+  assert.ok(part.leaps === 1 && part.s < relay(0).s && part.s > 10, `quickly to 14 Mbit/s, then as ever: ${part.leaps} leaps, ${part.s} s`);
 });
 
 test('bitrate: backs off on loss and on REMB, creeps up when clean, stays within the floor and the ceiling', () => {

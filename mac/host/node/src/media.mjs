@@ -181,6 +181,7 @@ const randomU16 = () => Math.floor(Math.random() * 65536);
 
 // --- bitrate control ---
 
+const SHOWN_FOR_MS = 3000, SHOWN_USE = 0.7; // see _raised
 // Round trips this short (seconds) are the home network's.
 const NEARBY_RTT = 0.008;
 
@@ -825,6 +826,9 @@ export class BitrateController {
     // bitrate is reached.)
     if (this.trying && (this.lastDecrease > this.lastIncrease || this.target >= this.preset.kbps)) this.trying = false;
     let next = this.target * (this.trying ? 1.1 : this.target < this.preset.kbps || this._nearby() ? 1.25 : 1.08);
+    // Over the relay: as fast, as far as pictures have just been seen to get through. That speed has the round trip in it, so
+    // it is never more than the link carries, and says little about a relay far away: there it climbs as before.
+    if (this.unspent && !this.trying) next = Math.max(next, Math.min(this.target * 1.25, this.provenSince(t - SHOWN_FOR_MS) * SHOWN_USE));
     if (quiet) next = Math.min(next, this.preset.kbps);
     // Near where the link last ran out: over the relay, or where it ran out twice at the same place, no further than
     // HOLD_AT of it while it is remembered; otherwise back quickly to 85% of that, then only 3% a second (a ceiling
