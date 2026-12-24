@@ -118,7 +118,7 @@ over `SHA-256("perch ws offer v1" ‖ sid ‖ "\n" ‖ url ‖ "\n" ‖ room ‖
 `cert` and `sig`, the first 16 bytes of `SHA-256(cert)` = pin, and a valid signature; without a pin (backup sign-in)
 the binding protects it, as below. A viewer that uses the relay answers `{t:"answer", sid, ws}` instead of `sdp`, with
 `ws` = `{"v":1, sid, eph}` (its own fresh key). `high: 1` beside it: this browser decodes H.264's High profile, in hardware
-if it does Baseline there.
+if it does Baseline there. `hevc: 1` beside that: and HEVC (Main, 8-bit) in hardware.
 
 The viewer uses the relay when the Mac offers one and its browser has WebCodecs `VideoDecoder`, and either its answer
 has no `srflx` or `relay` candidate although STUN servers were asked (UDP is blocked: WebRTC can't work), or a WebRTC
@@ -174,7 +174,9 @@ The Mac is the offerer. Its offer has:
   each `packetization-mode=1;level-asymmetry-allowed=1` with nack, nack pli and goog-remb. The Mac encodes whichever
   the viewer agreed to; one picture goes to every viewer, so High only while all of them agreed to it (a guest
   without it switches everyone to Baseline). Over the Worker relay there is no SDP: the viewer's answer
-  says `high: 1`, or it gets Baseline.
+  says `high: 1`, or it gets Baseline; with `hevc: 1` too it gets HEVC, also as Annex B with its parameter sets before
+  every keyframe, while every viewer takes it (a host that can't make it sends High, and the page reads the codec from the
+  picture itself). A browser that then can't decode it says `{t:"no-hevc"}` and gets H.264.
 - an audio transceiver, `sendrecv`, Opus 48 kHz stereo (`minptime=10;useinbandfec=1`): the Mac's sound out, and
   the viewer's microphone back when they turn it on (see `mic` below);
 - three data channels it creates, all JSON text: `control` (ordered, reliable), `input` (ordered, reliable: buttons,

@@ -478,7 +478,7 @@ export class Session {
       `${this.linkedAt ? `, up ${((this.linkedAt - this.createdAt) / 1000).toFixed(1)} s after the hello` : ''}`);
     // Which H.264 profile this viewer agreed to, known before the Mac is asked for a picture (over the Worker
     // relay, by the answer's high: 1).
-    this.videoProfile = this.peer.videoProfile === 'high' || this.relayHigh ? 'high' : 'baseline';
+    this.videoProfile = this.relayHevc ? 'hevc' : this.peer.videoProfile === 'high' || this.relayHigh ? 'high' : 'baseline';
     const info = this.guest ? this.hub.guestSignedIn(this) : this.hub.sessionSignedIn(this);
     this.quality = info.quality;
     this._presetRates();
@@ -777,6 +777,13 @@ export class Session {
         return this._seen(msg);
       case 'keyframe':
         this.media.askKeyframe('viewer asked');
+        return;
+      case 'no-hevc':
+        // Its browser said it decodes HEVC, and then didn't: H.264 for the rest of the session.
+        if (this.videoProfile !== 'hevc') return;
+        this.log?.info("the viewer can't decode HEVC after all: H.264 from now on");
+        this.videoProfile = this.relayHigh ? 'high' : 'baseline';
+        this.hub.profileChanged?.();
         return;
       case 'away': {
         // The viewer's page is out of sight (another app, another tab) or back. While away no picture goes to it,

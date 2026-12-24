@@ -197,8 +197,13 @@ test('signing in again over the relay: the pinned Mac’s signed offer, passkey,
   await assertPlaying(page);
   assert.equal(await page.eval(`window.__perch.conn.via`), 'relay');
   assert.equal((await app.call('state')).session?.transport, 'relay');
-  // Chrome said it decodes H.264's High profile, so that is what the Mac was asked to make.
-  assert.equal(app.commands.findLast(c => c.c === 'capture' && c.on)?.profile, 'high');
+  // Chrome said it decodes H.264's High profile (and HEVC, where it has it in hardware), so that is what the Mac was asked to make.
+  const profile = () => app.commands.findLast(c => c.c === 'capture' && c.on)?.profile;
+  const hevc = await page.eval(`VideoDecoder.isConfigSupported({ codec: 'hev1.1.6.L150.B0', codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' }).then(r => r.supported === true, () => false)`);
+  assert.equal(profile(), hevc ? 'hevc' : 'high');
+  // Had it then failed on HEVC, it would get High.
+  await page.eval(`window.__perch.conn.media.onNoHevc()`);
+  await app.waitFor(() => profile() === 'high', { what: 'High instead of HEVC' });
   // Changing the quality goes over the relay's control channel and reaches the Mac.
   await page.eval(`window.__perch.conn.send({ t: 'quality', preset: 'smooth' })`);
   await app.waitFor(() => app.commands.some(c => c.c === 'capture' && c.kbps <= 4000), { what: 'smooth quality at the Mac' });

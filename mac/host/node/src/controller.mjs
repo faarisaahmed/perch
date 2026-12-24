@@ -504,7 +504,7 @@ export class Controller {
       ...(session.window ? { window: session.window } : {}),
       ...(maxQp ? { maxQp } : {}),
       speakers: this._speakers(), stream: this.store.settings.streamVolume,
-      // One picture goes to every viewer: High only when all of them agreed to it.
+      // One picture goes to every viewer: HEVC or High only when all of them agreed to it.
       profile: (this.lastProfile = this._captureProfile()),
     });
   }
@@ -525,7 +525,8 @@ export class Controller {
 
   _captureProfile() {
     const viewers = [this.active, ...this.guests].filter(s => s?.signedIn);
-    return viewers.length && viewers.every(s => s.videoProfile === 'high') ? 'high' : 'baseline';
+    if (viewers.length && viewers.every(s => s.videoProfile === 'hevc')) return 'hevc';
+    return viewers.length && viewers.every(s => s.videoProfile === 'high' || s.videoProfile === 'hevc') ? 'high' : 'baseline';
   }
 
   listWindows(session) {
@@ -655,6 +656,11 @@ export class Controller {
 
   bitrate(session, kbps) {
     if (session === this.leader) this.app.command('bitrate', { kbps });
+  }
+
+  // A viewer's browser took HEVC and then couldn't decode it (session.mjs 'no-hevc').
+  profileChanged() {
+    if (this.captureOn && this.leader && this._captureProfile() !== this.lastProfile) this._sendCapture(this.leader);
   }
 
   // Sharp's detail cap moved with the link (session.mjs QP_MIN_FPS): on the running encoder, without a keyframe (51:

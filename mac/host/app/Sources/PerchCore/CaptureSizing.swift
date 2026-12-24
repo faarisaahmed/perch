@@ -11,6 +11,8 @@ public struct CaptureRequest: Equatable {
     public var window: UInt32?
     /// H.264 Constrained High (every viewer's browser agreed to it) rather than Constrained Baseline.
     public var high: Bool = false
+    /// HEVC (every viewer decodes it in hardware, over the relay); High where this Mac can't make it.
+    public var hevc: Bool = false
     /// The coarsest quantiser the encoder may use (detail first: it drops frames instead), or nil for no limit.
     public var maxQP: Int?
 
@@ -29,6 +31,7 @@ public struct CaptureRequest: Equatable {
         audio = JSONValue.bool(c["audio"]) ?? true
         window = JSONValue.number(c["window"]).flatMap { $0 >= 1 && $0 <= Double(UInt32.max) ? UInt32($0) : nil }
         high = JSONValue.string(c["profile"]) == "high"
+        hevc = JSONValue.string(c["profile"]) == "hevc"
         maxQP = JSONValue.int(c["maxQp"]).map(CaptureSizing.clampQP)
     }
 }

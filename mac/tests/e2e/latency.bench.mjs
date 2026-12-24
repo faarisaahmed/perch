@@ -33,7 +33,8 @@
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
 // PERCH_BENCH_LOG=<path> keeps the app's and host's whole log.
-// PERCH_BENCH_BASELINE=1 (with PERCH_BENCH_RELAY): a browser without H.264's High profile, to compare the two.
+// PERCH_BENCH_HIGH=1, PERCH_BENCH_BASELINE=1 (with PERCH_BENCH_RELAY): a browser without HEVC, or without H.264's High
+// profile either, to compare them.
 // PERCH_BENCH_SHOTS=1 also reads the time off screenshots: "to the screen" is only Chrome's guess (it has no screen here).
 // PERCH_BENCH_RELAYTRACE=1 (with PERCH_BENCH_RELAY): over the relay, the page's own share: a frame's arrival to the
 // decoder's picture, that to its painting, and the gap between arrivals.
@@ -471,8 +472,9 @@ try {
   // The tab first, with a note of when each screen shows (in the page's own time, from the navigation's start), then
   // the pairing link: the time to the pairing screen, measured in the page, not by polling for it.
   const page = await openPage(stack, `${stack.base}privacy.html`, { name: 'bench', ...(SCALE ? { view: { width: 1280, height: 800, scale: SCALE } } : {}) });
-  if (process.env.PERCH_BENCH_BASELINE) await page.s.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (globalThis.VideoDecoder) {
-    const can = VideoDecoder.isConfigSupported.bind(VideoDecoder); VideoDecoder.isConfigSupported = async c => c.codec.startsWith('avc1.64') ? { supported: false } : can(c); }` });
+  const without = process.env.PERCH_BENCH_BASELINE ? ['avc1.64', 'hev1'] : process.env.PERCH_BENCH_HIGH ? ['hev1'] : null;
+  if (without) await page.s.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (globalThis.VideoDecoder) {
+    const can = VideoDecoder.isConfigSupported.bind(VideoDecoder); VideoDecoder.isConfigSupported = async c => ${JSON.stringify(without)}.some(x => c.codec.startsWith(x)) ? { supported: false } : can(c); }` });
   await page.s.send('Page.addScriptToEvaluateOnNewDocument', { source: `document.addEventListener('DOMContentLoaded', () => {
     window.__screens = {}; const main = document.getElementById('main'); new MutationObserver(() => {
       const s = [...main.querySelectorAll(':scope > .screen')].find(x => !x.hidden); if (s) window.__screens[s.id.slice(2)] ??= performance.now(); })
@@ -544,6 +546,7 @@ try {
       console.log(`          relay in the page (median/p95 ms): ${rt}`);
     }
     if (r.shots) console.log(`          age of the picture in 12 screenshots (when asked for..when done, ms): ${r.shots.map(x => x.map(Math.round).join('..')).join('  ')}`);
+    if (RELAY) console.log(`          codec: ${await page.eval('window.__perch.conn.media?.codec')}`);
     console.log(`          CPU while measuring: app ${r.cpu.app.toFixed(0)}%, host ${r.cpu.host.toFixed(0)}% (of one core)`);
     if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES) console.log(`          each second (kbit/s@height): ${r.series.join(' ')}`);
     if (process.env.PERCH_TEST_NETEM || process.env.PERCH_BENCH_SERIES || RELAY) {

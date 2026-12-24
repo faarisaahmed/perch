@@ -250,6 +250,9 @@ export class Signaling {
     entry.session.soundWithVideo = msg.av === 1;
     // And decodes H.264's High profile (WebRTC agrees on that by itself, in the SDP).
     entry.session.relayHigh = !!relay && msg.high === 1;
+    // And HEVC, which only the relay can carry to a browser (WebRTC's codecs here are H.264). Only beside High, which a
+    // Mac that can't make HEVC sends instead.
+    entry.session.relayHevc = entry.session.relayHigh && msg.hevc === 1;
     try {
       if (relay) await entry.session.answerRelay(msg.ws, (keys, text) => this.hub.relayPeer(entry.session, keys, text));
       else await entry.session.answer(msg.sdp);

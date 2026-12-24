@@ -254,8 +254,9 @@ test('with the Worker relay offered, a direct answer is logged with the viewer\'
   assert.ok(lines.some(l => l === `answer ${h.sid.slice(0, 6)}: direct (viewer addresses: host 1, STUN 1 (IPv4), TURN 0; this Mac can be reached by none)`), lines.join('\n'));
 });
 
-test('over the relay, a viewer that says so gets the High profile; a direct answer never by this', async () => {
-  for (const [answer, want] of [[{ ws: 'w', high: 1 }, true], [{ ws: 'w' }, false], [{ sdp: 'v=0\r\n', high: 1 }, false]]) {
+test('over the relay, a viewer that says so gets the High profile, or HEVC; a direct answer never by this', async () => {
+  for (const [answer, want] of [[{ ws: 'w', high: 1 }, [true, false]], [{ ws: 'w' }, [false, false]],
+    [{ ws: 'w', high: 1, hevc: 1 }, [true, true]], [{ ws: 'w', hevc: 1 }, [false, false]], [{ sdp: 'v=0\r\n', high: 1, hevc: 1 }, [false, false]]]) {
     const sessions = [];
     const rv = new FakeRendezvous();
     const sig = new Signaling({ rendezvous: rv, now: () => 1_000_000, hub: {
@@ -267,7 +268,7 @@ test('over the relay, a viewer that says so gets the High profile; a direct answ
     const topic = await hostTopic(hostId), h = hello();
     await rv.deliver(topic, h);
     await rv.deliver(topic, { t: 'answer', sid: h.sid, ...answer });
-    assert.equal(sessions[0].relayHigh, want, JSON.stringify(answer));
+    assert.deepEqual([sessions[0].relayHigh, sessions[0].relayHevc], want, JSON.stringify(answer));
   }
 });
 

@@ -1365,6 +1365,26 @@ test('H.264 profile: Constrained High when the viewer agrees to it, Baseline oth
   assert.equal(back.profile, 'baseline');
 });
 
+test('HEVC only while every viewer takes it; High, then Baseline, for the ones that do not', async () => {
+  const { Controller } = await import('../src/controller.mjs');
+  const P = Controller.prototype, sent = [];
+  const v = videoProfile => ({ signedIn: true, videoProfile });
+  const pick = (active, ...guests) => P._captureProfile.call({ active, guests: new Set(guests) });
+  assert.equal(pick(v('hevc')), 'hevc');
+  assert.equal(pick(v('hevc'), v('hevc')), 'hevc');
+  assert.equal(pick(v('hevc'), v('high')), 'high');
+  assert.equal(pick(v('hevc'), v('high'), v('baseline')), 'baseline');
+  assert.equal(pick(null), 'baseline');
+  // The viewer's browser fails on it: High from then on, and only one new capture for it.
+  const hub = { captureOn: true, lastProfile: 'hevc', guests: new Set(), _captureProfile: P._captureProfile,
+    _sendCapture() { this.lastProfile = this._captureProfile(); sent.push(this.lastProfile); }, profileChanged: P.profileChanged };
+  const viewer = hub.active = hub.leader = v('hevc');
+  viewer.videoProfile = 'high';
+  hub.profileChanged();
+  hub.profileChanged();
+  assert.deepEqual(sent, ['high']);
+});
+
 test('Sharp keeps its picture size on a slow link; the other presets step down', () => {
   // The size logic alone, on a stand-in for a session: a link carrying 400 kbit/s, read twice (two status periods).
   const sizeFor = (quality) => {

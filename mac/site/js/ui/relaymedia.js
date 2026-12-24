@@ -47,10 +47,23 @@ export function relayMediaSupported() {
 // same picture. WebRTC agrees on it by itself; over the relay the answer says so (high: 1). Not where only Baseline would be
 // decoded in hardware. Asked once a page; false when in doubt.
 const HIGH = 'avc1.640c33', BASELINE = 'avc1.42c033';
-let highAsked = null;
+let highAsked = null, hevcAsked = null;
 export function highProfileSupported(Decoder = globalThis.VideoDecoder) {
   if (Decoder !== globalThis.VideoDecoder) return askHigh(Decoder);
   return highAsked ??= askHigh(Decoder);
+}
+// HEVC, better still on a slow link: only in hardware (in software it would cost a phone or a small laptop more than it brings),
+// and not in a browser where it was tried and failed (NO_HEVC, kept for a month: a browser's update may bring it).
+const HEVC = 'hev1.1.6.L150.B0', NO_HEVC = 'perch.nohevc', NO_HEVC_MS = 30 * 86400000, HEVC_SILENT_MS = 2000, HEVC_SILENT_FRAMES = 30;
+export function hevcSupported(Decoder = globalThis.VideoDecoder) {
+  if (Decoder !== globalThis.VideoDecoder) return askHevc(Decoder);
+  return hevcAsked ??= askHevc(Decoder);
+}
+async function askHevc(Decoder) {
+  try {
+    if (Date.now() - Number(globalThis.localStorage?.getItem(NO_HEVC) ?? 0) < NO_HEVC_MS) return false;
+    return (await Decoder.isConfigSupported({ codec: HEVC, codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' })).supported === true;
+  } catch { return false; }
 }
 async function askHigh(Decoder) {
   const can = async (codec, more = {}) => (await Decoder.isConfigSupported({ codec, codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true, ...more })).supported === true;
@@ -61,7 +74,7 @@ async function askHigh(Decoder) {
   } catch { return false; }
 }
 
-// "avc1.PPCCLL" from the SPS in an Annex-B access unit, or null when it has none.
+// "avc1.PPCCLL" (or "hev1...", ISO/IEC 14496-15 annex E) from the SPS in an Annex-B access unit, or null when it has none.
 export function codecFromAnnexB(data) {
   for (let i = 0; i + 4 < data.length; i++) {
     if (data[i] !== 0 || data[i + 1] !== 0) continue;
@@ -69,6 +82,7 @@ export function codecFromAnnexB(data) {
     if (data[i + 2] === 1) at = i + 3;
     else if (data[i + 2] === 0 && data[i + 3] === 1) at = i + 4;
     else continue;
+    if (data[at] === 0x42 && data[at + 1] === 1) return hevcCodec(data.subarray(at + 2, at + 40));
     if (at + 3 < data.length && (data[at] & 0x1f) === 7) {
       const hex = b => b.toString(16).padStart(2, '0');
       return `avc1.${hex(data[at + 1])}${hex(data[at + 2])}${hex(data[at + 3])}`;
@@ -76,6 +90,19 @@ export function codecFromAnnexB(data) {
     i = at - 1;
   }
   return null;
+}
+
+// From an HEVC SPS after its two header bytes: the ids, then the general profile, tier and level.
+function hevcCodec(sps) {
+  const b = [];
+  for (let i = 0; i < sps.length && b.length < 13; i++) if (!(sps[i] === 3 && i > 1 && !sps[i - 1] && !sps[i - 2])) b.push(sps[i]);
+  if (b.length < 13) return null;
+  let compat = 0;
+  for (let i = 0; i < 32; i++) if (b[2 + (i >> 3)] >> (7 - (i & 7)) & 1) compat += 2 ** i; // (the other way round)
+  const more = b.slice(6, 12);
+  while (more.length && !more.at(-1)) more.pop();
+  return ['hev1', ['', 'A', 'B', 'C'][b[1] >> 6] + (b[1] & 31), compat.toString(16).toUpperCase(), (b[1] & 32 ? 'H' : 'L') + b[12],
+    ...more.map(x => x.toString(16).toUpperCase())].join('.');
 }
 
 // A shorter version of one packet's sound (`planes`, one Float32Array a channel), the way Chrome's own WebRTC player catches
@@ -109,9 +136,10 @@ export function shorten(planes, rate) {
 }
 
 export class RelayMedia {
-  constructor({ log = () => {}, onKeyframeNeeded = () => {} } = {}) {
+  constructor({ log = () => {}, onKeyframeNeeded = () => {}, onNoHevc = () => {} } = {}) {
     this.log = log;
     this.onKeyframeNeeded = onKeyframeNeeded;
+    this.onNoHevc = onNoHevc;
     this.canvas = document.createElement('canvas');
     this.canvas.width = 16;
     this.canvas.height = 16;
@@ -228,10 +256,14 @@ export class RelayMedia {
       this._askKeyframe(true);
       return;
     }
+    // (Nothing said and nothing shown either: some decoders fail like that.)
+    if (this.hevcSince && this.stats.decoded === this.hevcShown && ++this.hevcFed > HEVC_SILENT_FRAMES
+        && performance.now() - this.hevcSince > HEVC_SILENT_MS) { this.hevcSince = 0; this._noHevc(); }
     try {
       this.decoder.decode(new EncodedVideoChunk({ type: keyframe ? 'key' : 'delta', timestamp: ptsUs, data }));
     } catch (e) {
       this.log(`relay video: ${e.message}`);
+      this._hevcFailed(e);
       this._reset();
     }
   }
@@ -261,12 +293,29 @@ export class RelayMedia {
   _configure(codec) {
     try { if (this.decoder && this.decoder.state !== 'closed') this.decoder.close(); } catch {}
     this.codec = codec;
+    this.hevcSince = codec.startsWith('hev1') ? performance.now() : 0;
+    this.hevcShown = this.stats.decoded;
+    this.hevcFed = 0;
     this.decoder = new VideoDecoder({
       output: frame => this._draw(frame),
-      error: e => { this.log(`relay video decoder: ${e.message}`); this._reset(); },
+      error: e => { this.log(`relay video decoder: ${e.message}`); this._hevcFailed(e); this._reset(); },
     });
     // No description: the access units are Annex B, as the Mac sends them.
     this.decoder.configure({ codec, optimizeForLatency: true });
+  }
+
+  // HEVC the browser said it takes, and then failed on: the computer is told, once, and sends H.264 (session.mjs 'no-hevc').
+  _noHevc() {
+    if (this.closed || !this.codec?.startsWith('hev1') || this.noHevc) return;
+    this.noHevc = this.onNoHevc() !== false;
+  }
+
+  // An error from the decoder. One that had been showing pictures only starts again (a hiccup, or Chrome taking a hidden
+  // page's decoder back: QuotaExceededError); one that never showed any is remembered for the next visits too.
+  _hevcFailed(e) {
+    if (!this.codec?.startsWith('hev1') || e?.name === 'QuotaExceededError' || this.stats.decoded !== this.hevcShown) return;
+    if (!this.stats.decoded) try { localStorage.setItem(NO_HEVC, String(Date.now())); } catch {}
+    this._noHevc();
   }
 
   _reset() {

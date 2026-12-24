@@ -287,6 +287,13 @@ test('acks: the newest frame and how long it waited, and an older 8-byte ack rea
   assert.equal(W.readAck(new Uint8Array(3)), null);
 });
 
+test('the HEVC codec string comes from the SPS, emulation bytes and all', () => {
+  const sps = '420103016000000300b000000300000300780000a003c0801107cb'.match(/../g).map(x => parseInt(x, 16));
+  const au = Uint8Array.from([0, 0, 0, 1, 0x40, 1, 0x0c, 3, 0xff, 0xff, 0, 0, 0, 1, ...sps, 0, 0, 0, 1, 0x26, 1, 5]);
+  assert.equal(codecFromAnnexB(au), 'hev1.1.6.L120.B0');
+  assert.equal(codecFromAnnexB(Uint8Array.from([0, 0, 0, 1, 0x02, 1, 0xd0])), null);
+});
+
 test('the H.264 codec string comes from the SPS', () => {
   const au = Uint8Array.from([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x28, 0xff, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 1, 0x65, 0x88]);
   assert.equal(codecFromAnnexB(au), 'avc1.42e028');

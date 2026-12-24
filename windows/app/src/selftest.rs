@@ -64,6 +64,28 @@ pub fn run() -> i32 {
         }
         Ok(format!("convert {:.1} ms, encode {:.1} ms a frame", tc * 1000.0 / 30.0, te * 1000.0 / 30.0))
     })());
+    // Reported, not judged: what the High profile costs this PC over Baseline, on fine detail that slides (many bits: where
+    // CABAC takes the most time) after a first picture that is big. In turns, so that a busy moment falls on both.
+    check("1080p encode, Baseline and High", (|| {
+        let (w, h) = (1920usize, 1080usize);
+        let mut encoders = [H264::for_viewers(w, h, 60, 6000, None, false)?, H264::for_viewers(w, h, 60, 6000, None, true)?];
+        let (mut first, mut later, mut bytes) = ([0f64; 2], [0f64; 2], [0usize; 2]);
+        let mut pic = I420::new(w, h);
+        for i in 0..40usize {
+            for r in 0..h { for c in 0..w {
+                pic.y[r * w + c] = 40 + (((((c + i * 3) / 5).wrapping_mul(7919) ^ ((r + i * 2) / 7).wrapping_mul(6101)).wrapping_mul(2654435761) >> 11) % 90) as u8;
+            } }
+            for (k, e) in encoders.iter_mut().enumerate() {
+                let t = std::time::Instant::now();
+                let out = e.encode(&pic, i == 0, (i * 16) as u64)?;
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                if i == 0 { first[k] = ms } else { later[k] += ms / 39.0 }
+                bytes[k] += out.map_or(0, |f| f.annex_b.len());
+            }
+        }
+        Ok(format!("first picture {:.1} and {:.1} ms, later ones {:.1} and {:.1} ms, {} and {} KB in all",
+            first[0], first[1], later[0], later[1], bytes[0] / 1000, bytes[1] / 1000))
+    })());
     check("Opus encoder", (|| {
         let mut p = AudioPipeline::new()?;
         let mut n = 0;

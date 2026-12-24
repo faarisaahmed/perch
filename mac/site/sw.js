@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '0a3fe01fa722c972',
+    'version': '3df06b0ada0b25b6',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -29,7 +29,7 @@ const PAGES = {
       'js/ui/prefs.js': '4efc0921c640581e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '088cb3159ff28633',
-      'js/ui/connection.js': '3c06b124641af7ca',
+      'js/ui/connection.js': 'c096e9cd8dd3127b',
       'js/ui/nearby.js': '5fe2dd63d3a473e1',
       'js/ui/signin.js': '8cf3e8226bb9898b',
       'js/ui/screens.js': '72df2b93f63866f8',
@@ -47,7 +47,7 @@ const PAGES = {
       'js/shared/cipher.js': 'fd8d8723d7950af1',
       'js/shared/proto.js': 'ab48d9418b706c62',
       'js/shared/relay.js': '96664e385e30aa91',
-      'js/ui/relaymedia.js': '46fbb4dcbe35143e',
+      'js/ui/relaymedia.js': 'e6a78442780a0e3e',
       'js/ui/rtcwarm.js': '7d61b63a93dfc8bc',
       'js/ui/deadpath.js': '68f926c7895e77a0',
       'js/shared/route.js': 'c3be82b2747bf4e7',

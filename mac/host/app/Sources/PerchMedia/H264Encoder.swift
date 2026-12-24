@@ -7,6 +7,9 @@
 //  * Constrained High (profile-level-id 640c1f) when every viewer agreed to it: on a scrolling screen at 60 frames a
 //    second it measured 1.1 dB sharper with 20% fewer bits than Constrained Baseline (CABAC and 8x8 transforms; no
 //    B-frames, so no extra delay). Otherwise Constrained Baseline (42e01f), which every browser decodes.
+//  * HEVC when every viewer decodes it in hardware and comes by the relay (WebRTC there is H.264 only): scrolling text,
+//    1080p at 60 on an M5, December 2026: at 800 kbit/s 35.8 dB against High's 32.2, at 1500 44.3 against 39.0, at 3000
+//    50.5 against 49.3 with 21% fewer bits; as quick to encode. A Mac without it makes High.
 //  * Bitrate is controlled only through AverageBitRate (DataRateLimits is accepted but does nothing in this mode;
 //    AverageBitRate = 0 breaks the encoder). MaxAllowedFrameQP 51 lets it go blurry instead of stalling on
 //    complex content. A lower cap (the Sharp preset) is honoured: measured on scrolling text, cap 30 keeps 30 fps at
@@ -23,7 +26,7 @@ public struct EncodedFrame {
     public let annexB: Data
     public let ptsMicros: UInt64
     public let isKeyframe: Bool
-    /// NAL unit types in order (7 SPS, 8 PPS, 5 IDR slice, 1 other slice, 6 SEI).
+    /// NAL unit types in order (7 SPS, 8 PPS, 5 IDR slice, 1 other slice, 6 SEI; HEVC: 32 VPS, 33 SPS, 34 PPS, 19 or 20 IDR).
     public let nalTypes: [UInt8]
 }
 
@@ -44,6 +47,7 @@ public final class H264Encoder {
     public let width: Int
     public let height: Int
     public private(set) var profile: String?
+    public private(set) var hevc = false
     /// False when this Mac has no low-latency encoder and the ordinary one is used instead.
     public private(set) var lowLatency = true
     /// Called on a VideoToolbox thread for each encoded frame.
@@ -58,15 +62,32 @@ public final class H264Encoder {
     public static let noQPCap = 51
 
     /// `maxQP`: the coarsest quantiser allowed (nil: none), so rate control drops frames instead of blurring.
-    public init(width: Int, height: Int, fps: Int, bitsPerSecond: Int, high: Bool = false, maxQP: Int? = nil) throws {
+    public init(width: Int, height: Int, fps: Int, bitsPerSecond: Int, high: Bool = false, hevc: Bool = false, maxQP: Int? = nil) throws {
         self.width = width
         self.height = height
         let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
         var s: VTCompressionSession?
-        var st = VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
+        var st: OSStatus = noErr
+        if hevc {
+            // Low-latency or not at all: only such an encoder keeps to the bitrate (an older Mac's makes High instead).
+            st = VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
+                                            codecType: kCMVideoCodecType_HEVC, encoderSpecification: spec,
+                                            imageBufferAttributes: nil, compressedDataAllocator: nil,
+                                            outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+            if st == noErr, let made = s, VTSessionSetProperty(made, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main_AutoLevel) == noErr {
+                self.hevc = true
+                profile = kVTProfileLevel_HEVC_Main_AutoLevel as String
+            } else {
+                if let made = s { VTCompressionSessionInvalidate(made) }
+                s = nil
+            }
+        }
+        if s == nil {
+            st = VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: Int32(width), height: Int32(height),
                                             codecType: kCMVideoCodecType_H264, encoderSpecification: spec,
                                             imageBufferAttributes: nil, compressedDataAllocator: nil,
                                             outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+        }
         if st != noErr || s == nil {
             // Some Macs (older Intel ones, virtual machines) have no low-latency encoder: use the ordinary one. It
             // treats the bitrate as a softer target, which the pacer and bitrate control already allow for.
@@ -79,8 +100,8 @@ public final class H264Encoder {
         guard st == noErr, let session = s else { throw H264EncoderError.createFailed(st) }
         self.session = session
 
-        let wanted = high ? [kVTProfileLevel_H264_ConstrainedHigh_AutoLevel] : []
-        for p in wanted + [kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel, kVTProfileLevel_H264_Baseline_AutoLevel] {
+        let wanted = high || hevc ? [kVTProfileLevel_H264_ConstrainedHigh_AutoLevel] : []
+        for p in self.hevc ? [] : wanted + [kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel, kVTProfileLevel_H264_Baseline_AutoLevel] {
             if VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: p) == noErr {
                 profile = p as String
                 break
@@ -199,19 +220,18 @@ public enum AnnexB {
         return !((first[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false)
     }
 
+    public static func isHEVC(_ fd: CMFormatDescription) -> Bool { CMFormatDescriptionGetMediaSubType(fd) == kCMVideoCodecType_HEVC }
+
     public static func parameterSets(_ fd: CMFormatDescription) -> (sets: [Data], nalLengthSize: Int) {
         var count = 0
         var nalLen: Int32 = 4
-        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, parameterSetIndex: 0, parameterSetPointerOut: nil,
-                                                           parameterSetSizeOut: nil, parameterSetCountOut: &count,
-                                                           nalUnitHeaderLengthOut: &nalLen)
+        let get = isHEVC(fd) ? CMVideoFormatDescriptionGetHEVCParameterSetAtIndex : CMVideoFormatDescriptionGetH264ParameterSetAtIndex
+        _ = get(fd, 0, nil, nil, &count, &nalLen)
         var sets: [Data] = []
         for i in 0..<count {
             var p: UnsafePointer<UInt8>?
             var size = 0
-            if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, parameterSetIndex: i, parameterSetPointerOut: &p,
-                                                                  parameterSetSizeOut: &size, parameterSetCountOut: nil,
-                                                                  nalUnitHeaderLengthOut: nil) == noErr, let p {
+            if get(fd, i, &p, &size, nil, nil) == noErr, let p {
                 sets.append(Data(bytes: p, count: size))
             }
         }
@@ -228,17 +248,20 @@ public enum AnnexB {
             CMBlockBufferCopyDataBytes(bb, atOffset: 0, dataLength: total, destination: $0.baseAddress!)
         }
         guard copied == kCMBlockBufferNoErr else { return nil }
-        return fromAVCC(avcc, parameterSets: key ? sets : [], nalLengthSize: nalLengthSize, isKeyframe: key, ptsMicros: ptsMicros)
+        return fromAVCC(avcc, parameterSets: key ? sets : [], nalLengthSize: nalLengthSize, isKeyframe: key, ptsMicros: ptsMicros,
+                        hevc: isHEVC(fd))
     }
 
     /// The conversion itself, separate from CoreMedia so the self-test can feed it hand-made input.
     public static func fromAVCC(_ avcc: Data, parameterSets: [Data], nalLengthSize: Int, isKeyframe key: Bool,
-                                ptsMicros: UInt64) -> EncodedFrame {
+                                ptsMicros: UInt64, hevc: Bool = false) -> EncodedFrame {
+        let type = { (b: UInt8) -> UInt8 in hevc ? (b >> 1) & 0x3f : b & 0x1f }
+        let delimiter: UInt8 = hevc ? 35 : 9, sets: ClosedRange<UInt8> = hevc ? 32...34 : 7...8
         var out = Data(capacity: avcc.count + 64)
         var types: [UInt8] = []
         for ps in parameterSets {
             out.append(contentsOf: startCode); out.append(ps)
-            if let b = ps.first { types.append(b & 0x1f) }
+            if let b = ps.first { types.append(type(b)) }
         }
         avcc.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             let p = raw.bindMemory(to: UInt8.self)
@@ -248,9 +271,9 @@ public enum AnnexB {
                 for i in 0..<nalLengthSize { len = (len << 8) | Int(p[off + i]) }
                 off += nalLengthSize
                 guard len > 0, off + len <= p.count else { break }
-                let nalType = p[off] & 0x1f
+                let nalType = type(p[off])
                 // Access unit delimiters are useless here, and in-band SPS/PPS would duplicate the ones put in front.
-                if nalType == 9 || (key && (nalType == 7 || nalType == 8)) { off += len; continue }
+                if nalType == delimiter || (key && sets.contains(nalType)) { off += len; continue }
                 types.append(nalType)
                 out.append(contentsOf: startCode)
                 out.append(UnsafeBufferPointer(rebasing: p[off..<(off + len)]))

@@ -165,11 +165,11 @@ final class CaptureSession: @unchecked Sendable {
     static let sharpenForMicros: UInt64 = 1_500_000
     static let sharpenEveryMicros: UInt64 = 120_000
 
-    /// "high" or "baseline": what the encoder actually makes (it may not have accepted High). Kept apart from the
+    /// "hevc", "high" or "baseline": what the encoder actually makes (it may not have accepted High). Kept apart from the
     /// encoder, so reporting it never waits for the video queue.
     var profileName: String { whereLock.withLock { shownProfile } }
     private var shownProfile = "baseline"
-    private static func name(_ e: H264Encoder) -> String { e.profile?.contains("High") == true ? "high" : "baseline" }
+    private static func name(_ e: H264Encoder) -> String { e.hevc ? "hevc" : e.profile?.contains("High") == true ? "high" : "baseline" }
 
     /// The encoded size for the whole display, or for the part of it in `region`.
     static func outputSize(display: DisplayInfo, region: CGRect?, maxEdge: Int) -> (width: Int, height: Int) {
@@ -197,7 +197,7 @@ final class CaptureSession: @unchecked Sendable {
         sourceWidth = size.width
         sourceHeight = size.height
         sourceFPS = ScreenCapturer.changesHang ? max(ScreenCapturer.fullRate, request.fps) : request.fps
-        encoder = try H264Encoder(width: width, height: height, fps: request.fps, bitsPerSecond: request.kbps * 1000, high: request.high,
+        encoder = try H264Encoder(width: width, height: height, fps: request.fps, bitsPerSecond: request.kbps * 1000, high: request.high, hevc: request.hevc,
                                   maxQP: request.maxQP)
         shownProfile = Self.name(encoder)
         // The encoder's slow first frame (~220 ms) is paid on the video queue while ScreenCaptureKit starts, not
@@ -286,7 +286,7 @@ final class CaptureSession: @unchecked Sendable {
         }
         let fixed = ScreenCapturer.changesHang
         if fixed && !adapts { throw NoAnswer(what: "a change it can't make: it lost track of the capture", seconds: 0) }
-        let fresh = try H264Encoder(width: w, height: h, fps: rate, bitsPerSecond: kbps * 1000, high: request.high, maxQP: maxQP)
+        let fresh = try H264Encoder(width: w, height: h, fps: rate, bitsPerSecond: kbps * 1000, high: request.high, hevc: request.hevc, maxQP: maxQP)
         fresh.warmUp(ptsMicros: hostMicros())
         wire(fresh)
         videoQueue.sync {
@@ -763,7 +763,7 @@ public final class CaptureController: @unchecked Sendable {
         }
         let size = CaptureSession.outputSize(display: display, region: region, maxEdge: request.maxEdge)
         if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id, cur.width == size.width, cur.height == size.height,
-           cur.region == region, cur.request.fps == request.fps, cur.request.audio == request.audio, cur.request.high == request.high {
+           cur.region == region, cur.request.fps == request.fps, cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc {
             // Same picture: keep the stream running, take the new bitrate (and detail cap), and send a keyframe so
             // whoever asked can start at once.
             cur.setBitrate(kbps: request.kbps)
@@ -776,7 +776,7 @@ public final class CaptureController: @unchecked Sendable {
             return
         }
         if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id,
-           cur.request.audio == request.audio, cur.request.high == request.high {
+           cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc {
             // Same display, new size or frame rate (the viewer's window changed, or the link got faster or slower):
             // a new encoder on the running stream, so the sound carries on.
             do {

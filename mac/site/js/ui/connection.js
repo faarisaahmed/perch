@@ -17,7 +17,7 @@
 import { cleanIceServers, hasRelay } from '../shared/relay.js';
 import { readOffer, makeAnswer, newEcdh, sessionKeys, roomUrl, Channel as RelayCipher, T as RELAY_T, readVideo, readAudio,
   fromUtf8, ackPayload } from '../shared/wsrelay.js';
-import { RelayMedia, relayMediaSupported, highProfileSupported } from './relaymedia.js';
+import { RelayMedia, relayMediaSupported, highProfileSupported, hevcSupported } from './relaymedia.js';
 import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
@@ -223,7 +223,7 @@ export class Connection {
     // A hello only reaches the Mac through services both sides are connected to: it goes now through those already
     // connected, and to the slower ones as they connect, until the Mac answers (waiting for all of them first cost
     // two and a half seconds whenever one never answered).
-    if (relayMediaSupported()) highProfileSupported(); // asked now, so that an answer by the relay needn't wait for it
+    if (relayMediaSupported()) highProfileSupported(), hevcSupported(); // asked now, so that an answer by the relay needn't wait for it
     await this.rdv.send(topic, key, {
       t: 'hello', sid: this.sid, pv: PROTO, route, label: this.label,
       ...(this.pairId ? { pairId: toB64url(this.pairId) } : {}),
@@ -291,8 +291,9 @@ export class Connection {
     }
     // view: 1 says this page reports its screen size the moment it is signed in, so the first picture may wait for it.
     // high: 1: this browser takes H.264's High profile over the relay too (over WebRTC the two agree on it themselves).
-    const high = this.via === 'relay' && await highProfileSupported();
-    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(high ? { high: 1 } : {}), ...(this.relayWhy ? { why: this.relayWhy } : {}) }
+    // hevc: 1: and HEVC, which WebRTC can't have.
+    const [high, hevc] = this.via === 'relay' ? await Promise.all([highProfileSupported(), hevcSupported()]) : [];
+    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(high ? { high: 1 } : {}), ...(hevc ? { hevc: 1 } : {}), ...(this.relayWhy ? { why: this.relayWhy } : {}) }
       : { t: 'answer', sid: this.sid, sdp: this.answerSdp, view: 1 });
     this._answeredOn = { topic, key };
     this._answeredAt = Date.now();
@@ -523,7 +524,8 @@ export class Connection {
     this.relayUrl = roomUrl(offer.url, offer.room, 'viewer');
     // One-tap sign-in is tied to a WebRTC certificate, and the relay has no microphone line: neither is offered here.
     this.caps = (this.caps ?? []).filter(c => c !== 'quick' && c !== 'mic');
-    this.media = new RelayMedia({ log: this.log, onKeyframeNeeded: () => { if (this.live) this.send({ t: 'keyframe' }); } });
+    this.media = new RelayMedia({ log: this.log, onKeyframeNeeded: () => { if (this.live) this.send({ t: 'keyframe' }); },
+      onNoHevc: () => { if (!this.live) return false; this.send({ t: 'no-hevc' }); } });
     this.stream = this.media.stream;
     const byType = {};
     for (const [label, type] of [[CONTROL_CHANNEL, RELAY_T.CONTROL], [INPUT_CHANNEL, RELAY_T.INPUT], [POINTER_CHANNEL, RELAY_T.POINTER]]) {

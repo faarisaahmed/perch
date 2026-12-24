@@ -25,6 +25,7 @@ enum SelfTest {
         ipcFraming()
         annexBConversion()
         h264Encode()
+        hevcEncode()
         keepReady()
         opus()
         micPlayer()
@@ -292,6 +293,32 @@ enum SelfTest {
         check("annexb delta frame, 2-byte lengths", p.nalTypes == [1, 6] && AnnexB.split(p.annexB) == [Data([0x41, 9, 9]), Data([0x06, 5])])
         let truncated = AnnexB.fromAVCC(Data([0, 0, 0, 9, 0x65]), parameterSets: [], nalLengthSize: 4, isKeyframe: false, ptsMicros: 3)
         check("annexb stops at a truncated NAL unit", truncated.annexB.isEmpty)
+    }
+
+    /// HEVC over the relay: VPS, SPS, PPS and IDR in Annex B, or High where this Mac has no low-latency HEVC encoder (CI's).
+    private static func hevcEncode() {
+        let vps = Data([0x40, 1, 7]), sps = Data([0x42, 1, 8]), pps = Data([0x44, 1, 9])
+        var avcc = Data()
+        for nal in [Data([0x46, 1, 0x10]), sps, Data([0x26, 1, 5])] { avcc.appendBigEndian(UInt32(nal.count)); avcc.append(nal) }
+        let made = AnnexB.fromAVCC(avcc, parameterSets: [vps, sps, pps], nalLengthSize: 4, isKeyframe: true, ptsMicros: 1, hevc: true)
+        check("hevc annexb keyframe = VPS, SPS, PPS, IDR", made.nalTypes == [32, 33, 34, 19]
+              && AnnexB.split(made.annexB) == [vps, sps, pps, Data([0x26, 1, 5])])
+        guard let enc = try? H264Encoder(width: 640, height: 360, fps: 30, bitsPerSecond: 1_000_000, hevc: true) else { check("hevc or a stand-in", false); return }
+        guard enc.hevc else {
+            check("no low-latency HEVC here: High instead", enc.profile?.contains("High") == true, enc.profile ?? "none")
+            return
+        }
+        let lock = NSLock()
+        var out: [EncodedFrame] = []
+        enc.onFrame = { f in lock.withLock { out.append(f) } }
+        enc.warmUp(ptsMicros: 1)
+        let src = SyntheticVideoSource(width: 640, height: 360)
+        for i in 0..<8 { if let pb = src.makeFrame(index: i) { enc.encode(pb, ptsMicros: UInt64(100_000 + i * 33_333), forceKeyframe: i == 0 || i == 5) }; usleep(5000) }
+        enc.flush()
+        enc.invalidate()
+        let keys = out.filter(\.isKeyframe)
+        check("hevc keyframes carry VPS, SPS, PPS; the others none", keys.count == 2 && keys.allSatisfy { Array($0.nalTypes.prefix(3)) == [32, 33, 34] && $0.nalTypes.contains { $0 == 19 || $0 == 20 } }
+              && out.filter { !$0.isKeyframe }.allSatisfy { f in !f.nalTypes.contains { (32...34).contains($0) } }, "\(out.map(\.nalTypes))")
     }
 
     private static func h264Encode() {
