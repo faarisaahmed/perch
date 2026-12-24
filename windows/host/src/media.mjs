@@ -181,6 +181,9 @@ const randomU16 = () => Math.floor(Math.random() * 65536);
 
 // --- bitrate control ---
 
+// Round trips this short (seconds) are the home network's.
+const NEARBY_RTT = 0.008;
+
 // Starts at the quality preset's bitrate, comes down quickly when the link is full, and creeps back up while it stays
 // clean. Reports a new target only when it moved by more than 10%, so the encoder isn't reconfigured for every small
 // wobble.
@@ -801,6 +804,16 @@ export class BitrateController {
     }
   }
 
+  // The home network: straight to the viewer (not the relay, whose acks say what was delivered), it has never run out, and
+  // round trips are a few milliseconds, now and not only while the screen was still: the shorter of the last two, as a
+  // busy computer makes one late. A link that a busy screen nearly fills has them longer. Climbing this fast there
+  // (forced, 15 Mbit/s) stood the picture still for 1.4 to 2.9 s of 12, against 0 to 1.5 (tests/e2e/latency.bench.mjs,
+  // PERCH_TEST_NETEM rate=15000, December 2026).
+  _nearby() {
+    const last = this.rtts.slice(-2);
+    return this.unspent && this.deliveredKbps() === null && last.length === 2 && Math.min(last[0][1], last[1][1]) <= NEARBY_RTT;
+  }
+
   // The next step up on a clean link.
   _raised(t) {
     const quiet = this._appLimited();
@@ -811,7 +824,7 @@ export class BitrateController {
     // (After rampUp, the link has not carried this much yet: a tenth a second, until it runs out or the preset's own
     // bitrate is reached.)
     if (this.trying && (this.lastDecrease > this.lastIncrease || this.target >= this.preset.kbps)) this.trying = false;
-    let next = this.target * (this.trying ? 1.1 : this.target < this.preset.kbps ? 1.25 : 1.08);
+    let next = this.target * (this.trying ? 1.1 : this.target < this.preset.kbps || this._nearby() ? 1.25 : 1.08);
     if (quiet) next = Math.min(next, this.preset.kbps);
     // Near where the link last ran out: over the relay, or where it ran out twice at the same place, no further than
     // HOLD_AT of it while it is remembered; otherwise back quickly to 85% of that, then only 3% a second (a ceiling

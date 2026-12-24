@@ -429,6 +429,34 @@ test('pacer: when far behind it drops what is queued and asks for a keyframe', (
   p2.stop();
 });
 
+// The seconds a busy screen takes from the preset's bitrate to three times it, with these round trips (ms, over and over),
+// and how many of its steps were a quarter up.
+function climb(rtts, { delivered = () => null, first = [] } = {}) {
+  const clock = fakeClock();
+  const preset = { ...P.balanced, kbps: 10000, maxKbps: 30000 };
+  const b = new BitrateController({ preset, now: clock.now, sentKbps: () => b?.target ?? preset.kbps, deliveredKbps: delivered });
+  let leaps = 0;
+  for (const ms of first) { clock.tick(1100); b.noteRtt(ms / 1000); }
+  for (let i = 0; i < 60; i++) {
+    clock.tick(1100);
+    const before = b.target;
+    b.onReport({ fractionLost: 0, rtt: rtts[i % rtts.length] / 1000 });
+    if (b.target > before * 1.2) leaps++;
+    if (b.target >= preset.maxKbps) return { s: (i + 1) * 1.1, leaps };
+  }
+  return { s: Infinity, leaps };
+}
+
+test('bitrate: on the home network a busy screen has what it needs in a few seconds; elsewhere it climbs as carefully as ever', () => {
+  const home = climb([2]), careful = climb([30]);
+  assert.ok(home.s < 8, `nearby: ${home.s} s`);
+  assert.ok(careful.s > 14 && !careful.leaps, `further away: ${careful.s} s`);
+  assert.ok(climb([2, 25]).s < 8, 'one late round trip of two is a busy computer, not a distant viewer');
+  assert.ok(climb([2], { delivered: () => 1e6 }).s > 14, 'not over the relay');
+  const filling = climb([18], { first: [2, 2, 2, 2] });
+  assert.ok(filling.leaps <= 1, `short round trips from while the screen was still are forgotten after one step: ${filling.leaps}`);
+});
+
 test('bitrate: backs off on loss and on REMB, creeps up when clean, stays within the floor and the ceiling', () => {
   const clock = fakeClock();
   const targets = [];
