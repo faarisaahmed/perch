@@ -98,5 +98,10 @@ pub fn run() -> i32 {
     for (name, r) in crate::sys::selftest() { check(&name, r); }
     let failed = failed.get();
     let counted = if lenient { core_failed } else { failed };
-    if counted == 0 { println!("all checks passed{}", if lenient && failed > core_failed { " (PC-specific failures ignored)" } else { "" }); 0 } else { 1 }
+    if counted == 0 { println!("all checks passed{}", if lenient && failed > core_failed { " (PC-specific failures ignored)" } else { "" }); }
+    // Reported, never counted, and last: Roost doesn't use these encoders yet, and a graphics driver that crashes here
+    // must not take the answers above with it.
+    #[cfg(windows)]
+    for (name, r) in crate::sys::mf::selftest() { println!("info {name}: {}", r.unwrap_or_else(|e| format!("doesn't work: {e}"))); }
+    if counted == 0 { 0 } else { 1 }
 }

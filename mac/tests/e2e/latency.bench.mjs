@@ -411,19 +411,28 @@ async function measurePageCpu(page, secs = 10) {
     top: [...self].sort((x, y) => y[1] - x[1]).slice(0, 12).map(([k, v]) => `${(v / total * 100).toFixed(2)}% ${k}`) };
 }
 
-async function measureInput(page, n = 40) {
+// PERCH_BENCH_MOVES=<n>: so many moves (default 40), and how long each took to reach the page (Chrome's own share).
+async function measureInput(page, n = Number(process.env.PERCH_BENCH_MOVES) || 40) {
   const box = await page.eval(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; })()`);
+  await page.eval(`(() => { window.__moveAt = []; addEventListener('pointermove', () => window.__moveAt.push(Date.now()), { capture: true, passive: true }); })()`);
   const from = Date.now();
   const sent = [];
   for (let i = 0; i < n; i++) {
     sent.push(Date.now());
-    await page.mouse('mouseMoved', box.x + i * 7, box.y);
+    await page.mouse('mouseMoved', box.x + (i % 60) * 7, box.y);
     await sleep(60);
   }
   await sleep(300);
   const r = await api('test/input-echo');
   const echoes = (r.result ?? r).filter(e => e.t === 'm' && e.at >= from);
   if (!echoes.length) return null;
+  if (process.env.PERCH_BENCH_MOVES) {
+    const inPage = await page.eval('window.__moveAt'), q = a => { const s = [...a].sort((x, y) => x - y); return [0.5, 0.9, 0.95, 0.99].map(p => pct(s, p)).join('/') + ` worst ${s.at(-1)}`; };
+    if (inPage.length === n && echoes.length === n) {
+      const late = echoes.map((e, i) => [Math.round(e.at - from), e.at - inPage[i]]).filter(x => x[1] > 60);
+      console.log(`moves     (median/p90/p95/p99) to the page ${q(inPage.map((t, i) => t - sent[i]))} ms; page to the Mac ${q(echoes.map((e, i) => e.at - inPage[i]))} ms; over 60 ms, [at, ms]: ${JSON.stringify(late)}`);
+    } else console.log(`moves     ${n} made, ${inPage.length} in the page, ${echoes.length} at the Mac`);
+  }
   return echoes.slice(-n).map((e, i, a) => e.at - sent[sent.length - a.length + i]).sort((x, y) => x - y);
 }
 
