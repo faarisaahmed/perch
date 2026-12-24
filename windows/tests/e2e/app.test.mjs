@@ -100,12 +100,20 @@ test('a real session: the PC\'s own screen and sound, with the curtain; Roost is
   const { result } = await api('totpStart', {});
   secret = fromBase32(result.secret);
   await api('totpConfirm', { code: await freshCode() });
-  const { result: pairing } = await api('pairStart', {});
+  // Roost's own Control Center is open here, and its setup guide makes a link too once the app's code is confirmed. There
+  // is one at a time: made in the same moment, the guide's took this one's place ("no such pairing link", three runs on
+  // 24 December 2026). It makes none once it has seen one, so the one that stays is the one to open.
+  let { result: pairing } = await api('pairStart', {});
+  for (let same = 0; same < 4;) {
+    await sleep(500);
+    const now = (await state()).pairing;
+    same = now?.link === pairing.link ? same + 1 : 0;
+    pairing = now ?? (await api('pairStart', {})).result;
+  }
   const alive = (when) => assert.ok(roost.exitCode === null && roost.signalCode === null,
     `Roost ended (${roost.exitCode === null ? roost.signalCode : `0x${(roost.exitCode >>> 0).toString(16)}`}) ${when}:\n${roost.log.slice(-3000)}`);
   const page = await openPage(stack,
     pairing.link.replace('connect.html#', `connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'app-real' });
-  // (It stuck here twice on one build machine, 24 December 2026, with nothing said about why.)
   await page.waitScreen('pair', { timeoutMs: 20000 }).catch(async e => {
     alive('before pairing');
     const shown = await Promise.race([page.eval('document.body.innerText.slice(0, 600)'), sleep(3000)]).catch(x => x.message);
