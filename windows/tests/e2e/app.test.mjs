@@ -105,7 +105,12 @@ test('a real session: the PC\'s own screen and sound, with the curtain; Roost is
     `Roost ended (${roost.exitCode === null ? roost.signalCode : `0x${(roost.exitCode >>> 0).toString(16)}`}) ${when}:\n${roost.log.slice(-3000)}`);
   const page = await openPage(stack,
     pairing.link.replace('connect.html#', `connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'app-real' });
-  await page.waitScreen('pair', { timeoutMs: 20000 });
+  // (It stuck here twice on one build machine, 24 December 2026, with nothing said about why.)
+  await page.waitScreen('pair', { timeoutMs: 20000 }).catch(async e => {
+    alive('before pairing');
+    const shown = await Promise.race([page.eval('document.body.innerText.slice(0, 600)'), sleep(3000)]).catch(x => x.message);
+    throw new Error(`${e.message}\nthe page: ${shown}\nRoost: ${roost.log.slice(-3000)}`);
+  });
   await page.click('#btnCreate');
   await page.waitScreen('code', { timeoutMs: 20000 });
   await page.click('#code');
