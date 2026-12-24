@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows/app
-          key: nasm
+          key: nasm-neon
       - name: Unit tests
         working-directory: windows/app
         run: cargo test --target ${{ matrix.target }}

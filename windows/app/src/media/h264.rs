@@ -201,16 +201,12 @@ impl H264 {
         Self::in_profile(width, height, fps, kbps, max_qp, Self::slices_for(cores), high)
     }
 
-    /// Two slices where OpenH264 has its assembly (x64): fast enough, and four lose up to 3 dB. On Windows ARM it is
-    /// plain C, near 20 ms a 1080p frame in two slices, over the 16.7 a frame 60 a second allows: four there.
-    pub fn slices_for(cores: usize) -> u32 {
-        let want = if cfg!(all(windows, target_arch = "aarch64")) { 4 } else { 2 };
-        want.min(cores.max(1) as u32)
-    }
+    /// Two slices: fast enough, and four lose up to 3 dB. (Windows ARM had four while OpenH264 was plain C there, 19 ms a
+    /// 1080p frame in two; with its assembly, build.rs, two take 5.)
+    pub fn slices_for(cores: usize) -> u32 { 2.min(cores.max(1) as u32) }
 
     /// `slices`: each picture in that many slices, encoded on as many threads. OpenH264 encodes one slice on one
-    /// thread, and a 1080p frame took 11 ms that way on an Apple M1 (26 to 34 on Windows ARM, which has no NEON build
-    /// under MSVC). Two slices: 7.5 ms, with the same picture quality (luma PSNR 44.4 dB against 43.8, same bitrate);
+    /// thread, and a 1080p frame took 11 ms that way on an Apple M1. Two slices: 7.5 ms, with the same picture quality (luma PSNR 44.4 dB against 43.8, same bitrate);
     /// four: 6.0 ms but 1.7 dB worse, so two.
     pub fn with_slices(width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, slices: u32)
         -> Result<Self, String> {

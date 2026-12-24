@@ -385,6 +385,7 @@ name = "roost"
 version = "0.2.71"
 dependencies = [
  "base64",
+ "cc",
  "embed-resource",
  "image",
  "openh264",

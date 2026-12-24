@@ -1,0 +1,4 @@
+# OpenH264's own ARM assembly (NEON) on Windows: openh264-sys2 leaves it out there, as cl.exe can't assemble it, and the
+# encoder was plain C, up to three times slower. This makes its C++ call the assembly, which build.rs assembles.
+[env]
+CXXFLAGS_aarch64_pc_windows_msvc = "-DHAVE_NEON_AARCH64 -D__aarch64__"
