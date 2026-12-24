@@ -1264,6 +1264,13 @@ test('frame rate: a clean link goes to 60 with the bitrate a big picture needs, 
   assert.equal(g.update(6000, 4000, true), undefined, 'and stays');
   assert.equal(g.update(5900, 4000), undefined);
   assert.equal(g.update(5900, 4000), 30, 'back to 30 once the link is short of it, as before');
+  // The same at the start of a picture: at 60 from the first one, not after the first two seconds.
+  g.set(30, 60, { targetKbps: 6000, need30: 4000, clean: true });
+  assert.equal(g.fps, 60, 'a clean link starts there');
+  g.set(30, 60, { targetKbps: 6000, need30: 4000, clean: false });
+  assert.equal(g.fps, 30, 'one that ran out, or did last time, does not');
+  g.set(30, 60, { targetKbps: 5900, need30: 4000, clean: true });
+  assert.equal(g.fps, 30, 'nor one short of what 60 needs');
   // Over the relay the floor (3 Mbit/s) decides for a small picture: its margin stays, clean or not.
   const r = new FpsGovernor({ min: 30, max: 60, floor: 3000 });
   r.set(30, 60);

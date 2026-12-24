@@ -1055,11 +1055,13 @@ export class FpsGovernor {
   // floor: the least kbit/s 60 frames a second ever needs (higher over the Worker relay: session.mjs).
   constructor({ min = 30, max = 30, floor = 1500 } = {}) { this.floor = floor; this.set(min, max); }
 
-  // `start`: the bitrate the picture starts at and what it needs at 30 frames a second, when known.
+  // `start`: the bitrate the picture starts at, what it needs at 30 frames a second, and whether the link is clean (update),
+  // when known. The bitrate is the same at 30 and 60, so a clean link is spared nothing by waiting: with the margin here
+  // but not in update, every session from a Mac's own (2560-pixel) screen went at 30 for its first two seconds.
   set(min, max, start = null) {
     this.min = min;
     this.max = Math.max(min, max);
-    const roomy = start && this.max > this.min && start.targetKbps >= this.need60(start.need30) * 1.3;
+    const roomy = start && this.max > this.min && this._room(start.targetKbps, start.need30, start.clean);
     this.fps = roomy ? this.max : this.min;
     this.up = this.down = 0;
   }
@@ -1067,6 +1069,11 @@ export class FpsGovernor {
   // What a picture needing `need30` kbit/s at 30 frames a second needs at 60.
   static need60(need30) { return Math.max(1500, need30 * 1.5); }
   need60(need30) { return Math.max(this.floor, need30 * 1.5); }
+
+  _room(targetKbps, need30, clean) {
+    const need = this.need60(need30);
+    return targetKbps >= need * (clean && need > this.floor ? 1 : 1.3);
+  }
 
   // `need30`: kbit/s the picture being sent needs at 30 frames a second. Returns the new rate when it changed.
   // `clean`: the link has not run out in this session, so one reading with room will do. Four are for a link that comes
@@ -1091,7 +1098,7 @@ export class FpsGovernor {
       this.down = 0;
       return undefined;
     }
-    if (targetKbps >= need * (clean && need > this.floor ? 1 : 1.3)) {
+    if (this._room(targetKbps, need30, clean)) {
       if (++this.up < (clean ? 1 : 4)) return undefined;
       this.up = 0;
       this.fps = this.max;

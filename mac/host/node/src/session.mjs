@@ -585,6 +585,7 @@ export class Session {
     this.governor.setFps(min);
     this.fpsGovernor.set(min, Math.min(p.maxFps ?? p.fps, cap), relay && !this.media ? null : {
       targetKbps: this.media?.bitrate.target ?? p.kbps, need30: EDGE_NEEDS_KBPS[this.captureEdge()] ?? 0,
+      clean: !!this.media?.bitrate.unspent,
     });
   }
 
