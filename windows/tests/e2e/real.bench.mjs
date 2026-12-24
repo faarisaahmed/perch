@@ -60,6 +60,11 @@ const PROBE = `(() => { const v = document.getElementById('video'); const st = w
 
 const STATS = `(async () => { let o = null; const pc = (window.__roost?.conn)?.pc; (await pc.getStats()).forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') o = [r.framesReceived, r.framesDecoded, r.framesDropped, r.bytesReceived, r.packetsLost]; }); return o; })()`;
 const cpu = pids => execFileSync('powershell', ['-NoProfile', '-Command', pids.map(p => `(Get-Process -Id ${p}).TotalProcessorTime.TotalMilliseconds`).join(';')], { encoding: 'utf8' }).trim().split(/\s+/).map(Number);
+// What stands in front, by Windows: [process id, name, title]. Whatever covers the page is what Roost shows: on GitHub's ARM
+// machines that was Windows' own "Microsoft account" window, a still screen, and read as Roost stuck at 1 fps.
+const IN_FRONT = `Add-Type 'using System; using System.Text; using System.Runtime.InteropServices; public class F { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n); }'
+$h = [F]::GetForegroundWindow(); $p = 0; [void][F]::GetWindowThreadProcessId($h, [ref]$p); $t = New-Object Text.StringBuilder 200; [void][F]::GetWindowText($h, $t, 200); "$p|$((Get-Process -Id $p).ProcessName)|$t"`;
+const inFront = () => { try { return execFileSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(IN_FRONT, 'utf16le').toString('base64')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('|'); } catch { return ['', 'unknown', '']; } };
 const q = (a, p) => a.length ? [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))] : NaN;
 
 const home = mkdtempSync(join(tmpdir(), 'roost-real-'));
@@ -80,6 +85,13 @@ try {
   const src = await desk.cdp.newPage(pathToFileURL(join(home, 'page.html')).href);
   await sleep(1500);
   const [sw, sh] = await src.eval('[innerWidth, innerHeight]');
+  for (let i = 0; i < 4; i++) {
+    const [pid, name, title] = inFront();
+    if (/^chrome$/i.test(name)) break;
+    console.log(`in front of the page: ${name} "${title}"`);
+    if (process.env.CI && Number(pid)) { try { process.kill(Number(pid)); } catch (e) { console.log(`(not closed: ${e.message})`); } }
+    await sleep(1500);
+  }
   roost = spawn(APP, ['--allow-system-changes', '--echo-input', '--node', process.execPath, '--host', join(ROOT, 'host/src/main.mjs')], {
     env: { ...process.env, ROOST_TEST: '1', ROOST_HOME: home, ROOST_SECRETS: 'file', ROOST_BROKERS: stack.broker.url, ROOST_ICE: 'none',
       ROOST_TEST_ORIGIN: `http://localhost:${stack.port}`, ROOST_RP_ID: 'localhost', ROOST_SITE: `${stack.base}connect.html`,
@@ -103,6 +115,7 @@ try {
     const c0 = cpu([roost.pid, host]), d0 = await src.eval('window.drawn'), s0 = await page.eval(STATS), t0 = Date.now();
     await page.eval('Object.assign(window.__b, { on: true, d: [], t: [] }), 1'); await sleep(SECONDS * 1000);
     const b = await page.eval('(window.__b.on = false, window.__b)'), secs = (Date.now() - t0) / 1000, d1 = await src.eval('window.drawn'), s1 = await page.eval(STATS), c1 = cpu([roost.pid, host]);
+    if (s1[0] - s0[0] < 3 * secs) console.log(`hardly a picture; in front: ${inFront().slice(1).join(' ')}`);
     const took = (Date.now() - t0) / 100, gaps = b.t.slice(1).map((t, i) => t - b.t[i]), ok = b.d.filter(d => d < 5000);
     console.log(`BENCH ${kind.padEnd(6)} ${b.size} · drawn ${((d1 - d0) / secs).toFixed(1)} fps · arrived ${((s1[0] - s0[0]) / secs).toFixed(1)}, decoded ${((s1[1] - s0[1]) / secs).toFixed(1)}, shown ${(b.t.length / secs).toFixed(1)} fps · ${((s1[3] - s0[3]) / 125 / secs).toFixed(0)} kbit/s · delay ${q(ok, .5)?.toFixed(0)} ms, p95 ${q(ok, .95)?.toFixed(0)} (${ok.length} of ${b.d.length} read) · gaps p95 ${q(gaps, .95)?.toFixed(0)} ms, worst ${Math.max(...gaps).toFixed(0)} · roost.exe ${((c1[0] - c0[0]) / took).toFixed(0)}% of a core, host ${((c1[1] - c0[1]) / took).toFixed(0)}%`);
   }
