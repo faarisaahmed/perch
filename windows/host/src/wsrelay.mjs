@@ -47,6 +47,7 @@ const JUDGE_MS = 500;
 const ROOM_ACKS = 3;                 // after the first ack, how many more _judgeRoom waits for
 const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
 const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
+const UNEVEN = 1.6;                   // see _judgeFirst
 const PROVEN_FOR_MS = 10000;         // how long a picture that got through fast speaks for the link (provenSince)
 const TRY_AFTER_MS = 2000, TRY_MOST_MS = 60000; // see _tryLink
 const ACK_GAP_MS = 200;              // the viewer acks at most this often (site/js/ui/connection.js)
@@ -555,7 +556,7 @@ export class WsMediaSender {
     this.enabled = true;
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
-    this.firsts = { at: this.now(), last: 0, min: Infinity, kbps: Infinity, proven: 0, rtts: [], key: 0 }; // see _judgeFirst
+    this.firsts = { at: this.now(), last: 0, min: Infinity, step: null, proven: 0, rtts: [], key: 0 }; // see _judgeFirst
     this.askKeyframe('session started');
     // Twice a second: tell the bitrate controller how the link is doing. With acks a round trip is measured about
     // five times a second, and a queue showed in two readings once a second only when it had grown to 170–250 ms.
@@ -700,8 +701,11 @@ export class WsMediaSender {
 
   // A session's first acks: while frames queue, what came between two arrivals over the time between them is the link's
   // speed. Said by two in a row it is taken at once (BitrateController.noteMeasured), not after the readings that show a
-  // queue: those came 1.2-2.6 s in, with up to a second of pictures waiting in the network by then. The quicker of
-  // the two, as Wi-Fi holding everything back for a moment makes one slow and the next quick.
+  // queue: those came 1.2-2.6 s in, with up to a second of pictures waiting in the network by then. The two
+  // together: the quicker of them said up to 1939 on a 400 kbit/s link (the page is busy as the first picture comes, so
+  // that one counts as later than it was and the next as quicker), and the picture was seconds late; together, 378 and 471
+  // where the quicker said 389 and 666, 966 for 1104, 1985 for 2193 (400, 1000 and 2000 kbit/s, December 2026). One far
+  // quicker than both together (UNEVEN) is Wi-Fi having held everything back for a moment: the next two say.
   // (A still screen's small pictures, held up by Wi-Fi now and then, look the same: 200 kbit/s read off a 50 Mbit/s link, and
   // the session stood there. But its first picture had got through at 1500, and a link doesn't carry less than it has
   // carried: far less than that is the Wi-Fi.)
@@ -710,10 +714,14 @@ export class WsMediaSender {
     if (!q || at - q.at > FIRST_MS) { this.firsts = null; return; }
     q.min = Math.min(q.min, rtt);
     q.proven = Math.max(q.proven, carried);
-    const kbps = q.last && rtt - q.min >= FIRST_LATE_MS ? bytes * 8 / Math.max(1, at - q.last) : Infinity;
-    const two = Math.max(kbps, q.kbps);
+    const step = q.last && rtt - q.min >= FIRST_LATE_MS ? [bytes * 8, Math.max(1, at - q.last)] : null, was = q.step;
+    let two = Infinity;
+    if (step && was) {
+      const both = (step[0] + was[0]) / (step[1] + was[1]);
+      if (Math.max(step[0] / step[1], was[0] / was[1]) <= both * UNEVEN) two = both;
+    }
     q.last = at;
-    q.kbps = kbps;
+    q.step = step;
     if (Number.isFinite(two) && two >= q.proven * 0.7 && this.bitrate.noteMeasured(Math.max(two, q.proven))) this.firsts = null;
     else this._judgeRoom(q, bytes, rtt);
   }

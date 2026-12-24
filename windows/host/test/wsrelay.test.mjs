@@ -772,6 +772,30 @@ test('a first session over a slow relay link: its first acks say how fast it is,
   assert.ok(was.target < 800 && was.cutAt < 1500, `a good link remembered that is poor today: ${was.target} after ${was.cutAt} ms`);
 });
 
+test('... read off both gaps between the first arrivals, not the quicker one', () => {
+  // As they came in tests/e2e/latency.bench.mjs, busy screen, 24 December 2026: [ms, bytes, round trip].
+  const read = came => {
+    const m = new WsMediaSender({ peer: { bufferedAmount: 0, av: true, _send: () => {} }, now: () => 5000, onKeyframe: () => {}, onBitrate: () => {} });
+    m.start();
+    for (const [at, bytes, rtt] of came) m._judgeFirst(5000 + at, bytes, rtt);
+    m.stop();
+    return m.bitrate.ceiling;
+  };
+  for (const [link, came] of [
+    [400, [[0, 18716, 571], [133, 11078, 670], [412, 13202, 916]]],
+    [1000, [[0, 18796, 218], [121, 11146, 304], [322, 27737, 438]]],
+    [2000, [[0, 18697, 158], [178, 39093, 236], [372, 53185, 296]]],
+  ]) {
+    const kbps = read(came);
+    assert.ok(kbps > link * 0.9 && kbps < link * 1.2, `${link}: read as ${Math.round(kbps)}`);
+  }
+  // One far quicker than the other says nothing; the two after it do.
+  const odd = [[0, 15000, 500], [90, 21800, 600], [390, 15000, 800]];
+  assert.equal(read(odd), 0);
+  const kbps = read([...odd, [690, 15000, 1000]]);
+  assert.ok(Math.abs(kbps - 400) < 5, `read as ${kbps}`);
+});
+
 test('... and one that carries it, near, far or held up by Wi-Fi for a moment, is left alone', () => {
   for (const link of [{}, { rtt: 10 }, { rtt: 220 }, { rate: 12000 }, { stall: [1100, 1300] }, { stall: [1300, 1700] }, { rate: 20000, stall: [1500, 1750] }]) {
     const r = firstSeconds(link);
