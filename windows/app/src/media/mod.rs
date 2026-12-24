@@ -87,13 +87,6 @@ mod timings {
             let t = Instant::now();
             for i in 0..30 { conv.convert(&Bgra { width: sw, height: sh, stride: sw * 4, data: &frames[i % 2] }, w, h, &mut pic); }
             println!("{sw}x{sh} -> {w}x{h}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0 / 30.0);
-            let mut bgr = Vec::new();
-            let t = Instant::now();
-            for i in 0..30 { super::yuv::scale_bgra(&Bgra { width: sw, height: sh, stride: sw * 4, data: &frames[i % 2] }, w, h, &mut bgr); }
-            let ts = t.elapsed().as_secs_f64() * 1000.0 / 30.0;
-            let t = Instant::now();
-            for _ in 0..30 { super::yuv::to_i420(&bgr, 3, w * 3, w, h, &mut pic); }
-            println!("    scale {:.1} ms, to I420 {:.1} ms", ts, t.elapsed().as_secs_f64() * 1000.0 / 30.0);
         }
     }
 

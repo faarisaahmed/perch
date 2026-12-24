@@ -64,8 +64,243 @@ fn taps(src: usize, dst: usize) -> Vec<Taps> {
     }).collect()
 }
 
-/// Scales `src` to `dst_w × dst_h` BGR (3 bytes a pixel, no alpha), splitting the work across a few threads.
-pub fn scale_bgra(src: &Bgra, dst_w: usize, dst_h: usize, out: &mut Vec<u8>) {
+/// The same taps laid flat, `per` weights for each output coordinate (zeros where it has fewer).
+#[derive(Default)]
+struct Filter { per: usize, start: Vec<usize>, weights: Vec<u16> }
+
+impl Filter {
+    fn new(src: usize, dst: usize) -> Self {
+        let t = taps(src, dst);
+        let per = t.iter().map(|t| t.weights.len()).max().unwrap_or(1);
+        let mut f = Self { per, start: Vec::with_capacity(dst), weights: vec![0; dst * per] };
+        for (i, t) in t.iter().enumerate() {
+            // Near the end it starts earlier, so that all `per` are inside the source.
+            let start = t.start.min(src - per);
+            f.start.push(start);
+            f.weights[i * per + t.start - start..][..t.weights.len()].copy_from_slice(&t.weights);
+        }
+        f
+    }
+    fn at(&self, i: usize) -> (usize, &[u16]) { (self.start[i], &self.weights[i * self.per..][..self.per]) }
+}
+
+/// The source rows one output row covers, weighted into one line, with 8 fractional bits (at most 255·256).
+#[inline(always)]
+fn down(src: &Bgra, start: usize, weights: &[u16], line: &mut [u16]) {
+    let row = |k: usize| &src.data[(start + k) * src.stride..][..line.len()];
+    match *weights {
+        // One to three rows (up to half the size) in one go: the line is written once and never read back.
+        [a] => { let r = row(0); for (o, p) in line.iter_mut().zip(r) { *o = ((*p as u32 * a as u32) >> 4) as u16; } }
+        [a, b] => {
+            let (r, s) = (row(0), row(1));
+            for ((o, p), q) in line.iter_mut().zip(r).zip(s) { *o = ((*p as u32 * a as u32 + *q as u32 * b as u32) >> 4) as u16; }
+        }
+        [a, b, c] => {
+            let (r, s, t) = (row(0), row(1), row(2));
+            for (((o, p), q), z) in line.iter_mut().zip(r).zip(s).zip(t) {
+                *o = ((*p as u32 * a as u32 + *q as u32 * b as u32 + *z as u32 * c as u32) >> 4) as u16;
+            }
+        }
+        _ => {
+            let mut sum = vec![0u32; line.len()];
+            for (k, w) in weights.iter().enumerate() { for (l, p) in sum.iter_mut().zip(row(k)) { *l += *p as u32 * *w as u32; } }
+            for (o, l) in line.iter_mut().zip(&sum) { *o = (*l >> 4) as u16; }
+        }
+    }
+}
+
+/// That line filtered across into BGRA, `N` weights a pixel.
+#[inline(always)]
+fn across<const N: usize>(line: &[u16], f: &Filter, out: &mut [u8]) {
+    for ((o, start), w) in out.chunks_exact_mut(4).zip(&f.start).zip(f.weights.chunks_exact(N)) {
+        let px = &line[start * 4..][..N * 4];
+        let mut sum = [1u32 << 19; 4];
+        for k in 0..N { for c in 0..4 { sum[c] += px[k * 4 + c] as u32 * w[k] as u32; } }
+        for c in 0..4 { o[c] = (sum[c] >> 20).min(255) as u8; }
+    }
+}
+
+#[inline(always)]
+fn across_any(line: &[u16], f: &Filter, out: &mut [u8]) {
+    match f.per {
+        1 => across::<1>(line, f, out),
+        2 => across::<2>(line, f, out),
+        3 => across::<3>(line, f, out),
+        4 => across::<4>(line, f, out),
+        n => for (x, o) in out.chunks_exact_mut(4).enumerate() {
+            let (start, w) = f.at(x);
+            let mut sum = [1u32 << 19; 4];
+            for (p, w) in line[start * 4..][..n * 4].chunks_exact(4).zip(w) { for c in 0..4 { sum[c] += p[c] as u32 * *w as u32; } }
+            for c in 0..4 { o[c] = (sum[c] >> 20).min(255) as u8; }
+        }
+    }
+}
+
+/// BGR (3 bytes a pixel) → I420, BT.709 video range. Chroma is the average of each 2×2 block. The plain statement of
+/// the conversion: to_i420 below does the same, faster, and its test holds it to this.
+#[cfg(test)]
+pub fn bgr_to_i420(bgr: &[u8], w: usize, h: usize, out: &mut I420) {
+    if out.width != w || out.height != h { *out = I420::new(w, h); }
+    // BT.709 in 8-bit video range, ×256 fixed point.
+    const YR: i32 = 47; const YG: i32 = 157; const YB: i32 = 16;
+    const UR: i32 = -26; const UG: i32 = -86; const UB: i32 = 112;
+    const VR: i32 = 112; const VG: i32 = -102; const VB: i32 = -10;
+    for y in 0..h {
+        let row = &bgr[y * w * 3..(y + 1) * w * 3];
+        let yo = &mut out.y[y * w..(y + 1) * w];
+        for x in 0..w {
+            let (b, g, r) = (row[x * 3] as i32, row[x * 3 + 1] as i32, row[x * 3 + 2] as i32);
+            yo[x] = (((YR * r + YG * g + YB * b + 128) >> 8) + 16) as u8;
+        }
+    }
+    let cw = out.chroma_width();
+    for cy in 0..h.div_ceil(2) {
+        for cx in 0..cw {
+            let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
+            for dy in 0..2 {
+                let yy = cy * 2 + dy;
+                if yy >= h { continue; }
+                for dx in 0..2 {
+                    let xx = cx * 2 + dx;
+                    if xx >= w { continue; }
+                    let p = (yy * w + xx) * 3;
+                    b += bgr[p] as i32; g += bgr[p + 1] as i32; r += bgr[p + 2] as i32; n += 1;
+                }
+            }
+            let (r, g, b) = (r / n, g / n, b / n);
+            out.u[cy * cw + cx] = (((UR * r + UG * g + UB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+            out.v[cy * cw + cx] = (((VR * r + VG * g + VB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+        }
+    }
+}
+
+/// Converts a captured BGRA picture (already cropped to what is shown) into `out` at `w × h`.
+#[derive(Default)]
+pub struct Converter { sizes: (usize, usize, usize, usize), across: Filter, down: Filter }
+
+impl Converter {
+    pub fn convert(&mut self, src: &Bgra, w: usize, h: usize, out: &mut I420) {
+        // Not scaled (the usual case on a 1080p screen): straight from the capture.
+        if src.width == w && src.height == h { return to_i420(src.data, src.stride, w, h, out); }
+        if w == 0 || h == 0 { return; }
+        let sizes = (src.width, src.height, w, h);
+        if self.sizes != sizes { (self.sizes, self.across, self.down) = (sizes, Filter::new(src.width, w), Filter::new(src.height, h)); }
+        // Two rows at a time are scaled and converted while they are still in the processor's cache.
+        let (fx, fy) = (&self.across, &self.down);
+        bands(w, h, out, |first, y, u, v| scaled_band(src, fx, fy, w, h, first, y, u, v));
+    }
+}
+
+/// Pixels of 4 bytes (B, G, R, A), rows `stride` bytes apart → I420, exactly as bgr_to_i420, in one pass over each pair of
+/// rows and split across a few threads. A 1080p frame took 9.7 ms on one thread by way of a BGR copy (Apple M1), as long
+/// as encoding it: together they held Roost under 50 frames a second.
+pub fn to_i420(src: &[u8], stride: usize, w: usize, h: usize, out: &mut I420) {
+    bands(w, h, out, |first, y, u, v| plain_band(src, stride, w, h, first, y, u, v));
+}
+
+/// Splits the picture over a few threads, whole pairs of rows to each: `work` gets its first row and its planes.
+fn bands(w: usize, h: usize, out: &mut I420, work: impl Fn(usize, &mut [u8], &mut [u8], &mut [u8]) + Sync) {
+    if out.width != w || out.height != h { *out = I420::new(w, h); }
+    if w == 0 || h == 0 { return; }
+    let (cw, ch) = (out.chroma_width(), h.div_ceil(2));
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
+    let pairs = ch.div_ceil(threads).max(1);
+    let I420 { y, u, v, .. } = out;
+    std::thread::scope(|scope| {
+        for (band, ((y, u), v)) in y.chunks_mut(pairs * 2 * w).zip(u.chunks_mut(pairs * cw)).zip(v.chunks_mut(pairs * cw)).enumerate() {
+            let work = &work;
+            scope.spawn(move || work(band * pairs * 2, y, u, v));
+        }
+    });
+}
+
+/// `fn name(..)`: the body compiled once for any PC and, on x64, once more with AVX2, used where the processor has it
+/// (Intel since 2013, AMD since 2015). Plain x64 has no way to multiply 32-bit numbers side by side.
+macro_rules! fast {
+    (fn $name:ident($($arg:ident: $t:ty),* $(,)?) $body:block) => {
+        #[allow(clippy::too_many_arguments)]
+        fn $name($($arg: $t),*) {
+            #[allow(clippy::too_many_arguments)]
+            #[inline(always)]
+            fn plain($($arg: $t),*) $body
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[allow(clippy::too_many_arguments)]
+                #[target_feature(enable = "avx2")]
+                unsafe fn avx2($($arg: $t),*) { plain($($arg),*) }
+                // (Safe: only where the processor has it.)
+                if std::arch::is_x86_feature_detected!("avx2") { return unsafe { avx2($($arg),*) }; }
+            }
+            plain($($arg),*)
+        }
+    };
+}
+
+fast! { fn plain_band(src: &[u8], stride: usize, w: usize, h: usize, first: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    let cw = w.div_ceil(2);
+    for (p, (u, v)) in u.chunks_mut(cw).zip(v.chunks_mut(cw)).enumerate() {
+        let r = first + p * 2;
+        let s0 = &src[r * stride..][..w * 4];
+        let s1 = if r + 1 < h { Some(&src[(r + 1) * stride..][..w * 4]) } else { None };
+        two_rows(s0, s1, w, &mut y[p * 2 * w..], u, v);
+    }
+} }
+
+fast! { fn scaled_band(src: &Bgra, fx: &Filter, fy: &Filter, w: usize, h: usize, first: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    let cw = w.div_ceil(2);
+    let mut line = vec![0u16; src.width * 4];
+    let mut rows = vec![0u8; w * 8];
+    for (p, (u, v)) in u.chunks_mut(cw).zip(v.chunks_mut(cw)).enumerate() {
+        let r = first + p * 2;
+        let two = r + 1 < h;
+        let (s0, s1) = rows.split_at_mut(w * 4);
+        for (r, row) in [(r, &mut *s0), (r + 1, &mut *s1)].into_iter().take(1 + two as usize) {
+            let (start, weights) = fy.at(r);
+            down(src, start, weights, &mut line);
+            across_any(&line, fx, row);
+        }
+        two_rows(s0, if two { Some(s1) } else { None }, w, &mut y[p * 2 * w..], u, v);
+    }
+} }
+
+/// One or two rows of BGRA → their luma, and one row of chroma: the average of each 2×2 block. BT.709 in 8-bit video
+/// range, ×256 fixed point.
+#[inline(always)]
+fn two_rows(s0: &[u8], s1: Option<&[u8]>, w: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8]) {
+    let bgr = |p: &[u8]| (p[0] as i32, p[1] as i32, p[2] as i32);
+    let luma = |s: &[u8], y: &mut [u8]| for (o, p) in y.iter_mut().zip(s.chunks_exact(4)) {
+        let (b, g, r) = bgr(p);
+        *o = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8;
+    };
+    let chroma = |b: i32, g: i32, r: i32| (
+        (((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8,
+        (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(16, 240) as u8);
+    let (y0, y1) = y.split_at_mut(w);
+    luma(s0, y0);
+    let whole = w / 2;
+    if let Some(s1) = s1 {
+        luma(s1, &mut y1[..w]);
+        for (((u, v), p), q) in u.iter_mut().zip(v.iter_mut()).zip(s0.chunks_exact(8)).zip(s1.chunks_exact(8)) {
+            let sum = |c: usize| (p[c] as i32 + p[c + 4] as i32 + q[c] as i32 + q[c + 4] as i32) >> 2;
+            (*u, *v) = chroma(sum(0), sum(1), sum(2));
+        }
+    } else {
+        for ((u, v), p) in u.iter_mut().zip(v.iter_mut()).zip(s0.chunks_exact(8)) {
+            let sum = |c: usize| (p[c] as i32 + p[c + 4] as i32) >> 1;
+            (*u, *v) = chroma(sum(0), sum(1), sum(2));
+        }
+    }
+    // An odd width: the last column alone.
+    if w % 2 == 1 {
+        let (b, g, r) = bgr(&s0[(w - 1) * 4..]);
+        let (b1, g1, r1) = s1.map_or((b, g, r), |s| bgr(&s[(w - 1) * 4..]));
+        (u[whole], v[whole]) = chroma((b + b1) / 2, (g + g1) / 2, (r + r1) / 2);
+    }
+}
+
+/// The scaler as it was until 0.2.72 (BGR, 3 bytes a pixel, no alpha): the reference the faster one must match.
+#[cfg(test)]
+pub fn scale_bgra_reference(src: &Bgra, dst_w: usize, dst_h: usize, out: &mut Vec<u8>) {
     out.resize(dst_w * dst_h * 3, 0);
     if src.width == dst_w && src.height == dst_h {
         for y in 0..dst_h {
@@ -119,169 +354,38 @@ pub fn scale_bgra(src: &Bgra, dst_w: usize, dst_h: usize, out: &mut Vec<u8>) {
     });
 }
 
-/// BGR (3 bytes a pixel) → I420, BT.709 video range. Chroma is the average of each 2×2 block. The plain statement of
-/// the conversion: to_i420 below does the same, faster, and its test holds it to this.
-pub fn bgr_to_i420(bgr: &[u8], w: usize, h: usize, out: &mut I420) {
-    if out.width != w || out.height != h { *out = I420::new(w, h); }
-    // BT.709 in 8-bit video range, ×256 fixed point.
-    const YR: i32 = 47; const YG: i32 = 157; const YB: i32 = 16;
-    const UR: i32 = -26; const UG: i32 = -86; const UB: i32 = 112;
-    const VR: i32 = 112; const VG: i32 = -102; const VB: i32 = -10;
-    for y in 0..h {
-        let row = &bgr[y * w * 3..(y + 1) * w * 3];
-        let yo = &mut out.y[y * w..(y + 1) * w];
-        for x in 0..w {
-            let (b, g, r) = (row[x * 3] as i32, row[x * 3 + 1] as i32, row[x * 3 + 2] as i32);
-            yo[x] = (((YR * r + YG * g + YB * b + 128) >> 8) + 16) as u8;
-        }
-    }
-    let cw = out.chroma_width();
-    for cy in 0..h.div_ceil(2) {
-        for cx in 0..cw {
-            let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
-            for dy in 0..2 {
-                let yy = cy * 2 + dy;
-                if yy >= h { continue; }
-                for dx in 0..2 {
-                    let xx = cx * 2 + dx;
-                    if xx >= w { continue; }
-                    let p = (yy * w + xx) * 3;
-                    b += bgr[p] as i32; g += bgr[p + 1] as i32; r += bgr[p + 2] as i32; n += 1;
-                }
-            }
-            let (r, g, b) = (r / n, g / n, b / n);
-            out.u[cy * cw + cx] = (((UR * r + UG * g + UB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-            out.v[cy * cw + cx] = (((VR * r + VG * g + VB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-        }
-    }
-}
-
-/// Converts a captured BGRA picture (already cropped to what is shown) into `out` at `w × h`.
-pub struct Converter { bgr: Vec<u8> }
-
-impl Default for Converter { fn default() -> Self { Self { bgr: Vec::new() } } }
-
-impl Converter {
-    pub fn convert(&mut self, src: &Bgra, w: usize, h: usize, out: &mut I420) {
-        // Not scaled (the usual case on a 1080p screen): straight from the capture, without a BGR copy in between.
-        if src.width == w && src.height == h { return to_i420(src.data, 4, src.stride, w, h, out); }
-        scale_bgra(src, w, h, &mut self.bgr);
-        to_i420(&self.bgr, 3, w * 3, w, h, out);
-    }
-}
-
-/// Pixels `px` bytes each (3: B, G, R; 4: B, G, R, A), rows `stride` bytes apart → I420, exactly as bgr_to_i420, in one
-/// pass over each pair of rows and split across a few threads. A 1080p frame took 9.7 ms on one thread by way of a BGR
-/// copy (Apple M1), as long as encoding it: together they held Roost under 50 frames a second.
-pub fn to_i420(src: &[u8], px: usize, stride: usize, w: usize, h: usize, out: &mut I420) {
-    if out.width != w || out.height != h { *out = I420::new(w, h); }
-    const YR: i32 = 47; const YG: i32 = 157; const YB: i32 = 16;
-    const UR: i32 = -26; const UG: i32 = -86; const UB: i32 = 112;
-    const VR: i32 = 112; const VG: i32 = -102; const VB: i32 = -10;
-    let cw = out.chroma_width();
-    let ch = h.div_ceil(2);
-    if w == 0 || ch == 0 { return; }
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
-    let pairs_each = ch.div_ceil(threads).max(1);
-    let I420 { y, u, v, .. } = out;
-    let luma = |b: i32, g: i32, r: i32| (((YR * r + YG * g + YB * b + 128) >> 8) + 16) as u8;
-    std::thread::scope(|scope| {
-        let bands = y.chunks_mut(pairs_each * 2 * w).zip(u.chunks_mut(pairs_each * cw)).zip(v.chunks_mut(pairs_each * cw));
-        for (band, ((yb, ub), vb)) in bands.enumerate() {
-            scope.spawn(move || {
-                for (p, (uo, vo)) in ub.chunks_mut(cw).zip(vb.chunks_mut(cw)).enumerate() {
-                    let r0 = (band * pairs_each + p) * 2;
-                    let two = r0 + 1 < h;
-                    let (y0, rest) = yb[p * 2 * w..].split_at_mut(w);
-                    let y1 = if two { &mut rest[..w] } else { &mut [][..] };
-                    let s0 = &src[r0 * stride..r0 * stride + w * px];
-                    let s1 = if two { &src[(r0 + 1) * stride..(r0 + 1) * stride + w * px] } else { s0 };
-                    for cx in 0..cw {
-                        let (mut sb, mut sg, mut sr, mut n) = (0i32, 0i32, 0i32, 0i32);
-                        for x in [cx * 2, cx * 2 + 1] {
-                            if x >= w { continue; }
-                            let q = x * px;
-                            let (b, g, r) = (s0[q] as i32, s0[q + 1] as i32, s0[q + 2] as i32);
-                            y0[x] = luma(b, g, r);
-                            sb += b; sg += g; sr += r; n += 1;
-                            if two {
-                                let (b, g, r) = (s1[q] as i32, s1[q + 1] as i32, s1[q + 2] as i32);
-                                y1[x] = luma(b, g, r);
-                                sb += b; sg += g; sr += r; n += 1;
-                            }
-                        }
-                        let (r, g, b) = (sr / n, sg / n, sb / n);
-                        uo[cx] = (((UR * r + UG * g + UB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-                        vo[cx] = (((VR * r + VG * g + VB * b + 128) >> 8) + 128).clamp(16, 240) as u8;
-                    }
-                }
-            });
-        }
-    });
-}
-
-/// The scaler as it was (each source row across, then the rows combined): the reference the faster one must match.
-#[cfg(test)]
-pub fn scale_bgra_reference(src: &Bgra, dst_w: usize, dst_h: usize, out: &mut Vec<u8>) {
-    out.resize(dst_w * dst_h * 3, 0);
-    if src.width == dst_w && src.height == dst_h {
-        for y in 0..dst_h {
-            let row = &src.data[y * src.stride..y * src.stride + dst_w * 4];
-            let o = &mut out[y * dst_w * 3..(y + 1) * dst_w * 3];
-            for x in 0..dst_w { o[x * 3..x * 3 + 3].copy_from_slice(&row[x * 4..x * 4 + 3]); }
-        }
-        return;
-    }
-    let xt = taps(src.width, dst_w);
-    let yt = taps(src.height, dst_h);
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
-    let rows_each = dst_h.div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        for (band, chunk) in out.chunks_mut(rows_each * dst_w * 3).enumerate() {
-            let (xt, yt) = (&xt, &yt);
-            scope.spawn(move || {
-                let mut line = vec![0u32; dst_w * 3];
-                for (r, orow) in chunk.chunks_mut(dst_w * 3).enumerate() {
-                    let ty = &yt[band * rows_each + r];
-                    line.iter_mut().for_each(|v| *v = 0);
-                    for (k, wy) in ty.weights.iter().enumerate() {
-                        let srow = &src.data[(ty.start + k) * src.stride..];
-                        for (x, tx) in xt.iter().enumerate() {
-                            let (mut b, mut g, mut rr) = (0u32, 0u32, 0u32);
-                            for (j, wx) in tx.weights.iter().enumerate() {
-                                let p = (tx.start + j) * 4;
-                                let w = *wx as u32;
-                                b += srow[p] as u32 * w;
-                                g += srow[p + 1] as u32 * w;
-                                rr += srow[p + 2] as u32 * w;
-                            }
-                            let wy = *wy as u32;
-                            // Horizontal sums are ≤ 255·4096; keep 8 fractional bits before the vertical weight.
-                            line[x * 3] += (b >> 4) * wy;
-                            line[x * 3 + 1] += (g >> 4) * wy;
-                            line[x * 3 + 2] += (rr >> 4) * wy;
-                        }
-                    }
-                    for (o, v) in orow.iter_mut().zip(line.iter()) { *o = ((v + (1 << 19)) >> 20).min(255) as u8; }
-                }
-            });
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_faster_scaler_matches_the_reference_byte_for_byte() {
-        for (sw, sh, w, h) in [(2560usize, 1440usize, 1920usize, 1080usize), (1920, 1080, 1280, 720), (3840, 2160, 1280, 720), (37, 21, 20, 11)] {
-            let data: Vec<u8> = (0..sw * sh * 4).map(|i| ((i * 2654435761usize) >> 13) as u8).collect();
-            let src = Bgra { width: sw, height: sh, stride: sw * 4, data: &data };
-            let (mut a, mut b) = (Vec::new(), Vec::new());
-            scale_bgra(&src, w, h, &mut a); scale_bgra_reference(&src, w, h, &mut b);
-            let worst = a.iter().zip(&b).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap();
-            assert_eq!(worst, 0, "{sw}x{sh} -> {w}x{h}");
+        for (sw, sh, w, h) in [(2560usize, 1440usize, 1920usize, 1080usize), (1920, 1080, 1280, 720), (3840, 2160, 1920, 1080), (3840, 2160, 1280, 720),
+            (3840, 2160, 640, 360), (2880, 1800, 1919, 1199), (37, 21, 20, 11), (37, 21, 36, 21), (9, 9, 3, 3), (5, 7, 8, 5), (3, 2, 1, 1), (40, 40, 3, 39)] {
+            let stride = sw * 4 + 12;
+            let mut data: Vec<u8> = (0..stride * sh).map(|i| ((i * 2654435761usize) >> 13) as u8).collect();
+            // Some of it black and white, where rounding would go over.
+            for (i, b) in data.iter_mut().enumerate() { if (i / 64) % 3 == 0 { *b = if (i / 8) % 2 == 0 { 255 } else { 0 }; } }
+            let src = Bgra { width: sw, height: sh, stride, data: &data };
+            let (mut bgr, mut plain, mut fast) = (Vec::new(), I420::new(w, h), I420::new(1, 1));
+            scale_bgra_reference(&src, w, h, &mut bgr);
+            bgr_to_i420(&bgr, w, h, &mut plain);
+            Converter::default().convert(&src, w, h, &mut fast);
+            let off = plain.y.iter().zip(&fast.y).chain(plain.u.iter().zip(&fast.u)).chain(plain.v.iter().zip(&fast.v)).filter(|(a, b)| a != b).count();
+            assert_eq!(off, 0, "{sw}x{sh} -> {w}x{h}: bytes that differ");
+        }
+    }
+
+    #[test]
+    fn a_converter_follows_new_sizes() {
+        let data: Vec<u8> = (0..64 * 48 * 4).map(|i| ((i * 2654435761usize) >> 13) as u8).collect();
+        let src = Bgra { width: 64, height: 48, stride: 64 * 4, data: &data };
+        let mut c = Converter::default();
+        for (w, h) in [(30, 22), (64, 48), (48, 36), (30, 22)] {
+            let (mut a, mut b) = (I420::new(1, 1), I420::new(1, 1));
+            c.convert(&src, w, h, &mut a);
+            Converter::default().convert(&src, w, h, &mut b);
+            assert!(a.y == b.y && a.u == b.u && a.v == b.v, "{w}x{h}");
         }
     }
 
@@ -322,11 +426,8 @@ mod tests {
             let mut plain = I420::new(w, h);
             bgr_to_i420(&bgr, w, h, &mut plain);
             let mut fast = I420::new(1, 1);
-            to_i420(&bgra, 4, w * 4, w, h, &mut fast);
+            to_i420(&bgra, w * 4, w, h, &mut fast);
             assert!(plain.y == fast.y && plain.u == fast.u && plain.v == fast.v, "BGRA {w}x{h}");
-            let mut fast3 = I420::new(w, h);
-            to_i420(&bgr, 3, w * 3, w, h, &mut fast3);
-            assert!(plain.y == fast3.y && plain.u == fast3.u && plain.v == fast3.v, "BGR {w}x{h}");
         }
     }
 
