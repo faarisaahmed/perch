@@ -2,6 +2,8 @@
 //! in BT.709 video range, which the encoder also writes into the stream's VUI so browsers show the right colours.
 use openh264::formats::YUVSource;
 
+use std::ops::Range;
+
 /// An I420 picture with tightly packed planes.
 #[derive(Clone)]
 pub struct I420 {
@@ -176,42 +178,107 @@ pub fn bgr_to_i420(bgr: &[u8], w: usize, h: usize, out: &mut I420) {
 
 /// Converts a captured BGRA picture (already cropped to what is shown) into `out` at `w × h`.
 #[derive(Default)]
-pub struct Converter { sizes: (usize, usize, usize, usize), across: Filter, down: Filter }
+pub struct Converter {
+    sizes: (usize, usize, usize, usize),
+    across: Filter,
+    down: Filter,
+    /// Where the last picture went: only there can the next be made by its changed rows alone.
+    into: Option<(usize, usize, usize)>,
+}
 
 impl Converter {
-    pub fn convert(&mut self, src: &Bgra, w: usize, h: usize, out: &mut I420) {
-        // Not scaled (the usual case on a 1080p screen): straight from the capture.
-        if src.width == w && src.height == h { return to_i420(src.data, src.stride, w, h, out); }
-        if w == 0 || h == 0 { return; }
+    pub fn convert(&mut self, src: &Bgra, w: usize, h: usize, out: &mut I420) { self.convert_changed(src, w, h, out, None); }
+
+    /// `changed`: the rows of `src` that aren't as they were the last time, or None for all of them. The rest of `out`, if it
+    /// is the picture made then, stays.
+    pub fn convert_changed(&mut self, src: &Bgra, w: usize, h: usize, out: &mut I420, changed: Option<&[Range<usize>]>) {
         let sizes = (src.width, src.height, w, h);
-        if self.sizes != sizes { (self.sizes, self.across, self.down) = (sizes, Filter::new(src.width, w), Filter::new(src.height, h)); }
+        let into = Some((out.y.as_ptr() as usize, out.width, out.height));
+        let changed = if self.sizes == sizes && self.into == into { changed } else { None };
+        let plain = src.width == w && src.height == h;
+        if self.sizes != sizes {
+            self.sizes = sizes;
+            (self.across, self.down) = if plain || w == 0 || h == 0 { Default::default() } else { (Filter::new(src.width, w), Filter::new(src.height, h)) };
+        }
+        let pairs = match changed {
+            None => vec![0..h.div_ceil(2)],
+            Some(rows) => {
+                let mut on = vec![false; h.div_ceil(2)];
+                if plain { for r in rows { for p in r.start / 2..r.end.min(h).div_ceil(2) { on[p] = true; } } } else {
+                    for (p, on) in on.iter_mut().enumerate() {
+                        let (from, to) = (self.down.start[p * 2], self.down.start[(p * 2 + 1).min(h - 1)] + self.down.per);
+                        *on = rows.iter().any(|r| r.start < to && r.end > from);
+                    }
+                }
+                runs(&on)
+            }
+        };
+        self.fill(src, w, h, out, &pairs);
+        self.into = Some((out.y.as_ptr() as usize, out.width, out.height));
+    }
+
+    fn fill(&self, src: &Bgra, w: usize, h: usize, out: &mut I420, pairs: &[Range<usize>]) {
+        // Not scaled (the usual case on a 1080p screen): straight from the capture.
+        if src.width == w && src.height == h { return bands(w, h, out, pairs, |first, y, u, v| plain_band(src.data, src.stride, w, h, first, y, u, v)); }
+        if w == 0 || h == 0 { return; }
         // Two rows at a time are scaled and converted while they are still in the processor's cache.
         let (fx, fy) = (&self.across, &self.down);
-        bands(w, h, out, |first, y, u, v| scaled_band(src, fx, fy, w, h, first, y, u, v));
+        bands(w, h, out, pairs, |first, y, u, v| scaled_band(src, fx, fy, w, h, first, y, u, v));
     }
+}
+
+/// Where a row of flags is set: [no, yes, yes, no, yes] → 1..3, 4..5.
+fn runs(on: &[bool]) -> Vec<Range<usize>> {
+    let mut all: Vec<Range<usize>> = vec![];
+    for (i, _) in on.iter().enumerate().filter(|(_, on)| **on) {
+        match all.last_mut() { Some(r) if r.end == i => r.end += 1, _ => all.push(i..i + 1) }
+    }
+    all
 }
 
 /// Pixels of 4 bytes (B, G, R, A), rows `stride` bytes apart → I420, exactly as bgr_to_i420, in one pass over each pair of
 /// rows and split across a few threads. A 1080p frame took 9.7 ms on one thread by way of a BGR copy (Apple M1), as long
 /// as encoding it: together they held Roost under 50 frames a second.
 pub fn to_i420(src: &[u8], stride: usize, w: usize, h: usize, out: &mut I420) {
-    bands(w, h, out, |first, y, u, v| plain_band(src, stride, w, h, first, y, u, v));
+    bands(w, h, out, &[0..h.div_ceil(2)], |first, y, u, v| plain_band(src, stride, w, h, first, y, u, v));
 }
 
-/// Splits the picture over a few threads, whole pairs of rows to each: `work` gets its first row and its planes.
-fn bands(w: usize, h: usize, out: &mut I420, work: impl Fn(usize, &mut [u8], &mut [u8], &mut [u8]) + Sync) {
+/// Fewer pixels than this go on the calling thread: starting others takes as long as the work.
+const WORTH_SHARING: usize = 200_000;
+
+/// Splits those pairs of rows over a few threads: `work` gets the first row of a stretch and its planes.
+fn bands(w: usize, h: usize, out: &mut I420, stretches: &[Range<usize>], work: impl Fn(usize, &mut [u8], &mut [u8], &mut [u8]) + Sync) {
     if out.width != w || out.height != h { *out = I420::new(w, h); }
     if w == 0 || h == 0 { return; }
-    let (cw, ch) = (out.chroma_width(), h.div_ceil(2));
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
-    let pairs = ch.div_ceil(threads).max(1);
-    let I420 { y, u, v, .. } = out;
-    std::thread::scope(|scope| {
-        for (band, ((y, u), v)) in y.chunks_mut(pairs * 2 * w).zip(u.chunks_mut(pairs * cw)).zip(v.chunks_mut(pairs * cw)).enumerate() {
-            let work = &work;
-            scope.spawn(move || work(band * pairs * 2, y, u, v));
+    let cw = out.chroma_width();
+    let total: usize = stretches.iter().map(|r| r.len()).sum();
+    if total == 0 { return; }
+    let threads = if total * 2 * w < WORTH_SHARING { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6) };
+    let each = total.div_ceil(threads);
+    // Every thread's stretches, cut from the planes from top to bottom.
+    let mut jobs: Vec<Vec<(usize, &mut [u8], &mut [u8], &mut [u8])>> = vec![vec![]];
+    let (mut y, mut u, mut v, mut at, mut room) = (&mut out.y[..], &mut out.u[..], &mut out.v[..], 0, each);
+    for r in stretches {
+        let mut from = r.start;
+        while from < r.end {
+            if room == 0 { jobs.push(vec![]); room = each; }
+            let n = (r.end - from).min(room);
+            let (ys, us, vs);
+            (_, y) = std::mem::take(&mut y).split_at_mut((from - at) * 2 * w);
+            (_, u) = std::mem::take(&mut u).split_at_mut((from - at) * cw);
+            (_, v) = std::mem::take(&mut v).split_at_mut((from - at) * cw);
+            let rows = (n * 2 * w).min(y.len());
+            (ys, y) = std::mem::take(&mut y).split_at_mut(rows);
+            (us, u) = std::mem::take(&mut u).split_at_mut(n * cw);
+            (vs, v) = std::mem::take(&mut v).split_at_mut(n * cw);
+            jobs.last_mut().unwrap().push((from * 2, ys, us, vs));
+            (at, from, room) = (from + n, from + n, room - n);
         }
-    });
+    }
+    let work = &work;
+    let all = |job: Vec<(usize, &mut [u8], &mut [u8], &mut [u8])>| for (first, y, u, v) in job { work(first, y, u, v); };
+    if jobs.len() == 1 { return all(jobs.pop().unwrap()); }
+    std::thread::scope(|scope| { for job in jobs { scope.spawn(move || all(job)); } });
 }
 
 /// `fn name(..)`: the body compiled once for any PC and, on x64, once more with AVX2, used where the processor has it
@@ -359,6 +426,50 @@ pub fn scale_bgra_reference(src: &Bgra, dst_w: usize, dst_h: usize, out: &mut Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pictures that change a little at a time, by the changed rows alone: the same as each converted whole.
+    #[test]
+    fn the_changed_rows_alone_make_the_same_picture() {
+        let mut seed = 5u32;
+        let mut rnd = move |n: usize| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as usize % n };
+        for (sw, sh, w, h) in [(640, 361, 640, 361), (1920, 1080, 1920, 1080), (1920, 1080, 1280, 720), (2560, 1440, 1920, 1080), (1000, 700, 334, 234), (642, 362, 640, 360), (64, 48, 2, 2)] {
+            let mut data: Vec<u8> = (0..sw * sh * 4).map(|_| rnd(256) as u8).collect();
+            let (mut c, mut out) = (Converter::default(), I420::new(w, h));
+            c.convert(&Bgra { width: sw, height: sh, stride: sw * 4, data: &data }, w, h, &mut out);
+            for i in 0..12 {
+                let rows: Vec<Range<usize>> = (0..rnd(4)).map(|_| { let a = rnd(sh); a..(a + 1 + rnd(if i % 3 == 0 { sh } else { 9 })).min(sh) }).collect();
+                for r in &rows { for b in &mut data[r.start * sw * 4..r.end * sw * 4] { *b = b.wrapping_mul(29).wrapping_add(i as u8 + 1); } }
+                let src = Bgra { width: sw, height: sh, stride: sw * 4, data: &data };
+                c.convert_changed(&src, w, h, &mut out, Some(&rows));
+                let mut whole = I420::new(w, h);
+                Converter::default().convert(&src, w, h, &mut whole);
+                assert!(out.y == whole.y && out.u == whole.u && out.v == whole.v, "{sw}x{sh} to {w}x{h}, change {i}: {rows:?}");
+            }
+            // Somewhere else, nothing of the last picture is there: all of it is made.
+            let src = Bgra { width: sw, height: sh, stride: sw * 4, data: &data };
+            let mut other = I420::new(w, h);
+            c.convert_changed(&src, w, h, &mut other, Some(&[]));
+            assert!(other.y == out.y && other.u == out.u && other.v == out.v);
+        }
+    }
+
+    /// How long a small change takes against the whole: cargo test --release changed_rows_timings -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn changed_rows_timings() {
+        for (sw, sh, w, h) in [(1920, 1080, 1920, 1080), (2560, 1440, 1920, 1080), (3840, 2160, 1920, 1080)] {
+            let data: Vec<u8> = (0..sw * sh * 4).map(|i| (i * 31 % 251) as u8).collect();
+            let src = Bgra { width: sw, height: sh, stride: sw * 4, data: &data };
+            let (mut c, mut out) = (Converter::default(), I420::new(w, h));
+            c.convert(&src, w, h, &mut out);
+            let mut time = |rows: Option<&[Range<usize>]>| {
+                let mut t: Vec<f64> = (0..60).map(|_| { let t = std::time::Instant::now(); c.convert_changed(&src, w, h, &mut out, rows); t.elapsed().as_secs_f64() * 1000.0 }).collect();
+                t.sort_by(f64::total_cmp);
+                t[30]
+            };
+            println!("{sw}x{sh} to {w}x{h}: whole {:.2} ms, 40 rows of it {:.2}, a third {:.2}", time(None), time(Some(&[300..340])), time(Some(&[0..sh / 3])));
+        }
+    }
 
     #[test]
     fn the_faster_scaler_matches_the_reference_byte_for_byte() {

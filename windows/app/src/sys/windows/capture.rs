@@ -5,6 +5,7 @@ use super::screens;
 use crate::media::yuv::{Bgra, Converter, I420};
 use crate::planner::Rect;
 use crate::system::{DisplayInfo, SourceError, VideoSource};
+use std::ops::Range;
 use std::time::{Duration, Instant};
 use windows::core::Interface;
 use windows::Win32::Foundation::{RECT, HMODULE, POINT};
@@ -235,6 +236,8 @@ struct Duplication {
     /// What is shown, without the pointer, as of the last compose; `stale` says what of it is older than the staging texture.
     crop: Vec<u8>,
     stale: Stale,
+    /// The rows of it the pointer was drawn on in the last picture.
+    drawn_on: Range<usize>,
     /// When the whole screen was last copied, not only what Windows said had changed.
     whole_at: Instant,
     conv: Converter,
@@ -291,7 +294,7 @@ impl Duplication {
                     let dd = dup.GetDesc();
                     return Ok(Self { device, ctx, dup, staging: None, dw: dd.ModeDesc.Width as usize, dh: dd.ModeDesc.Height as usize,
                         rotation: dd.Rotation, display, region: None, w: 0, h: 0, have: false, anew: false, pointer: Pointer::default(), own: None,
-                        crop: vec![], stale: Stale::All, whole_at: Instant::now(), conv: Converter::default(), taken: None, took: Default::default(),
+                        crop: vec![], stale: Stale::All, drawn_on: 0..0, whole_at: Instant::now(), conv: Converter::default(), taken: None, took: Default::default(),
                         #[cfg(test)] proof: None });
                 }
             }
@@ -387,10 +390,19 @@ impl Duplication {
             self.ctx.Unmap(&staging, 0);
         } }
         let under = self.pointer.under(&self.crop, rw, rh, rx as i32, ry as i32);
+        // Only the rows that changed are converted: with something new in them, and where the pointer was and is.
+        let row = rw * 4;
+        let on = under.first().map_or(0, |(at, _)| at / row)..under.last().map_or(0, |(at, _)| at / row + 1);
+        let was = std::mem::replace(&mut self.drawn_on, on.clone());
+        let changed = match &stale {
+            Stale::All => None,
+            Stale::Parts(p) => Some(p.iter().map(|p| (p.top as usize).saturating_sub(ry).min(rh)..(p.bottom as usize).saturating_sub(ry).min(rh))
+                .chain([was, on]).filter(|r| !r.is_empty()).collect::<Vec<_>>()),
+        };
         self.pointer.draw(&mut self.crop, rw, rh, rx as i32, ry as i32);
         self.took[1] = t.elapsed() - self.took[0];
         let src = Bgra { width: rw, height: rh, stride: rw * 4, data: &self.crop };
-        self.conv.convert(&src, self.w, self.h, out);
+        self.conv.convert_changed(&src, self.w, self.h, out, changed.as_deref());
         self.took[2] = t.elapsed() - self.took[0] - self.took[1];
         for (at, was) in under { self.crop[at..at + was.len()].copy_from_slice(&was); }
         Ok(())
@@ -624,7 +636,15 @@ mod parts_tests {
             let (t, mut n, mut took) = (Instant::now(), 0u32, [Duration::ZERO; 3]);
             while t.elapsed() < Duration::from_secs(3) {
                 if n % 3 == 0 { super::pointer_tests::nudge(if n % 60 < 30 { 7 } else { -7 }); } // its picture must not stay behind
-                if d.next(&mut pic, Duration::from_millis(40)).unwrap() { n += 1; for (s, x) in took.iter_mut().zip(d.took) { *s += x; } }
+                if d.next(&mut pic, Duration::from_millis(40)).unwrap() {
+                    // Only the changed rows of it were converted: as good as all of them.
+                    if on && n % 5 == 4 {
+                        let mut whole = I420::new(w, h);
+                        d.stale = Stale::All;
+                        d.compose(&mut whole).unwrap();
+                        assert!(pic.y == whole.y && pic.u == whole.u && pic.v == whole.v, "picture {n} differs from one converted whole");
+                    }
+                    n += 1; for (s, x) in took.iter_mut().zip(d.took) { *s += x; } }
             }
             let p = d.proof.take().unwrap();
             let ms = |x: Duration| x.as_secs_f64() * 1000.0 / n.max(1) as f64;
