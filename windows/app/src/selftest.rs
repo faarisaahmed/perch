@@ -2,7 +2,24 @@
 //! and on Windows the displays, capture and sound), printed one per line. Exit 0 when all pass.
 use crate::media::{h264::H264, opus::AudioPipeline, synthetic, yuv::I420};
 
+/// Set in the second process that times the encoders.
+const ENCODERS_ONLY: &str = "ROOST_SELFTEST_ENCODERS";
+
+/// The PC's own video encoders: reported, never counted (Roost doesn't use them yet), and timed in a process of their
+/// own, because a graphics driver can crash the one it is in.
+#[cfg(windows)]
+fn encoders() {
+    let r = std::env::current_exe().and_then(|me| std::process::Command::new(me).arg("--selftest").env(ENCODERS_ONLY, "1").status());
+    match r {
+        Ok(s) if s.success() => {}
+        Ok(s) => println!("info the encoder timing stopped early ({s})"),
+        Err(e) => println!("info the encoder timing didn't start: {e}"),
+    }
+}
+
 pub fn run() -> i32 {
+    #[cfg(windows)]
+    if std::env::var_os(ENCODERS_ONLY).is_some() { crate::sys::mf::selftest(|l| println!("info {l}")); return 0; }
     let failed = std::cell::Cell::new(0);
     let check = |name: &str, r: Result<String, String>| match r {
         Ok(detail) => println!("ok   {name}{}", if detail.is_empty() { String::new() } else { format!(" ({detail})") }),
@@ -99,9 +116,7 @@ pub fn run() -> i32 {
     let failed = failed.get();
     let counted = if lenient { core_failed } else { failed };
     if counted == 0 { println!("all checks passed{}", if lenient && failed > core_failed { " (PC-specific failures ignored)" } else { "" }); }
-    // Reported, never counted, and last: Roost doesn't use these encoders yet, and a graphics driver that crashes here
-    // must not take the answers above with it.
     #[cfg(windows)]
-    for (name, r) in crate::sys::mf::selftest() { println!("info {name}: {}", r.unwrap_or_else(|e| format!("doesn't work: {e}"))); }
+    encoders();
     if counted == 0 { 0 } else { 1 }
 }

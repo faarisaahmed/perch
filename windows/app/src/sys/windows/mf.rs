@@ -306,25 +306,28 @@ fn time(started: Instant, pics: &[I420], mut encode: impl FnMut(&I420, bool, u64
 }
 
 /// Every H.264 encoder this PC has, one line each, beside OpenH264 on the same pictures. No hardware one is no failure.
-pub fn selftest() -> Vec<(String, Result<String, String>)> {
+/// Each is named before it starts, so a crash in a graphics driver says whose it is.
+pub fn selftest(say: impl Fn(&str)) {
     unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
     let pics: Vec<I420> = (0..PICTURES).map(|i| { let mut p = I420::new(W, H); crate::media::synthetic::draw(&mut p, i as u64, None); p }).collect();
+    let result = |r: Result<String, String>| say(&format!("  {}", r.unwrap_or_else(|e| format!("doesn't work: {e}"))));
+    say("1080p with OpenH264:");
     let started = Instant::now();
-    let mut out = vec![("1080p with OpenH264".to_string(), H264::for_viewers(W, H, 60, 6000, None, true).and_then(|mut e| time(started, &pics, |p, k, t| e.encode(p, k, t))))];
+    result(H264::for_viewers(W, H, 60, 6000, None, true).and_then(|mut e| time(started, &pics, |p, k, t| e.encode(p, k, t))));
     for hardware in [true, false] {
-        let kind = if hardware { "graphics chip" } else { "Media Foundation in software" };
+        let kind = if hardware { "the graphics chip" } else { "Media Foundation in software" };
+        say(&format!("1080p with {kind}:"));
         match encoders(hardware) {
-            Err(e) => out.push((format!("1080p, {kind}"), Ok(format!("not here: {e}")))),
-            Ok(list) if list.is_empty() => out.push((format!("1080p, {kind}"), Ok("no encoder on this PC".into()))),
+            Err(e) => say(&format!("  not here: {e}")),
+            Ok(list) if list.is_empty() => say("  no encoder on this PC"),
             Ok(list) => for a in &list {
+                say(&format!("  {}:", name_of(a)));
                 let started = Instant::now();
-                let r = MfH264::new(a, W, H, 60, 6000, true).and_then(|mut e| {
+                result(MfH264::new(a, W, H, 60, 6000, true).and_then(|mut e| {
                     let said = time(started, &pics, |p, k, t| e.encode(p, k, t))?;
                     Ok(if e.refused.is_empty() { said } else { format!("{said}; refused: {}", e.refused.join(", ")) })
-                });
-                out.push((format!("1080p, {kind}: {}", name_of(a)), r));
+                }));
             },
         }
     }
-    out
 }

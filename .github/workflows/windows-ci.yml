@@ -51,6 +51,8 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
       - name: Self-test (screen and sound checks are reported only; CI machines have neither)
         working-directory: windows/app
+        # Not PowerShell: it doesn't wait for a windowed program such as roost.exe, so a failure here went unseen.
+        shell: bash
         env:
           ROOST_SELFTEST_LENIENT: '1'
         run: target/${{ matrix.target }}/release/roost.exe --selftest
