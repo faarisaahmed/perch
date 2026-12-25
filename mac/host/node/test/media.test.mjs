@@ -1819,7 +1819,7 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
 
 // A session's start over a pretend link: a first picture of `kb` kB, and a small one every 17 ms from then on. Everything
 // as it is sent and as it gets there, the link's buffer holding `queue` ms.
-function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0 }) {
+function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0, pageAt = 0 }) { // `pageAt`: another whole picture then
   let t = 1000, free = 0, lost = 0, page = 0; // `busy`: how long the page takes over an answer that came at some ms
   const backs = [], there = [], rates = [], overflows = [];
   const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, onBitrate: k => rates.push([t - 1000, k]),
@@ -1845,7 +1845,7 @@ function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, s
     for (let ms = 0; ms < 2500; ms++) {
       t = 1000 + ms;
       if (ms % 17 === 0) {
-        const n = ms ? 1 : kb, size = ms ? small : 1000;
+        const big = !ms || (pageAt && ms >= pageAt && ms < pageAt + 17), n = big ? kb : 1, size = big ? 1000 : small;
         m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(size) })), bytes: n * size, keyframe: !ms });
       }
       if (ms % 5 === 0) m.pacer._tick();
@@ -1878,6 +1878,19 @@ test('the first picture of a session tells how fast the link is before the rest 
   // A page that never answers: on after a while, as before.
   const mute = sessionStart({ rate: 100_000, answers: false });
   assert.ok(mute.there[0].at < 2000 && mute.target === 6000 && mute.opening === null && !mute.waiting, JSON.stringify(mute.there[0]));
+});
+
+test('the next whole picture on a slow link goes no faster than that link, and still shows when it was none', () => {
+  for (const rate of [1000, 1500, 3000]) {
+    const r = sessionStart({ rate, pageAt: 1400 });
+    assert.equal(r.lost, 0, `${rate}`);
+    assert.ok(r.target < rate, `${rate}: ${r.target}`);
+  }
+  // A phone's page so busy at the start that both answers were late.
+  const busy = ms => (ms > 10 && ms < 220 ? 90 : 0), rtt = 12;
+  const taken = sessionStart({ rate: 100_000, rtt, busy }), shown = sessionStart({ rate: 100_000, rtt, busy, pageAt: 1400 });
+  assert.ok(taken.target < 4000, `taken for a slow one: ${taken.target}`);
+  assert.ok(shown.target > taken.target * 1.25, `${taken.target} -> ${shown.target}`);
 });
 
 test('what piled up behind a full picture waits until that is there and the decoder is ready, then goes one by one', () => {

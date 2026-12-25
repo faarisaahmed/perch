@@ -1229,7 +1229,7 @@ export class Pacer {
     const cap = f ? this.capKbps(f) : 0;
     if (cap) return cap / 8;
     const rate = Math.max(FLOOR_KBPS, this.rateKbps());
-    const whole = !!f && this.whole(f), room = whole || f?.behind ? this.roomKbps() : 0;
+    const whole = !!f && this.whole(f), room = whole || f?.behind ? this.roomKbps(f) : 0;
     if (!whole && !room) return rate * this.burst / 8;
     if (room) return Math.min(rate * this.burst, Math.max(rate, room)) / 8;
     return Math.max(rate * this.burst, Math.min(rate * SWIFT_BURST, this.swiftKbps())) / 8;
@@ -1370,6 +1370,7 @@ export class MediaSender {
     this.leads = 0;
     this.opening = null; // the first whole picture of a session, while it tells how fast the link is: see OPEN_BYTES
     this.opened = false;
+    this.again = null;   // the last whole picture since, while a slow link is taken at its word: see _againFrom
     this.linkKbps = 0; // what a probe found the link to carry, 0: more than it was sent at, or not known (HELD_UP)
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 }; // what is sent faster than that to find out: see PROBE_BYTES
     this.enabled = false;
@@ -1398,13 +1399,14 @@ export class MediaSender {
       // whether the link is still poor, see _probed. Until one says it is: on a 600 kbit/s link each big picture after it,
       // sent at 4 Mbit/s, filled the buffer, and the picture stood still for 2.6 s in 20 instead of 0.8.)
       rateKbps: () => (this._probing() ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
-      send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._openFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); this._openSent(p.payload.length, f); },
-      patient: () => !!this.opening || (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease),
+      send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._openFrom(f); this._againFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); this._openSent(p.payload.length, f); this._againSent(p.payload.length, f); },
+      patient: () => !!this.opening || this.bitrate.earlyVerdict || (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease),
       capKbps: f => this._openCap(f),
-      roomKbps: () => {
+      roomKbps: f => {
         // (Only until this session has found its own limit. With pages held to that as well, a 3 Mbit/s link lost less, and
         // still showed fewer pictures, the slowest twentieth of them 100 ms later: real.bench.mjs, 24 December 2026.)
         const b = this.bitrate;
+        if (b.earlyVerdict) return this.again?.of === f && this.again.sent < PROBE_BYTES ? 0 : b.ceiling * 0.95;
         return !this.pacer.patient() || this._probing() ? 0 : this.linkKbps ? this.linkKbps * 0.95 : b.room * ROOM_OVER;
       },
       onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe }; this._waitArrived(f); this._measure(f); },
@@ -1526,6 +1528,23 @@ export class MediaSender {
     return true;
   }
 
+  // A link its first pictures said is slow, and nothing since has said otherwise (earlyVerdict): whole pictures go no faster
+  // than that. At 2.5 times the bitrate the page after the first lost 37% of its packets at 1.5 Mbit/s, and the picture stood
+  // still for 2 s. But their first PROBE_BYTES do go faster, between two echoes: or a fast link taken for a slow one, a
+  // phone's page having been busy, would never show that it isn't.
+  _againFrom(f) {
+    if (this.again?.of === f || !this.echo || this.opening || f.next > 1 || !this.bitrate.earlyVerdict || !this.pacer.whole(f)) return;
+    this.again = { of: f, sent: 0, lead: LEAD_ECHO + ++this.leads, leadAt: 0, from: this.now() };
+    this.echo(this.again.lead);
+  }
+
+  _againSent(bytes, f) {
+    const a = this.again;
+    if (a?.of !== f || a.sent >= PROBE_BYTES) return;
+    a.sent += bytes;
+    if (a.sent >= PROBE_BYTES) this._askBehind(a.sent, a.from, a);
+  }
+
   // The link takes `kbps`, or as much as it was sent (0).
   _openKnown(kbps) {
     const o = this.opening, b = this.bitrate;
@@ -1587,6 +1606,7 @@ export class MediaSender {
     if (n <= 0) { this._judgeFirst(n); return; }
     if (n === this.arrived) { this.pacer.nextAt = Math.min(this.pacer.nextAt, this.pacer.now() + DECODER_READY_MS); return; }
     if (this._openEcho(n)) return;
+    if (n === this.again?.lead) { this.again.leadAt = this.now(); return; }
     if (n === this.probe.lead) { this.probe.leadAt = this.now(); return; }
     const e = this.echoing;
     if (!e || e.n !== n || e.done) return;
@@ -1597,6 +1617,7 @@ export class MediaSender {
     const t = this.now(), whole = t - e.from, took = e.probe?.leadAt ? Math.max(t - e.probe.leadAt, whole / 2) : whole;
     const before = this.bitrate.target, kbps = e.bytes * 8 / Math.max(1, took);
     if (this.bitrate.earlyVerdict) { this.bitrate.noteQuicker(kbps); return; }
+    if (e.probe && e.probe === this.again) return; // (cut since: it says nothing more)
     const gap = e.probe?.leadAt ? e.bytes * 8 / Math.max(1, t - e.probe.leadAt) : 0, swift = gap > 0 && gap >= e.probe.pace * HELD_UP;
     if (gap && !swift) this.linkKbps = gap;
     this.bitrate.noteProven(kbps, this.bitrate.preset.kbps);
