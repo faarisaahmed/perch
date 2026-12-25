@@ -1626,6 +1626,8 @@ export class MediaSender {
   }
 
   noteEcho(n) {
+    // (Without a number it answers "still there?", see Session._checkSilent; and `undefined` is also what no measurement waits for.)
+    if (!Number.isFinite(n)) return;
     if (n <= 0) { this._judgeFirst(n); return; }
     if (n === this.arrived) { this.pacer.nextAt = Math.min(this.pacer.nextAt, this.pacer.now() + DECODER_READY_MS); return; }
     if (this._openEcho(n)) return;

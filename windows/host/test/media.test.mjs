@@ -1596,6 +1596,12 @@ test('bitrate: Chrome\'s estimate climbing back out of a crash is not followed d
   assert.ok(b.target >= 4500, `back where it was within 12 s: ${b.target} kbit/s`);
 });
 
+test('sender: an answer without a number is not taken for the answer to a measurement', () => {
+  const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', echo: () => {} });
+  for (const n of [undefined, null, NaN, 'x', {}]) m.noteEcho(n);
+  assert.ok(!m.probe.leadAt, 'nor does it touch the one that is running');
+});
+
 // A direct route over a phone network whose delay comes and goes (0 to 125 ms, for a second or two at a time) whatever is sent.
 function phoneRun(cap, seconds = 120) {
   let t = 0, seed = 5, q = 0, late = 0, until = 0, target = 0, queued = 0, n = 0;

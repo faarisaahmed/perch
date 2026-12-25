@@ -1562,6 +1562,36 @@ test('a viewer out of sight gets no picture, only sound; back, the picture start
   assert.equal(v.media.kinds[f0], 'K', 'the first frame back is a keyframe');
 });
 
+test('a page out of sight that answers "still there?" keeps its session, and has the picture back when it returns', async (t) => {
+  // The answer has no number, and was taken for the answer to a measurement that wasn't running: an error, and the session
+  // over, for a phone that had looked at another app for ten seconds (host.log, 25 December 2026).
+  const ctx = await pairedHost(t);
+  const { v } = await passkey(t, ctx);
+  await v.waitForMedia(m => m.keyframes >= 1 && m.frames >= 5);
+  await sleep(600);
+  v.send({ t: 'away', on: true });
+  for (const n of [undefined, null, 'x', 1e12]) v.send({ t: 'echo', n });
+  await sleep(300);
+  const f0 = v.media.frames;
+  v.send({ t: 'away', on: false });
+  await v.waitForMedia(m => m.frames >= f0 + 5);
+});
+
+test('an error over one message ends a sign-in, not a session that is running', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const run = async state => {
+    const denied = [], errors = [];
+    const s = { state, chain: Promise.resolve(), controlRate: { take: () => true }, clipPartRate: { take: () => true }, log: { error: (...a) => errors.push(a) },
+      async _handle() { this.state = 'ready'; throw new TypeError('oops'); }, _deny: why => denied.push(why) };
+    Session.prototype._onControl.call(s, '{"t":"x"}');
+    await s.chain;
+    assert.equal(errors.length, 1);
+    return denied;
+  };
+  assert.deepEqual(await run('ready'), []);
+  assert.deepEqual(await run('auth'), ['error']);
+});
+
 test('out of sight for a while: the screen is captured once a second, and at full speed again the moment the viewer is back', async (t) => {
   const { REST_AFTER_MS } = await import('../src/session.mjs');
   const ctx = await pairedHost(t);

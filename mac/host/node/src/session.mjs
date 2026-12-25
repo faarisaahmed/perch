@@ -230,9 +230,10 @@ export class Session {
     try { msg = JSON.parse(data); } catch { return this._protocol('control message is not JSON'); }
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return this._protocol('control message has no type');
     // Handlers wait on crypto; run them one at a time, in order.
-    this.chain = this.chain.then(() => this._handle(msg)).catch(e => {
+    let running = false;
+    this.chain = this.chain.then(() => { running = this.state === 'ready'; return this._handle(msg); }).catch(e => {
       this.log?.error('control handler failed:', e);
-      this._deny('error');
+      if (!running) this._deny('error'); // (signed in, one message that went wrong is no reason to end it all)
     });
   }
 
