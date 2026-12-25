@@ -401,6 +401,26 @@ test('pacer: ticks that come late (Windows: every 15.6 ms) are made up for, an i
   pacer.stop();
 });
 
+test('pacer: a whole picture takes the place of what still waits ahead of it', () => {
+  let t = 0;
+  const p = new Pacer({ rateKbps: () => 480, now: () => t, send: () => {} }); // (150 bytes a ms)
+  const push = (bytes, keyframe, stuck = false) => { p.push({ bytes, keyframe, stuck, ts: 0, packets: Array.from({ length: bytes / 1200 }, () => ({ payload: Buffer.alloc(1200) })) }); clearInterval(p.timer); p.timer = 1; };
+  const go = ms => { for (const end = t + ms; t < end;) { t += 5; p._tick(); if (!p.queue.length) p.timer = 1; } };
+  const waiting = () => p.queue.map(f => f.bytes);
+  try {
+    push(36_000, false); go(50); push(1200, false); push(2400, false);
+    push(60_000, true);
+    assert.deepEqual(waiting(), [36_000, 60_000], 'what is leaving goes on, the rest is of no use any more');
+    p.clear();
+    push(36_000, false); go(50); push(1200, false);
+    push(60_000, true, true);
+    assert.deepEqual(waiting(), [60_000], 'nothing goes ahead for a viewer that can\'t show it');
+    push(1200, false);
+    push(24_000, true);
+    assert.deepEqual(waiting(), [24_000], 'nor a big one with more left than the new one is');
+  } finally { p.timer = null; p.stop(); }
+});
+
 test('pacer: when far behind it drops what is queued and asks for a keyframe', () => {
   const clock = fakeClock();
   let overflows = 0;
@@ -961,6 +981,52 @@ function fakeSender(ssrc) {
     subs,
   };
 }
+
+test('a viewer that saw nothing for a while gets no second whole picture while the first is on its way', () => {
+  // 245 kB at 1.5 Mbit/s take 1.3 s. The page asked after 1 s, and the 200 kB sent for that made the next ones wait 1.1 s more.
+  let t = 1000;
+  const asked = [], video = fakeSender(1);
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t, onKeyframe: () => asked.push(t) });
+  Object.assign(m.pacer, { now: () => t, last: t, rateKbps: () => 600 }); // (sent at 2.5 times that)
+  const give = (bytes, keyframe) => {
+    m.pacer.push({ bytes, keyframe, ts: 0, packets: Array.from({ length: Math.ceil(bytes / 1200) }, () => ({ header: {}, payload: Buffer.alloc(1200) })) });
+    clearInterval(m.pacer.timer);
+    m.pacer.timer = 1;
+  };
+  const go = ms => { for (const end = t + ms; t < end;) { t += 5; if (m.pacer.queue.length) { m.pacer.timer = 1; m.pacer._tick(); } } };
+  m.start();
+  m.waitingForKeyframe = false;
+  assert.equal(asked.length, 1, 'the session starts with one');
+  give(240_000, true);
+  go(1000);
+  assert.ok(m.pacer.queue.length, 'still leaving');
+  assert.equal(m.askKeyframe('viewer asked', true), false);
+  video.pli();
+  assert.equal(asked.length, 1);
+  go(400);
+  assert.equal(m.pacer.queue.length, 0, 'gone');
+  m.askKeyframe('viewer asked', true);
+  assert.equal(asked.length, 1, 'just gone: the viewer can\'t have it yet');
+  go(300);
+  assert.equal(m.askKeyframe('viewer asked', true), true, 'it should have it by now: asked again, it gets another');
+  assert.equal(asked.length, 2);
+  // A big change on its way helps as well, unless packets went missing: it may build on what never came.
+  go(1000);
+  give(120_000, false);
+  go(300);
+  m.askKeyframe('viewer asked', true);
+  assert.equal(asked.length, 2);
+  m._resend([1]);
+  assert.equal(m.askKeyframe('viewer asked', true), true);
+  assert.equal(asked.length, 3);
+  // Any other reason still counts at once.
+  go(1500);
+  give(240_000, true);
+  go(100);
+  assert.equal(m.askKeyframe('queue overflow'), true);
+  m.pacer.timer = null;
+  m.stop();
+});
 
 test('sender: nothing before start, waits for a keyframe, throttles keyframe requests, reacts to feedback', async () => {
   const video = fakeSender(1111), audio = fakeSender(2222);

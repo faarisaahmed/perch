@@ -777,7 +777,7 @@ export class Session {
       case 'seen':
         return this._seen(msg);
       case 'keyframe':
-        this.media.askKeyframe('viewer asked');
+        this.media.askKeyframe('viewer asked', true);
         return;
       case 'no-hevc':
         // Its browser said it decodes HEVC, and then didn't: H.264 for the rest of the session.

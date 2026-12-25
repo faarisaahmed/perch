@@ -777,7 +777,7 @@ export class Session {
       case 'seen':
         return this._seen(msg);
       case 'keyframe':
-        this.media.askKeyframe('viewer asked');
+        this.media.askKeyframe('viewer asked', true);
         return;
       case 'away': {
         // The viewer's page is out of sight (another app, another tab) or back. While away no picture goes to it,

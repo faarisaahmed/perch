@@ -30,6 +30,7 @@ export function absSendTime(ntp = ntpNow()) {
 }
 export const RTP_MTU = 1200;
 const KEYFRAME_MIN_GAP_MS = 500;
+const ON_ITS_WAY_MS = 250; // a big picture is still on its way to the viewer for this long after its last packet left
 const REMB_FEEDBACK_COUNT = 15;
 const U32 = 2 ** 32;
 // Packet loss is judged over at least this many packets. Chrome sends a receiver report with every NACK, so a single
@@ -1218,6 +1219,7 @@ export class Pacer {
         if (!frame.keyframe) return false;
       }
     }
+    if (frame.keyframe && this.queue.length) this._replacedBy(frame);
     // (What waits while a whole picture leaves isn't late for that. Counted as late, the small ones behind a big one had
     // everything thrown away and another big one asked for, over and over. `patient`: while roomKbps goes for the
     // session's first pictures, and at no other time. And only for the one leaving now: pages that come
@@ -1246,6 +1248,14 @@ export class Pacer {
       clearInterval(this.timer);
       this.timer = null;
     }
+  }
+
+  // A whole picture needs nothing of what still waits, and shows something newer. Behind it all, the one a 600 kbit/s viewer
+  // with a broken picture had asked for was still waiting 2 s later (140 KB of changes to the broken one went first).
+  // Only what is leaving goes on, unless the viewer can't use it (`stuck`) or more of it is left than the new one is.
+  _replacedBy(frame) {
+    const head = this.queue[0], left = head.bytes * (1 - head.next / head.packets.length);
+    this.queue = head.next > 0 && !frame.stuck && left <= frame.bytes ? [head] : [];
   }
 
   clear() {
@@ -1324,6 +1334,9 @@ export class MediaSender {
     this.enabled = false;
     this.waitingForKeyframe = true;
     this.lastKeyframeAsk = -Infinity;
+    this.stuck = false;      // the next whole picture is for a viewer that can't show what it gets
+    this.bigGone = null;     // when the last big picture's last packet left
+    this.missedAt = -Infinity; // when the browser last said packets are missing
     this.quality = QUALITY[quality] ? quality : DEFAULT_QUALITY;
     this.droppedAt = -Infinity; // when the pacer last dropped what it held because the link couldn't keep up
     this.recent = [];   // [time, bytes] of video packets sent in the last second
@@ -1351,7 +1364,7 @@ export class MediaSender {
         const b = this.bitrate;
         return !this.pacer.patient() || this._probing() ? 0 : this.linkKbps ? this.linkKbps * 0.95 : b.room * ROOM_OVER;
       },
-      onSent: f => this._measure(f),
+      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe }; this._measure(f); },
       swiftKbps: () => (this.bitrate.unspent ? this.swift.kbps : 0),
       onOverflow: (freshKeyframe) => {
         this.droppedAt = now();
@@ -1385,7 +1398,7 @@ export class MediaSender {
     if (video?.onPictureLossIndication) {
       this.subs.push(video.onPictureLossIndication.subscribe(() => {
         this.totals.plis++;
-        this.askKeyframe('browser asked (PLI)');
+        this.askKeyframe('browser asked (PLI)', true);
       }));
     }
     if (video?.onRtcp) this.subs.push(video.onRtcp.subscribe(p => this._onRtcp(p)));
@@ -1540,8 +1553,13 @@ export class MediaSender {
   }
 
   // Throttled: the browser may send several PLIs for one loss, and the encoder only needs one keyframe.
-  askKeyframe(why) {
+  // `stuck`: the viewer asks because nothing new has been shown for a while. It can't tell a lost picture from a big one still
+  // arriving: 245 KB take 1.3 s at 1.5 Mbit/s, the page asked after 1 s, and a second whole picture made the next ones
+  // wait another 1.1 s, at every start (each picture traced on Windows, 24 December 2026). It asks again if that one didn't help.
+  askKeyframe(why, stuck = false) {
     const t = this.now();
+    if (stuck && this._onItsWay(t)) { this.log?.debug(`keyframe: ${why}, but a big picture is on its way`); return false; }
+    if (stuck) this.stuck = true;
     const wait = KEYFRAME_MIN_GAP_MS - (t - this.lastKeyframeAsk);
     if (wait > 0) {
       // Too soon after the last one: ask once the gap is over instead of not at all. A viewer that asks only once
@@ -1553,6 +1571,13 @@ export class MediaSender {
     }
     this._keyframeNow(why);
     return true;
+  }
+
+  // (A whole picture needs nothing before it. A big change does: with packets missing it may be of no use.)
+  _onItsWay(t) {
+    const q = this.pacer.queue, helps = f => f.keyframe || t - this.missedAt > 1000;
+    if (q.some(f => f.keyframe) || (q.length && this.pacer.whole(q[0]) && helps(q[0]))) return true;
+    return !!this.bigGone && t - this.bigGone.at < ON_ITS_WAY_MS && helps(this.bigGone);
   }
 
   _keyframeNow(why) {
@@ -1575,7 +1600,8 @@ export class MediaSender {
     let bytes = 0;
     for (const p of packets) bytes += p.payload.length;
     if (keyframe) this.totals.keyframes++;
-    this.pacer.push({ packets, bytes, keyframe, ts });
+    this.pacer.push({ packets, bytes, keyframe, ts, stuck: keyframe && this.stuck });
+    if (keyframe) this.stuck = false;
   }
 
   // werift's sender fills in the negotiated payload type and its own SSRC (and the header extensions), so the
@@ -1605,6 +1631,7 @@ export class MediaSender {
   // link that was 500-700 packets a second for its buffer to throw away, and 0.6 frames a second got through, 2.7 s
   // late, where 12 do now, 0.15 s late (tests/e2e/latency.bench.mjs, December 2026).
   _resend(lost) {
+    if (lost.length) this.missedAt = this.now();
     const transport = this.video.dtlsTransport;
     if (!transport?.sendRtp) return;
     // The older ones not while the link is full, or was a moment ago: there the loss is its buffer overflowing, and old packets sent
