@@ -488,7 +488,7 @@ export class Controller {
       ?? { id: 0, name: 'Display', width: 0, height: 0, main: true };
   }
 
-  _sendCapture(session) {
+  _sendCapture(session, kbps = session.media?.bitrate.target) {
     session.log?.debug?.('capture asked for');
     const preset = QUALITY[session.quality] ?? QUALITY[DEFAULT_QUALITY];
     // Detail first (Sharp): the encoder drops frames rather than go coarser than this. An older app ignores it.
@@ -500,7 +500,7 @@ export class Controller {
       // The size the link and the viewer's screen call for, and the bitrate the link is carrying right now (not the
       // preset's starting value, which would undo what bitrate control has learned).
       maxEdge: session.captureEdge?.() ?? preset.maxEdge, fps: (this.slowed = this._allResting()) ? 1 : session.captureFps?.() ?? preset.fps,
-      kbps: session.media?.bitrate.target ?? preset.kbps, audio: true,
+      kbps: kbps ?? preset.kbps, audio: true,
       ...(session.window ? { window: session.window } : {}),
       ...(maxQp ? { maxQp } : {}),
       speakers: this._speakers(), stream: this.store.settings.streamVolume,
@@ -640,13 +640,21 @@ export class Controller {
     this.firstCaptureTimer.unref?.();
   }
 
-  captureChanged(session) {
+  captureChanged(session, kbps) {
     if (session !== this.leader) return;
     // The first picture still waits for the viewer's size (_firstCapture): it goes with everything said by then.
     if (this.firstCaptureTimer && session.viewEdge == null) return;
     clearTimeout(this.firstCaptureTimer);
     this.firstCaptureTimer = null;
-    this._sendCapture(session);
+    this._sendCapture(session, kbps);
+  }
+
+  // Only the frames a second changed: told to the running encoder, with no whole picture. As a new capture it took one, and a
+  // 3 Mbit/s link stood still for 0.6 s for it, 4 s into every session (real.bench.mjs, December 2026).
+  fpsChanged(session, kbps = session.media?.bitrate.target ?? 0) {
+    if (session !== this.leader) return;
+    if (!this.captureOn) return this.captureChanged(session, kbps);
+    if (!this.slowed) this.app.command('bitrate', { kbps, fps: session.captureFps() }); // (else with the next capture: restChanged)
   }
 
   // Any viewer may need a fresh picture to start from (a guest joining, a lost packet).

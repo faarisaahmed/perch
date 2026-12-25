@@ -433,6 +433,7 @@ impl App {
                 match jsonv::i(&cmd, "kbps") { Some(k) => self.capture.set_bitrate(k.max(0) as u32), None => self.warn_host("bitrate without kbps") }
                 // The detail cap can move with it (Sharp on a link too slow for it).
                 if let Some(q) = jsonv::i(&cmd, "maxQp") { self.capture.set_max_qp(q); }
+                if let Some(f) = jsonv::i(&cmd, "fps") { self.capture.set_fps(crate::sizing::clamp_fps(f)); }
             }
             "session" => {
                 if jsonv::b(&cmd, "active") == Some(true) {

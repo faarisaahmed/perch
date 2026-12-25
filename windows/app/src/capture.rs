@@ -81,6 +81,7 @@ enum Msg {
     Bitrate(u32),
     /// A new detail cap (None: none), from Sharp giving way to a slow link (host session.mjs QP_MIN_FPS).
     MaxQp(Option<u8>),
+    Fps(u32),
     Reconfigure { w: usize, h: usize, fps: u32, kbps: u32, max_qp: Option<u8>, high: bool, region: Option<Rect> },
     Move(Rect),
     Stop,
@@ -174,6 +175,18 @@ impl CaptureController {
             let _ = s.tx.send(Msg::MaxQp(cap));
             info!("detail cap now {} (the link)", cap.map(|q| format!("QP {q}")).unwrap_or_else(|| "off".into()));
         }
+    }
+
+    /// More or fewer pictures a second from the running capture: the same encoder, and no keyframe.
+    pub fn set_fps(&mut self, fps: u32) {
+        let Some(s) = &mut self.session else { return };
+        if s.request.fps == fps { return; }
+        s.request.fps = fps;
+        if let Some(r) = &mut self.last_request { r.fps = fps; }
+        if let Some(shown) = self.shown.lock().unwrap().as_mut() { shown.fps = fps; }
+        let _ = s.tx.send(Msg::Fps(fps));
+        info!("{fps} fps from now");
+        self.emit_started();
     }
 
     /// Starts capture, or changes what is being captured.
@@ -407,6 +420,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                 Ok(Msg::Keyframe) => gate.awaiting = true,
                 Ok(Msg::Bitrate(k)) => enc.set_bitrate(k),
                 Ok(Msg::MaxQp(q)) => if q != max_qp { max_qp = q; relaxed = false; rebuild_cap(&mut enc, q); },
+                Ok(Msg::Fps(f)) => { fps = f; enc.set_fps(f); pacer = Pacer { due: Instant::now() }; }
                 Ok(Msg::Move(r)) => { region = Some(r); source.configure(region, enc.width, enc.height); }
                 Ok(Msg::Reconfigure { w, h, fps: f, kbps, max_qp: q, high, region: r }) => {
                     match enc.resized(w, h, f, kbps, q, high) {
@@ -633,6 +647,13 @@ mod tests {
         }
         assert!(sink.frames.lock().unwrap().iter().any(|f| f.0), "a keyframe starts the new size");
         assert_eq!(sink.events.lock().unwrap().last().unwrap()["width"], 1280);
+        // More pictures a second: the same stream, and no keyframe.
+        std::thread::sleep(Duration::from_millis(300));
+        sink.frames.lock().unwrap().clear();
+        c.set_fps(60);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(sink.frames.lock().unwrap().iter().all(|f| !f.0), "no keyframe for it");
+        assert_eq!(sink.events.lock().unwrap().last().unwrap()["fps"], 60);
         // One window.
         c.capture(CaptureRequest { max_edge: 1920, window: Some(system::SYNTHETIC_WINDOW), ..Default::default() });
         let e = sink.events.lock().unwrap().last().unwrap().clone();

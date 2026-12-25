@@ -281,6 +281,37 @@ final class CaptureSession: @unchecked Sendable {
         }
     }
 
+    /// More or fewer pictures a second: the same encoder and no keyframe. False (and nothing changed) if the stream won't.
+    func setFPS(_ rate: Int) async -> Bool {
+        let fixed = ScreenCapturer.changesHang
+        let (w, h, was, asked) = videoQueue.sync { (sourceWidth, sourceHeight, sourceFPS, request.fps) }
+        if fixed && rate > was { return false } // (fewer: the ones between are left out, see frameArrived)
+        videoQueue.sync {
+            request.fps = rate
+            encoder.setFPS(rate)
+            nextDue = 0
+            if fixed { return }
+            sourceFPS = rate
+            if synthetic && !Self.pretendChangesHang {
+                videoTimers.forEach { $0.cancel() }
+                videoTimers = []
+                startPattern()
+                startRepeats()
+            }
+        }
+        if fixed || synthetic { return true }
+        do { try await capturer?.update(width: w, height: h, sourceRect: region, fps: rate); return true }
+        catch {
+            log("\(error.localizedDescription): the capture stays at \(was) fps")
+            let enough = rate <= was
+            videoQueue.sync {
+                sourceFPS = was
+                if !enough { request.fps = asked; encoder.setFPS(asked) }
+            }
+            return enough
+        }
+    }
+
     /// Changes the picture size while capture keeps running: a new encoder, the stream told its new size, and a
     /// keyframe to start from. Much lighter than stopping and starting (no gap in the sound, no display lookup).
     func resize(width w: Int, height h: Int, kbps: Int, region r: CGRect? = nil, windowID wid: UInt32? = nil, fps: Int? = nil,
@@ -733,6 +764,22 @@ public final class CaptureController: @unchecked Sendable {
         guard let s = lock.withLock({ current }), s.request.maxQP != cap else { return }
         s.setMaxQP(cap)
         log("detail cap now \(cap.map { "QP \($0)" } ?? "off") (the link)")
+    }
+
+    /// More or fewer pictures a second from the running capture, with no new encoder and no keyframe. Main thread.
+    public func setFPS(_ fps: Int) {
+        let rate = CaptureSizing.clampFps(fps)
+        lock.withLock { lastRequest?.fps = rate }
+        enqueue { [self] in
+            guard let cur = lock.withLock({ current }), cur.request.fps != rate else { return }
+            if await cur.setFPS(rate) {
+                log("\(rate) fps from now")
+                emitStarted(cur)
+            } else {
+                let (request, gen) = lock.withLock { (lastRequest, generation) }
+                if let request { await start(request, generation: gen) }
+            }
+        }
     }
 
     /// Calls `done` (on any thread) once every command queued so far has finished. Main thread.

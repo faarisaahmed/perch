@@ -377,6 +377,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             if let kbps = JSONValue.int(cmd["kbps"]) { capture.setBitrate(kbps: kbps) } else { warn("bitrate without kbps") }
             // The detail cap can move with it (Sharp on a link too slow for it): on the running encoder, no keyframe.
             if let qp = JSONValue.int(cmd["maxQp"]) { capture.setMaxQP(CaptureSizing.clampQP(qp)) }
+            if let fps = JSONValue.int(cmd["fps"]) { DispatchQueue.main.async { [capture] in capture.setFPS(fps) } }
         case "session":
             if JSONValue.bool(cmd["active"]) == true {
                 startSession(viewer: JSONValue.string(cmd["viewer"]), route: JSONValue.string(cmd["route"]))

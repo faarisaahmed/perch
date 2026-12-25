@@ -490,7 +490,13 @@ export class Session {
       onBitrate: kbps => this.hub.bitrate(this, kbps),
       echo: this.guest ? null : n => this._send({ t: 'echo', n }),
       // (The frame rate is chosen again: 60 at once where the link has room, not after four readings two seconds apart.)
-      onRoom: () => { if (!this.guest) { this._presetRates(); this.hub.captureChanged(this); } },
+      onRoom: () => {
+        if (this.guest) return;
+        const fps = this.captureFps();
+        this._presetRates();
+        if (this.captureFps() !== fps) this.hub.fpsChanged(this);
+      },
+      onSlow: kbps => this._fitLink(kbps),
     };
     // Over the Worker relay, whole frames go over the WebSocket instead of RTP (wsrelay.mjs).
     this.media = this.peer.createMediaSender ? this.peer.createMediaSender(mediaOptions)
@@ -515,7 +521,7 @@ export class Session {
         if (capped) { this._presetRates(); this.log?.info('relay: 30 frames a second from now (today\'s allowance for 60 is used)'); }
         const timed = this.fpsGovernor.update(target, need30, this.media.bitrate.unspent) !== undefined;
         if (this.fpsGovernor.fps > fps) this.media.bitrate.rampUp(this.fpsGovernor.need60(need30) * 1.3);
-        if (sized || timed || capped) this.hub.captureChanged(this);
+        if (sized || capped) this.hub.captureChanged(this); else if (timed) this.hub.fpsChanged(this);
       }
       this.sendStatus();
     }, STATUS_EVERY_MS, true);
@@ -533,6 +539,15 @@ export class Session {
   // Frames a second to capture at right now: 60 on a link with room for it (presets that allow it), else 30.
   captureFps() {
     return this.fpsGovernor.fps;
+  }
+
+  // The session's first picture said how slow the link is: a smaller one at once, in place of what is left of it.
+  _fitLink(kbps) {
+    if (this.guest) return;
+    const sized = !this._holdsSize() && this.governor.fitNow(kbps, this.wantedEdge()) !== undefined;
+    const timed = this.fpsGovernor.fitNow(kbps, this.governor.need(this.captureEdge())) !== undefined;
+    if (sized) this.log?.info?.(`picture at most ${this.captureEdge()} wide (the first picture says ${kbps} kbit/s)`);
+    if (sized) this.hub.captureChanged(this, kbps); else if (timed) this.hub.fpsChanged(this, kbps);
   }
 
   // What to capture at right now: wantedEdge, less if the link can't carry it (unless the preset holds its size).

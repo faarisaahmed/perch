@@ -106,6 +106,23 @@ enum SelfTest {
         var r = CaptureRequest(maxEdge: 640, fps: 30, kbps: 1000, audio: false)
         c.capture(r)
         let first = settled(10)
+        // Only another rate: the encoder goes on, and no keyframe is sent for it.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3)) // (the capture's own first one)
+        var keys: [Int] = [], went: [Double] = []
+        for fps in [60, 15, 30] {
+            lock.withLock { frames = [] }
+            c.setFPS(fps)
+            _ = settled(10)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+            keys.append(lock.withLock { frames.filter(\.isKeyframe).count })
+            lock.withLock { frames = [] }
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            went.append(Double(lock.withLock { frames.count }))
+        }
+        check("another frame rate goes on with the same encoder, without a keyframe",
+              keys == [0, 0, 0] && went[0] > 40 && went[1] > 8 && went[1] < 22 && went[2] > 22 && went[2] < 38
+                && lock.withLock { events.last } == "capture-started 30", "\(keys) keyframes, \(went) pictures a second, \(lock.withLock { events })")
+        lock.withLock { events.removeLast(3) } // (what follows counts its own)
         CaptureController.pretendCaptureChangesHang(true)
         // The first change of all, a smaller picture: the wait for an answer (1.5 s) isn't a frozen screen.
         r.maxEdge = 320

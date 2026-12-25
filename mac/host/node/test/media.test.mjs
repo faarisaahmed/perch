@@ -1819,10 +1819,14 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
 
 // A session's start over a pretend link: a first picture of `kb` kB, and a small one every 17 ms from then on. Everything
 // as it is sent and as it gets there, the link's buffer holding `queue` ms.
-function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0, pageAt = 0 }) { // `pageAt`: another whole picture then
+function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0, pageAt = 0, smaller = 0 }) {
+  // `pageAt`: another whole picture then. `smaller`: one of so many kB comes 60 ms after the link was found slow.
+  let slowAt = Infinity;
+  const said = [];
   let t = 1000, free = 0, lost = 0, page = 0; // `busy`: how long the page takes over an answer that came at some ms
   const backs = [], there = [], rates = [], overflows = [];
   const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, onBitrate: k => rates.push([t - 1000, k]),
+    onSlow: k => { said.push(k); slowAt = Math.min(slowAt, t); },
     echo: n => {
       if (!answers) return;
       const there = Math.max(free, t) + rtt / 2;
@@ -1848,11 +1852,12 @@ function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, s
         const big = !ms || (pageAt && ms >= pageAt && ms < pageAt + 17), n = big ? kb : 1, size = big ? 1000 : small;
         m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(size) })), bytes: n * size, keyframe: !ms });
       }
+      if (smaller && t === slowAt + 60) m.pacer.push({ packets: Array.from({ length: smaller }, () => ({ payload: Buffer.alloc(1000) })), bytes: smaller * 1000, keyframe: true });
       if (ms % 5 === 0) m.pacer._tick();
       for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
     }
   } finally { globalThis.setInterval = every; }
-  const r = { lost, there, rates, overflows, target: m.bitrate.target, waiting: m.pacer.queue.length, opening: m.opening };
+  const r = { said, lost, there, rates, overflows, target: m.bitrate.target, waiting: m.pacer.queue.length, opening: m.opening };
   m.pacer.timer = null;
   m.stop();
   return r;
@@ -1878,6 +1883,50 @@ test('the first picture of a session tells how fast the link is before the rest 
   // A page that never answers: on after a while, as before.
   const mute = sessionStart({ rate: 100_000, answers: false });
   assert.ok(mute.there[0].at < 2000 && mute.target === 6000 && mute.opening === null && !mute.waiting, JSON.stringify(mute.there[0]));
+});
+
+test('a smaller picture takes the place of the first one, still on its way over a slow link', () => {
+  for (const rate of [1000, 1500]) {
+    const was = sessionStart({ rate }), now = sessionStart({ rate, smaller: 45 });
+    assert.ok(now.there[0].key && now.there[0].at < was.there[0].at - 50, `${rate}: ${was.there[0].at} -> ${now.there[0].at}`);
+    assert.equal(now.lost, 0);
+    assert.equal(now.opening, null, 'and the start is over');
+  }
+  assert.deepEqual(sessionStart({ rate: 100_000 }).said, []);
+  // A phone's page busy for the first answer only: the size goes back with the second.
+  const phone = sessionStart({ rate: 100_000, rtt: 12, busy: ms => (ms > 10 && ms < 40 ? 70 : 0), smaller: 45 });
+  assert.ok(phone.said[0] < 6000 && phone.said.at(-1) === 6000, `${phone.said}`);
+  assert.equal(phone.opening, null);
+  const g = new ResolutionGovernor();
+  assert.equal(g.fitNow(768, 1920), 960);
+  assert.equal(g.fitNow(800, 1920), undefined, 'once');
+  assert.equal(g.fitNow(950, 1920), undefined, 'hardly more');
+  assert.equal(g.fitNow(6000, 1920), null, 'fast after all');
+  assert.equal(new ResolutionGovernor().fitNow(2337, 1920), undefined, '3 Mbit/s carries 1920');
+  assert.equal(new ResolutionGovernor().fitNow(1144, 1280), undefined, 'what the viewer wants already fits');
+});
+
+test('a slow link found by the first picture gets fewer pictures and a smaller one at once, each told once', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const { FpsGovernor } = await import('../src/media.mjs');
+  const make = (wanted, holds = false) => {
+    const told = [], s = { guest: false, wantedEdge: () => wanted, _holdsSize: () => holds, governor: new ResolutionGovernor(), fpsGovernor: new FpsGovernor({ min: 30, max: 60 }),
+      hub: { captureChanged: (_, k) => told.push(['capture', s.captureEdge(), s.fpsGovernor.fps, k]), fpsChanged: (_, k) => told.push(['fps', s.fpsGovernor.fps, k]) } };
+    for (const n of ['captureEdge', '_fitLink']) s[n] = Session.prototype[n];
+    s.fpsGovernor.fps = 60;
+    return { s, told };
+  };
+  const slow = make(1920);
+  slow.s._fitLink(768); slow.s._fitLink(790);
+  assert.deepEqual(slow.told, [['capture', 960, 30, 768]], 'at the rate read, not the one before');
+  const middling = make(1920);
+  middling.s._fitLink(2337);
+  assert.deepEqual(middling.told, [['fps', 30, 2337]], '3 Mbit/s: the size stays, and no whole picture for the rate');
+  const sharp = make(1920, true);
+  sharp.s._fitLink(768);
+  assert.deepEqual(sharp.told, [['fps', 30, 768]], 'Sharp holds its size');
+  slow.s._fitLink(6000);
+  assert.deepEqual(slow.told.at(-1), ['capture', 1920, 30, 6000], 'fast after all');
 });
 
 test('the next whole picture on a slow link goes no faster than that link, and still shows when it was none', () => {

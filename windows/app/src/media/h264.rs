@@ -262,6 +262,14 @@ impl H264 {
     /// A new detail cap. OpenH264 takes one only through a fresh encoder.
     pub fn set_max_qp(&mut self, max_qp: Option<u8>) -> Result<(), String> { self.max_qp = max_qp; self.remake() }
 
+    /// Pictures come `fps` a second at most from now on: the same encoder goes on, with no keyframe.
+    pub fn set_fps(&mut self, fps: u32) {
+        let mut rate = fps as f32;
+        call!(self.enc, SetOption, openh264_sys2::ENCODER_OPTION_FRAME_RATE, (&raw mut rate).cast());
+        self.fps = fps;
+        self.pace.told = rate;
+    }
+
     /// For another size, frame rate, bitrate and cap, still knowing what kind of screen it is.
     pub fn resized(&mut self, width: usize, height: usize, fps: u32, kbps: u32, max_qp: Option<u8>, high: bool) -> Result<(), String> {
         let enc = Self::make(width, height, fps, kbps, max_qp, self.slices, high, self.content.moving)?;

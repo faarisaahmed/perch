@@ -172,6 +172,13 @@ public final class H264Encoder {
         return VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: (qp ?? Self.noQPCap) as CFNumber)
     }
 
+    /// How many pictures a second to expect from now on (no new encoder, no keyframe).
+    @discardableResult
+    public func setFPS(_ fps: Int) -> OSStatus {
+        guard let s = session else { return -1 }
+        return VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+    }
+
     /// The finest quantiser allowed from the next picture on (nil: the encoder's own choice again).
     @discardableResult
     public func setMinQP(_ qp: Int?) -> OSStatus {

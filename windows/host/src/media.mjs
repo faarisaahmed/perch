@@ -1035,6 +1035,18 @@ export class ResolutionGovernor {
 
   need(edge) { return (EDGE_NEEDS_KBPS[edge] ?? 0) * this.factor; }
 
+  // The link was just measured, by a session's first picture: the size that update would come to two readings later, at
+  // once, and back up if a second look says more.
+  // At 1 Mbit/s that first picture took 2 s, all of 1920 x 1080, and 3 s after it the picture stopped for the smaller one
+  // (real.bench.mjs, December 2026). Returns as update does.
+  fitNow(targetKbps, ceiling) {
+    const steps = EDGE_LADDER.filter(e => e <= ceiling), fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
+    const current = Math.min(this.cap ?? Infinity, steps.at(-1));
+    if (!steps.length || fit === current || (fit > current && this.need(fit) * 1.25 > targetKbps)) return undefined;
+    this.down = this.up = 0;
+    return (this.cap = fit >= steps.at(-1) ? null : fit);
+  }
+
   // `ceiling`: the largest size wanted anyway (the quality preset and the viewer's screen). Returns the new cap when
   // it changed (null = back to no limit), otherwise undefined. `sample`: what went out since the last reading. What a
   // size needs depends on the picture: where the link is full and it still hardly moves, the next size down, whatever
@@ -1122,6 +1134,13 @@ export class FpsGovernor {
   _room(targetKbps, need30, clean) {
     const need = this.need60(need30);
     return targetKbps >= need * (clean && need > this.floor ? 1 : 1.3);
+  }
+
+  // The link was just measured (ResolutionGovernor.fitNow): the fewer pictures update would come to, at once.
+  fitNow(targetKbps, need30) {
+    if (this.fps <= this.min || targetKbps >= this.need60(need30)) return undefined;
+    this.up = this.down = 0;
+    return (this.fps = this.min);
   }
 
   // `need30`: kbit/s the picture being sent needs at 30 frames a second. Returns the new rate when it changed.
@@ -1354,11 +1373,12 @@ export function rttOf(report, ntp = ntpNow()) {
 // One per viewer session. Nothing goes out until start() (called once the viewer has signed in).
 export class MediaSender {
   constructor({ video, audio, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {},
-    echo = null, now = () => Date.now() }) {
+    onSlow = () => {}, echo = null, now = () => Date.now() }) {
     this.video = video;   // werift RTCRtpSender (or anything with sendRtp, ssrc and the feedback events)
     this.audio = audio;
     this.log = log;
     this.onKeyframe = onKeyframe;
+    this.onSlow = onSlow; // (kbps) what a slow link gets from now on, said by the first picture while still on its way
     this.encodeAt = onBitrate;
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
@@ -1476,7 +1496,9 @@ export class MediaSender {
 
   // Before and after each packet of the first whole picture (OPEN_BYTES).
   _openFrom(f) {
-    const b = this.bitrate, t = this.now();
+    const b = this.bitrate, t = this.now(), o = this.opening;
+    // A smaller picture took its place (onSlow): what is known by now has to do.
+    if (o && o.of !== f && !o.known && !o.ask.behind) this._openKnown(o.read);
     if (this.opened || !this.echo || f.bytes < OPEN_BYTES || f.next > 1) return;
     this.opened = true;
     if (b.ceilingHinted || b.lastDecrease || !this.firsts || t - this.firsts.at > FIRST_MS) return;
@@ -1521,8 +1543,10 @@ export class MediaSender {
     if (kbps >= o.pace * HELD_UP) this._openKnown(0);
     else if (!o.read && o.of.packets.length - o.of.next > OPEN_AGAIN / RTP_MTU + 1) {
       o.read = kbps;
-      this.encodeAt(Math.round(Math.min(this.bitrate.target, kbps * MEASURED_SHARE)));
+      const to = Math.round(Math.min(this.bitrate.target, kbps * MEASURED_SHARE));
+      this.encodeAt(to);
       this._openAsk(OPEN_AGAIN);
+      this.onSlow(to); // (now: with the second answer, most of the big picture is gone already)
     }
     else this._openKnown(Math.max(kbps, o.read));
     return true;
@@ -1533,6 +1557,7 @@ export class MediaSender {
   // still for 2 s. But their first PROBE_BYTES do go faster, between two echoes: or a fast link taken for a slow one, a
   // phone's page having been busy, would never show that it isn't.
   _againFrom(f) {
+    if (this.opening?.known && this.opening.of !== f) this.opening = null; // (a smaller picture took its place: onSlow)
     if (this.again?.of === f || !this.echo || this.opening || f.next > 1 || !this.bitrate.earlyVerdict || !this.pacer.whole(f)) return;
     this.again = { of: f, sent: 0, lead: LEAD_ECHO + ++this.leads, leadAt: 0, from: this.now() };
     this.echo(this.again.lead);
@@ -1550,8 +1575,10 @@ export class MediaSender {
     const o = this.opening, b = this.bitrate;
     Object.assign(o, { known: true, cap: kbps * 0.95 });
     if (o.of.next >= o.of.packets.length) this.opening = null;
-    if (kbps && b.noteMeasured(kbps)) this.answered = { t: this.now(), seq: this.vseq };
-    else if (TELL_AT_ONCE || o.read) this.encodeAt(b.target);
+    if (kbps && b.noteMeasured(kbps)) {
+      this.answered = { t: this.now(), seq: this.vseq };
+    } else if (TELL_AT_ONCE || o.read) this.encodeAt(b.target);
+    if (o.read) this.onSlow(b.target); // (or it wasn't slow after all)
   }
 
   // Part of a big picture is enough to find out with: one echo goes ahead of it and one right behind, and the rest at what
