@@ -25,6 +25,8 @@ pub struct Picture {
     /// Only of a screen's, and not one that is encoded whole.
     part: bool,
     screen: bool,
+    /// The last picture, scrolled.
+    scrolled: bool,
 }
 
 /// A picture that takes the link longer than this, ms, comes coarser ...
@@ -35,6 +37,18 @@ const COARSEST: i32 = 36;
 const ENOUGH: i32 = 28;
 /// OpenH264 encodes a still block again only for more than five.
 const STEP: i32 = 6;
+/// A page that comes while another scrolls, or no longer after it than this, ms, may be coarser: it would hold up what
+/// follows (at 3 Mbit/s one in twenty pictures came 0.3 s late, now 0.1), and it is made finer as it goes on.
+const GOING_MS: i64 = 100;
+const COARSEST_GOING: i32 = 44;
+/// What comes into view while a page scrolls may take the link this long, ms, a picture ...
+const FLOW_MS: f64 = 20.0;
+/// ... and with more than FREE_MS before it, but no more than this, it comes as coarse as a new page.
+const BEHIND_MS: i64 = 200;
+/// All of a page that goes on scrolling is made finer a step at a time, this long apart, ms, and so many times what the last
+/// step took the link: no more than an eighth of it goes there.
+const STEP_EVERY_MS: i64 = 300;
+const STEP_SHARE: i64 = 8;
 /// What the link may still have to take, ms, when more is sent only to sharpen: keys and clicks come after it.
 const FREE_MS: i64 = 60;
 /// ... and how long the screen must have stood still, ms. In the pause between two turns of the wheel, the next one had to
@@ -53,6 +67,13 @@ struct Sharp {
     moved_at: i64,
     /// Bits that a link of just the bitrate still had to take then.
     queued: i64,
+    /// When it last scrolled.
+    scrolled_at: i64,
+    /// When a page last came, or was last made finer as it scrolled, and how long that took the link, ms.
+    stepped_at: i64,
+    took: i64,
+    /// The last picture was such a step.
+    stepped: bool,
 }
 
 impl Sharp {
@@ -62,15 +83,19 @@ impl Sharp {
             self.queued = (self.queued + p.last_bits - (p.at - self.at).min(10_000) * p.rate / 1000).max(0);
         }
         self.at = p.at;
-        // More than a little is moving: OpenH264 knows best.
+        if std::mem::take(&mut self.stepped) && p.rate > 0 { self.took = p.last_bits * 1000 / p.rate; }
+        // More than a little is moving.
         let much = p.moved * 50 >= p.blocks;
+        let coarsest = if self.scrolled_at > 0 && p.at - self.scrolled_at <= GOING_MS { COARSEST_GOING } else { COARSEST };
+        if p.scrolled { self.scrolled_at = p.at; }
         if much { self.moved_at = p.at; }
         if !p.screen || !p.part || p.rate <= 0 { return (p.least, p.most); }
         let takes = p.moved as f64 * BLOCK_BITS * 1000.0 / p.rate as f64;
         if takes > QUICK_MS {
             let coarser = p.least + ((takes / QUICK_MS).ln() * STEPS) as i32;
-            return (coarser.min(COARSEST).max(p.least).min(p.most), p.most);
+            return (coarser.min(coarsest).max(p.least).min(p.most), p.most);
         }
+        if p.scrolled && !much { if let Some(l) = self.scrolling(p, takes) { return l; } }
         if much { return (p.least, p.most); }
         if self.base > ENOUGH.max(p.least) {
             let free = self.queued * 1000 <= p.rate * FREE_MS && p.at - self.moved_at >= STILL_MS;
@@ -81,9 +106,31 @@ impl Sharp {
         (p.least, p.most)
     }
 
+    /// The same for a picture with a little new on it, while the link keeps up. Left to OpenH264 a page of real text stood at 48
+    /// to 51, the coarsest there is, for as long as it scrolled, at a third of the bitrate: what comes into view is a
+    /// hundredth of the picture, and it goes by the whole. 18.9 dB at 3 Mbit/s, now 26.8; at 6, 23.7 and 41.5.
+    fn scrolling(&mut self, p: &Picture, takes: f64) -> Option<(i32, i32)> {
+        let wait = self.queued * 1000 / p.rate;
+        if wait > BEHIND_MS { return None; }
+        // (Any finer, and OpenH264 encodes all the rest again as well.)
+        let alone = if self.base > 0 { self.base - STEP + 1 } else { 0 };
+        let most = if wait > FREE_MS { COARSEST } else {
+            if self.base > ENOUGH.max(p.least) && p.at - self.stepped_at >= STEP_EVERY_MS.max(self.took * STEP_SHARE) {
+                (self.stepped_at, self.stepped) = (p.at, true);
+                self.base = (self.base - STEP).max(p.least);
+                let q = self.base.min(p.most);
+                return Some((q, q));
+            }
+            (p.least + ((takes / FLOW_MS).max(1.0).ln() * STEPS) as i32).max(ENOUGH)
+        };
+        let most = most.max(alone).max(p.least).min(p.most);
+        Some((alone.max(p.least).min(most), most))
+    }
+
     /// `p` gets the quantizer `q`.
     fn chosen(&mut self, p: &Picture, q: i32) {
         if !p.screen { self.base = 0; } else if !p.part { self.base = q; } else if p.moved > 0 { self.base = self.base.max(q); }
+        if !p.part || p.moved * 4 > p.blocks { self.stepped_at = p.at; }
     }
 }
 
@@ -119,7 +166,7 @@ mod tests {
     const ALL: u32 = 32_640; // of 1920 × 1088
 
     fn picture(at: i64, kbps: i64, moved: u32, last_kb: i64) -> Picture {
-        Picture { at, rate: kbps * 1000, last_bits: last_kb * 8000, moved, blocks: ALL, least: 20, most: 51, part: true, screen: true }
+        Picture { at, rate: kbps * 1000, last_bits: last_kb * 8000, moved, blocks: ALL, least: 20, most: 51, part: true, screen: true, scrolled: false }
     }
 
     #[test]
@@ -140,6 +187,77 @@ mod tests {
         assert!((8..=10).contains(&went[0].0), "after the page: {went:?}");
         assert!(went[1].0 >= went[0].0 + 4, "after the first step: {went:?}");
         assert_eq!(s.limits(&picture(3000, 3000, 0, 0)), (20, 51), "sharp: left alone");
+    }
+
+    /// As `picture`s of a page that scrolls: what each gets, once OpenH264 has taken the coarsest it may.
+    fn scroll(s: &mut Sharp, from: i64, n: i64, kbps: i64, step_kb: i64) -> Vec<i32> {
+        let mut last = 0;
+        (0..n).map(|i| {
+            let p = Picture { scrolled: true, ..picture(from + i * 33, kbps, 500, last) };
+            let (least, most) = s.limits(&p);
+            assert!(least <= most, "{least} to {most}");
+            last = if s.stepped { step_kb } else { 8 };
+            s.chosen(&p, most);
+            most
+        }).collect()
+    }
+
+    #[test]
+    fn a_page_that_scrolls_gets_sharp_as_it_goes_and_not_ever_coarser() {
+        let mut s = Sharp::default();
+        let page = picture(0, 6000, 30_000, 0);
+        assert_eq!(s.limits(&page).0, 36);
+        s.chosen(&page, 36);
+        // The page itself, 216 KB, is still going out at first: no finer than it, nor coarser. (With more of it new, left to OpenH264.)
+        let mut first = Picture { scrolled: true, ..picture(33, 6000, 500, 216) };
+        assert_eq!(s.limits(&first), (36, 36));
+        s.chosen(&first, 36);
+        first = Picture { scrolled: true, ..picture(200, 6000, 500, 2) };
+        assert_eq!(s.limits(&first), (31, 36));
+        s.chosen(&first, 36);
+        let went = scroll(&mut s, 233, 120, 6000, 30);
+        assert!(went.iter().all(|q| *q <= 36) && went.windows(2).all(|w| w[1] <= w[0].max(ENOUGH)), "{went:?}");
+        assert_eq!(*went.last().unwrap(), ENOUGH, "{went:?}");
+        assert!(went[..2].iter().all(|q| *q >= 31), "not at once: {went:?}");
+    }
+
+    #[test]
+    fn a_page_that_comes_while_another_scrolls_may_be_coarser() {
+        let mut s = Sharp::default();
+        scroll(&mut s, 1000, 10, 3000, 30);
+        assert_eq!(s.limits(&picture(1330, 3000, 30_000, 2)).0, COARSEST_GOING);
+        // Not once it has stood still.
+        assert_eq!(s.limits(&picture(5000, 3000, 30_000, 0)).0, COARSEST);
+    }
+
+    /// A clock, a caret or a spinner on a page that stands still: that is sharpened as if nothing moved.
+    #[test]
+    fn something_small_that_moves_does_not_keep_a_page_coarse() {
+        let mut s = Sharp::default();
+        s.chosen(&picture(0, 6000, 18_000, 0), 44);
+        let went: Vec<i32> = (1..30).map(|i| {
+            let p = picture(i * 33, 6000, 60, match i { 1 => 90, 10 | 14 | 18 => 60, _ => 0 });
+            let q = s.limits(&p).0;
+            s.chosen(&p, q);
+            q
+        }).collect();
+        assert!(went.iter().position(|q| *q <= ENOUGH).is_some_and(|i| i < 25), "{went:?}");
+    }
+
+    #[test]
+    fn steps_that_take_the_link_long_come_seldom() {
+        let steps = |kb: i64| {
+            let mut s = Sharp { base: 51, ..Default::default() };
+            let mut last = 0;
+            (0..270).filter(|i| {
+                let p = Picture { scrolled: true, ..picture(1000 + i * 33, 1500, 300, last) };
+                let (least, most) = s.limits(&p);
+                last = if s.stepped { kb } else { 2 };
+                s.chosen(&p, most);
+                s.stepped && least == most
+            }).count()
+        };
+        assert_eq!((steps(10), steps(75)), (4, 3)); // (51 to 28 in steps of six; 75 KB are 0.4 s)
     }
 
     /// 100 pixels in 0.15 s, and again after 0.4: nothing is sent only to sharpen in between, and all is once it stops.

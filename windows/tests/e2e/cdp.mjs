@@ -49,7 +49,14 @@ function outliveGuard(proc, dir) {
   watch.unref();
 }
 
-export async function launchChrome({ port = randomPort(), userDataDir, extraArgs = [], baseDir, headed = false } = {}) {
+// (Windows keeps some ports for itself, and Chrome can't open one of those: another is tried then.)
+export async function launchChrome(options = {}) {
+  for (let left = options.port ? 0 : 4; ; left--) {
+    try { return await launchOnce(options); } catch (e) { if (!e.portTaken || left <= 0) throw e; }
+  }
+}
+
+async function launchOnce({ port = randomPort(), userDataDir, extraArgs = [], baseDir, headed = false } = {}) {
   const dir = userDataDir || mkdtempSync(path.join(baseDir || tmpdir(), 'chrome-prof-'));
   const args = [
     ...(headed ? [] : ['--headless=new']),
@@ -67,12 +74,13 @@ export async function launchChrome({ port = randomPort(), userDataDir, extraArgs
   outliveGuard(proc, userDataDir ? null : dir);
   let stderr = '';
   proc.stderr.on('data', (d) => { stderr += d; if (stderr.length > 20000) stderr = stderr.slice(-10000); });
+  const noPort = () => stderr.includes('Cannot start http server for devtools');
   let version;
   // (Half a minute: on GitHub's fresh Windows machines ten seconds were too few, twice in a row, December 2026.)
-  for (const until = Date.now() + 30000; Date.now() < until && proc.exitCode === null;) {
+  for (const until = Date.now() + 30000; Date.now() < until && proc.exitCode === null && !noPort();) {
     try { version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); break; } catch { await sleep(100); }
   }
-  if (!version) { proc.kill('SIGKILL'); throw new Error('Chrome did not start: ' + stderr.slice(-2000)); }
+  if (!version) { proc.kill('SIGKILL'); throw Object.assign(new Error('Chrome did not start: ' + stderr.slice(-2000)), { portTaken: noPort() }); }
   const cdp = new CDP(version.webSocketDebuggerUrl);
   try { await cdp.open(); } catch (e) { proc.kill('SIGKILL'); throw e; }
   // Nothing a test downloads is kept: the launcher file of the setup tests went to the person's own Downloads folder, one more
