@@ -1567,23 +1567,23 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   m.pushVideo(key(2000));
   await new Promise(r => setTimeout(r, 60));
   assert.deepEqual(echoes, [], 'too small to say anything');
-  m.pushVideo(key(12000));
+  m.pushVideo(key(8000)); // (under the 9 kB that 300 kbit/s takes in PROBE_MS: a bigger one is asked about part of the way)
   await new Promise(r => setTimeout(r, 150));
-  assert.deepEqual(echoes, [1], 'one, after the whole picture');
+  assert.deepEqual(echoes, [1_000_001, 1], 'one ahead of the picture, and one after all of it');
   m.noteEcho(7);
   assert.equal(m.bitrate.target, 255, 'not one of ours');
   assert.equal(m.pacer.rateKbps(), 1600, 'sent fast enough to tell');
-  m.echoing.from = m.now() - 40; // 96 kbit in 40 ms
+  m.echoing.from = m.now() - 40; // 64 kbit in 40 ms
   m.noteEcho(1);
   const after = m.bitrate.target;
-  assert.ok(after > 1400 && after < 1900, `70% of what got through: ${after}`);
+  assert.ok(after > 950 && after < 1250, `70% of what got through: ${after}`);
   m.echoing.from = m.now() - 1;
   m.noteEcho(1);
   assert.equal(m.bitrate.target, after, 'each counts once');
   m.bitrate.lastDecrease = m.now();
   m.pushVideo(key(12000));
   await new Promise(r => setTimeout(r, 150));
-  assert.deepEqual(echoes, [1], 'nor after a cut: then the link has spoken');
+  assert.deepEqual(echoes, [1_000_001, 1], 'nor after a cut: then the link has spoken');
   m.stop();
   const p = new MediaSender({ video: fakeSender(1), quality: 'balanced', echo: n => echoes.push(n) });
   p.start();
@@ -1594,6 +1594,89 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   p.noteEcho(1);
   assert.deepEqual([p.bitrate.target, p.pacer.rateKbps()], [255, 255], 'as poor as it was: nothing is sent faster from here');
   p.stop();
+});
+
+// Pictures given to a pacer on a made-up clock, over a link that holds 250 ms and loses the rest. `pages`: [ms, KB] each, among
+// small pictures every 33 ms.
+function pacedOver({ link, target, room, pages, ms }) {
+  let t = 0, free = 0, lost = 0, drops = 0, most = 0;
+  const p = new Pacer({ rateKbps: () => target, now: () => t, roomKbps: () => room, onOverflow: () => { drops++; },
+    send: q => { const from = Math.max(free, t); if (from - t > 250) lost++; else free = from + q.payload.length * 8 / link; } });
+  const give = bytes => p.push({ bytes, keyframe: false, packets: Array.from({ length: Math.ceil(bytes / 1200) }, () => ({ payload: Buffer.alloc(Math.min(1200, bytes)) })) });
+  for (; t < ms; t += 5) {
+    p._tick();
+    if (p.queue.length) most = Math.max(most, t - p.queue[0].at);
+    const page = pages.find(x => x[0] === t);
+    if (page) give(page[1] * 1000); else if (t % 35 === 0) give(1500);
+    clearInterval(p.timer);
+    p.timer = p.queue.length ? 1 : null;
+  }
+  p.timer = null;
+  return { lost, drops, most };
+}
+
+test('pacer: a page on a link known to be slow goes out no faster than it takes, and what waits behind it is not thrown away', () => {
+  const page = { link: 3000, target: 2200, pages: [[500, 300]], ms: 3000 };
+  const { lost, drops } = pacedOver({ ...page, room: 2900 });
+  assert.deepEqual({ lost, drops }, { lost: 0, drops: 0 });
+  assert.equal(pacedOver({ ...page, room: 0 }).drops, 1, 'when nothing is known it goes as fast as it can, and is given up');
+  // Pages faster than the link takes them don't pile up.
+  const many = pacedOver({ link: 1500, target: 900, room: 1400, pages: Array.from({ length: 12 }, (_, i) => [500 + i * 500, 200]), ms: 8000 });
+  assert.ok(many.drops > 0 && many.most < 3500, `${many.drops} dropped, the oldest ${many.most} ms`);
+});
+
+test('a poor link remembered is tried with the start of the first picture, and the rest waits for the answer', () => {
+  // A 200 kB picture on a made-up clock, `remembered` kbit/s. go(ms): that much later.
+  const start = remembered => {
+    let t = 1000;
+    const echoes = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, echo: n => echoes.push(n) });
+    Object.assign(m.pacer, { now: () => t, last: t });
+    m.start();
+    m.bitrate.startFrom(remembered);
+    echoes.length = 0;
+    m.pacer.push({ bytes: 200_000, keyframe: true, ts: 0, packets: Array.from({ length: 167 }, () => ({ header: {}, payload: Buffer.alloc(1200) })) });
+    clearInterval(m.pacer.timer);
+    m.pacer.timer = 1;
+    const go = ms => { for (const end = t + ms; t < end;) { t += 5; m.pacer._tick(); } };
+    const stop = () => { m.pacer.timer = null; m.stop(); };
+    return { m, echoes, go, stop, pace: () => Math.round(m.pacer._bytesPerMs() * 8) };
+  };
+
+  const good = start(1000);
+  good.go(5);
+  assert.deepEqual(good.echoes, [1_000_001], 'one ahead of it');
+  good.go(5);
+  good.m.noteEcho(1_000_001); // (10 ms there and back)
+  good.go(50);
+  assert.deepEqual(good.echoes, [1_000_001, 1], 'one behind its start, while the rest is still going out');
+  assert.equal(good.m.echoing.bytes, 24_000);
+  assert.equal(good.pace(), 1500, 'the rest at half as much again as is known');
+  good.m.noteEcho(1);
+  assert.ok(good.m.bitrate.target > 2000, `better than remembered: ${good.m.bitrate.target}`);
+  assert.ok(good.pace() >= 4000 && good.m._probing(), 'what is left goes faster at once, and there may be more to find out');
+  good.stop();
+
+  // A poorer link gets less to carry. Its 15 kB take 200 ms at 600 kbit/s: that is the link, and the rest goes at just under it.
+  const slow = start(500);
+  slow.go(40);
+  slow.m.noteEcho(1_000_001);
+  slow.go(200);
+  assert.ok(slow.m.echoing.bytes >= 15_000 && slow.m.echoing.bytes < 16_500, `${slow.m.echoing.bytes}`);
+  slow.m.noteEcho(1);
+  assert.equal(slow.m._probing(), false, 'nothing more to find out');
+  assert.ok(slow.pace() > 550 && slow.pace() < 620, `${slow.pace()}`);
+  slow.stop();
+
+  // The way there and back is not the link's speed.
+  const far = start(1000);
+  far.go(300);
+  far.m.noteEcho(1_000_001);
+  far.go(60);
+  far.m.noteEcho(1);
+  const f = far.m.bitrate.target;
+  assert.equal(far.m._probing(), true, 'nor what held it up');
+  far.stop();
+  assert.ok(f > 720 && f < 1100, `held to half of the whole time at least, as Wi-Fi may bring the two together: ${f}`);
 });
 
 test('sender: werift is not handed requests to send again (it answers every one), and still gets everything else', () => {

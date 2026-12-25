@@ -99,6 +99,19 @@ const SWIFT_BURST = 5;
 const SWIFT_LATE_MS = 12;      // more than an empty round trip after its last packet: it had to queue
 const SWIFT_REST_MS = 60_000;  // then not tried again for this long, and twice as long each time
 const MEASURE_KBPS = 1600; // paced as for this bitrate at least (Pacer sends 2.5 times as fast), while finding out
+// ... with this much, and twice as much each time it came through better than remembered. With the whole first picture (200 KB
+// and more at 1080p) a 1.5 Mbit/s link lost 37-61% of the first second at every start, and the picture took 2 to 4.7 s to come
+// (real.bench.mjs, 24 December 2026).
+const PROBE_BYTES = 24_000;
+const LEAD_ECHO = 1_000_000; // the echoes ahead of a probe are numbered from here
+const PROBE_MS = 240; // ... and at first no more than the link remembered takes in this long (24 kB are 320 ms at 600 kbit/s)
+// While going by a poor link remembered, a whole new picture (and what waited behind it) goes at most this much faster: at 2.5 times the
+// bitrate, 300 KB on a 3 Mbit/s link overflowed its buffer by itself and lost 37 packets of 250.
+const ROOM_OVER = 1.5;
+// A probe that took longer than it was sent in, by this much, was held up by the link: that is its speed then, there is no more to
+// find out, and the rest goes at just under it. (Tried again at 4 Mbit/s as "better than last time", a 600 kbit/s link
+// remembered as 300 lost a quarter of all packets for seconds, and 28 of 63 first pictures weren't there in 5 s.)
+const HELD_UP = 0.7;
 const HINT_FOR_MS = 10000; // the viewer's hint about its link counts only for a session's first moments
 // The viewer's "The connection is slow" note follows `link`, which only changes once the link has looked slow (or
 // fine again) for this long: one Wi-Fi hiccup is not a slow connection, and flashing the note for it was misleading.
@@ -1169,8 +1182,8 @@ const SAVED_MS = 16;
 // because a late frame is worth less than a fresh one. A keyframe at the head of the queue gets extra time for its
 // own size, so a big keyframe on a slow link is not dropped over and over.
 export class Pacer {
-  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0 }) {
-    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps });
+  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0 }) {
+    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, roomKbps, patient });
     this.queue = [];   // frames: {packets, next, bytes, keyframe, at, ts}
     this.tokens = 0;   // bytes we may still send now
     this.last = now();
@@ -1184,10 +1197,12 @@ export class Pacer {
     return n;
   }
 
-  // (`swiftKbps`: the link has been seen to take this much at once, see SWIFT_MS.)
+  // (`swiftKbps`: the link has been seen to take this much at once, see SWIFT_MS. `roomKbps`: a whole picture goes at most this fast.)
   _bytesPerMs(f = this.queue[0]) {
     const rate = Math.max(FLOOR_KBPS, this.rateKbps());
-    if (!f || !this.whole(f)) return rate * this.burst / 8;
+    const whole = !!f && this.whole(f), room = whole || f?.behind ? this.roomKbps() : 0;
+    if (!whole && !room) return rate * this.burst / 8;
+    if (room) return Math.min(rate * this.burst, Math.max(rate, room)) / 8;
     return Math.max(rate * this.burst, Math.min(rate * SWIFT_BURST, this.swiftKbps())) / 8;
   }
 
@@ -1199,7 +1214,8 @@ export class Pacer {
     const t = this.now();
     if (this.queue.length) {
       const head = this.queue[0];
-      const allowance = this.maxQueueMs + (head.keyframe ? head.bytes / this._bytesPerMs() : 0);
+      const own = head.keyframe || (this.patient() && this.whole(head)) ? head.bytes / this._bytesPerMs() : 0;
+      const allowance = this.maxQueueMs + own + head.behind;
       if (t - head.at > allowance) {
         this.clear();
         this.drops++;
@@ -1208,7 +1224,12 @@ export class Pacer {
         if (!frame.keyframe) return false;
       }
     }
-    this.queue.push({ ...frame, next: 0, at: t });
+    // (What waits while a whole picture leaves isn't late for that. Counted as late, the small ones behind a big one had
+    // everything thrown away and another big one asked for, over and over. `patient`: while roomKbps goes for the
+    // session's first pictures, and at no other time. And only for the one leaving now: pages that come
+    // faster than the link takes them are still dropped.)
+    const now = this.queue[0], left = now && this.patient() && (now.keyframe || this.whole(now)) ? 1 - now.next / now.packets.length : 0;
+    this.queue.push({ ...frame, next: 0, at: t, behind: left ? left * now.bytes / this._bytesPerMs() : 0 });
     this._tick();
     if (this.queue.length && !this.timer) this.timer = setInterval(() => this._tick(), this.tickMs);
     return true;
@@ -1306,6 +1327,9 @@ export class MediaSender {
     this.answered = null; // the first pictures' cut, until what was sent before it is past: see _lossOver
     this.firsts = null;   // the echoes behind a session's first pictures, with nothing remembered: see _judgeFirst
     this.stillPoor = false; // the last one said the link is no better than remembered
+    this.leads = 0;
+    this.linkKbps = 0; // what a probe found the link to carry, 0: more than it was sent at, or not known (HELD_UP)
+    this.probe = { size: PROBE_BYTES, sent: 0, from: 0 }; // what is sent faster than that to find out: see PROBE_BYTES
     this.enabled = false;
     this.waitingForKeyframe = true;
     this.lastKeyframeAsk = -Infinity;
@@ -1325,10 +1349,17 @@ export class MediaSender {
     });
     this.pacer = new Pacer({
       // (The first pictures of a session going by a poor link remembered are sent faster than that: they are what tells
-      // whether the link is still poor, see _measure. Until one says it is: on a 600 kbit/s link each big picture after it,
+      // whether the link is still poor, see _probed. Until one says it is: on a 600 kbit/s link each big picture after it,
       // sent at 4 Mbit/s, filled the buffer, and the picture stood still for 2.6 s in 20 instead of 0.8.)
-      rateKbps: () => (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease && !this.stillPoor ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
-      send: (p, f) => { f.sentFrom ??= this.now(); this._sendVideoPacket(p, f); },
+      rateKbps: () => (this._probing() ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
+      send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); },
+      patient: () => this.bitrate.ceilingHinted && !this.bitrate.lastDecrease,
+      roomKbps: () => {
+        // (Only until this session has found its own limit. With pages held to that as well, a 3 Mbit/s link lost less, and
+        // still showed fewer pictures, the slowest twentieth of them 100 ms later: real.bench.mjs, 24 December 2026.)
+        const b = this.bitrate;
+        return !this.pacer.patient() || this._probing() ? 0 : this.linkKbps ? this.linkKbps * 0.95 : b.room * ROOM_OVER;
+      },
       onSent: f => this._measure(f),
       swiftKbps: () => (this.bitrate.unspent ? this.swift.kbps : 0),
       onOverflow: (freshKeyframe) => {
@@ -1381,6 +1412,36 @@ export class MediaSender {
     this.askKeyframe('session started');
   }
 
+  _probing() {
+    return !!this.echo && this.bitrate.ceilingHinted && !this.bitrate.lastDecrease && !this.stillPoor && !this.linkKbps && this.probe.sent < this._probeSize();
+  }
+
+  _probeSize() { return Math.min(this.probe.size, this.probe.size / PROBE_BYTES * this.bitrate.room * PROBE_MS / 8); }
+
+  // Part of a big picture is enough to find out with: one echo goes ahead of it and one right behind, and the rest at what
+  // is known until that is back. The time between the two is the link's; the way there and back is in neither (as part of
+  // it, 9 kB on a good link 40 ms away looked like 1.2 Mbit/s).
+  _probed(bytes, f) {
+    if (!this._probing() || f.bytes < PROOF_BYTES) return;
+    const p = this.probe;
+    p.sent += bytes;
+    if (p.sent < this._probeSize()) return;
+    this._askBehind(p.sent, p.from, p);
+  }
+
+  // Before a picture's next packet goes.
+  _probeFrom(f) {
+    const p = this.probe;
+    if (p.of === f || !this._probing() || f.bytes < PROOF_BYTES) return;
+    Object.assign(p, { sent: 0, from: this.now(), of: f, lead: LEAD_ECHO + ++this.leads, leadAt: 0, pace: this.pacer.rateKbps() * this.pacer.burst });
+    this.echo(p.lead);
+  }
+
+  _askBehind(bytes, from, probe = null) {
+    this.echoing = { n: (this.echoing?.n ?? 0) + 1, at: this.now(), bytes, from, probe };
+    this.echo(this.echoing.n);
+  }
+
   // While going by the viewer's memory of a poor link: a message right behind a picture big enough to tell comes back once
   // the picture is through, so the link carries at least the picture in that time (over the relay, the acks say it).
   _measure(f) {
@@ -1400,21 +1461,28 @@ export class MediaSender {
       return;
     }
     if (this.echoing && t - this.echoing.at < 1000) return;
-    this.echoing = { n: (this.echoing?.n ?? 0) + 1, at: t, bytes: f.bytes, from: f.sentFrom };
-    this.echo(this.echoing.n);
+    const p = this.probe;
+    if (p.of === f && p.sent >= PROOF_BYTES && this._probing()) this._askBehind(p.sent, p.from, p); // (it ended within the probe)
+    else this._askBehind(f.bytes, f.sentFrom);
   }
 
   noteEcho(n) {
     if (n <= 0) { this._judgeFirst(n); return; }
+    if (n === this.probe.lead) { this.probe.leadAt = this.now(); return; }
     const e = this.echoing;
     if (!e || e.n !== n || e.done) return;
     e.done = true;
     e.at = -Infinity; // the next may go at once
     if (e.pace) { this._judgeSwift(e); return; }
-    const before = this.bitrate.target, kbps = e.bytes * 8 / Math.max(1, this.now() - e.from);
+    // (At least half of the whole time: Wi-Fi holding the first one back brings the two together.)
+    const t = this.now(), whole = t - e.from, took = e.probe?.leadAt ? Math.max(t - e.probe.leadAt, whole / 2) : whole;
+    const before = this.bitrate.target, kbps = e.bytes * 8 / Math.max(1, took);
     if (this.bitrate.earlyVerdict) { this.bitrate.noteQuicker(kbps); return; }
+    const gap = e.probe?.leadAt ? e.bytes * 8 / Math.max(1, t - e.probe.leadAt) : 0, swift = gap > 0 && gap >= e.probe.pace * HELD_UP;
+    if (gap && !swift) this.linkKbps = gap;
     this.bitrate.noteProven(kbps, this.bitrate.preset.kbps);
-    this.stillPoor = this.bitrate.target <= before;
+    this.stillPoor = this.bitrate.target <= before && !swift; // (far away it says little of how fast, but it went through: more, then)
+    if (!this.stillPoor) this.probe = { size: this.probe.size * 2, sent: 0, from: 0 };
   }
 
   // A whole new picture's echo: back within an empty round trip of its last packet, the link took it as fast as it went.
