@@ -219,11 +219,11 @@ impl Converter {
 
     fn fill(&self, src: &Bgra, w: usize, h: usize, out: &mut I420, pairs: &[Range<usize>]) {
         // Not scaled (the usual case on a 1080p screen): straight from the capture.
-        if src.width == w && src.height == h { return bands(w, h, out, pairs, |first, y, u, v| plain_band(src.data, src.stride, w, h, first, y, u, v)); }
+        if src.width == w && src.height == h { return bands(plain_each(), w, h, out, pairs, |first, y, u, v| plain_band(src.data, src.stride, w, h, first, y, u, v)); }
         if w == 0 || h == 0 { return; }
         // Two rows at a time are scaled and converted while they are still in the processor's cache.
         let (fx, fy) = (&self.across, &self.down);
-        bands(w, h, out, pairs, |first, y, u, v| scaled_band(src, fx, fy, w, h, first, y, u, v));
+        bands(SCALED_EACH, w, h, out, pairs, |first, y, u, v| scaled_band(src, fx, fy, w, h, first, y, u, v));
     }
 }
 
@@ -240,20 +240,27 @@ fn runs(on: &[bool]) -> Vec<Range<usize>> {
 /// rows and split across a few threads. A 1080p frame took 9.7 ms on one thread by way of a BGR copy (Apple M1), as long
 /// as encoding it: together they held Roost under 50 frames a second.
 pub fn to_i420(src: &[u8], stride: usize, w: usize, h: usize, out: &mut I420) {
-    bands(w, h, out, &[0..h.div_ceil(2)], |first, y, u, v| plain_band(src, stride, w, h, first, y, u, v));
+    bands(plain_each(), w, h, out, &[0..h.div_ceil(2)], |first, y, u, v| plain_band(src, stride, w, h, first, y, u, v));
 }
 
-/// Fewer pixels than this go on the calling thread: starting others takes as long as the work.
-const WORTH_SHARING: usize = 200_000;
+/// A thread for every so many pixels: one takes 0.1 ms and more to start on Windows. Scaled ones take the longest.
+const SCALED_EACH: usize = 300_000;
+fn plain_each() -> usize {
+    // (With AVX2 all of a 1080p picture takes 0.4 ms. On four threads it took 0.7.)
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") { return 2_500_000; }
+    700_000
+}
 
-/// Splits those pairs of rows over a few threads: `work` gets the first row of a stretch and its planes.
-fn bands(w: usize, h: usize, out: &mut I420, stretches: &[Range<usize>], work: impl Fn(usize, &mut [u8], &mut [u8], &mut [u8]) + Sync) {
+/// Splits those pairs of rows over a few threads, `each` pixels or more on every one: `work` gets the first row of a stretch and its planes.
+fn bands(each: usize, w: usize, h: usize, out: &mut I420, stretches: &[Range<usize>], work: impl Fn(usize, &mut [u8], &mut [u8], &mut [u8]) + Sync) {
     if out.width != w || out.height != h { *out = I420::new(w, h); }
     if w == 0 || h == 0 { return; }
     let cw = out.chroma_width();
     let total: usize = stretches.iter().map(|r| r.len()).sum();
     if total == 0 { return; }
-    let threads = if total * 2 * w < WORTH_SHARING { 1 } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6) };
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
+    let threads = (total * 2 * w / each).clamp(1, cores);
     let each = total.div_ceil(threads);
     // Every thread's stretches, cut from the planes from top to bottom.
     let mut jobs: Vec<Vec<(usize, &mut [u8], &mut [u8], &mut [u8])>> = vec![vec![]];
@@ -345,8 +352,19 @@ fn two_rows(s0: &[u8], s1: Option<&[u8]>, w: usize, y: &mut [u8], u: &mut [u8], 
         (((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8,
         (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(16, 240) as u8);
     let (y0, y1) = y.split_at_mut(w);
-    luma(s0, y0);
     let whole = w / 2;
+    // Most of a row with AVX2 where there is that, and the rest of it as on any PC.
+    #[cfg(target_arch = "x86_64")]
+    let done = match s1 {
+        Some(s1) if std::arch::is_x86_feature_detected!("avx2") => unsafe { wide::two_rows(s0, s1, w, y0, y1, u, v) },
+        _ => 0,
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
+    // (One row alone: the second has no room, and nothing is done.)
+    let (s0, s1, y0, y1) = (&s0[done * 4..], s1.map(|s| &s[done * 4..]), &mut y0[done..], &mut y1[done..]);
+    let (u, v, w, whole) = (&mut u[done / 2..], &mut v[done / 2..], w - done, whole - done / 2);
+    luma(s0, y0);
     if let Some(s1) = s1 {
         luma(s1, &mut y1[..w]);
         for (((u, v), p), q) in u.iter_mut().zip(v.iter_mut()).zip(s0.chunks_exact(8)).zip(s1.chunks_exact(8)) {
@@ -364,6 +382,73 @@ fn two_rows(s0: &[u8], s1: Option<&[u8]>, w: usize, y: &mut [u8], u: &mut [u8], 
         let (b, g, r) = bgr(&s0[(w - 1) * 4..]);
         let (b1, g1, r1) = s1.map_or((b, g, r), |s| bgr(&s[(w - 1) * 4..]));
         (u[whole], v[whole]) = chroma((b + b1) / 2, (g + g1) / 2, (r + r1) / 2);
+    }
+}
+
+/// two_rows for 32 pixels at a time. The compiler made about four cycles a pixel of the plain one, a fifth of what Roost
+/// took for a 1080p picture.
+#[cfg(target_arch = "x86_64")]
+mod wide {
+    use std::arch::x86_64::*;
+
+    /// Two numbers for each pair: what blue (or green) counts for, and red (or alpha).
+    #[target_feature(enable = "avx2")]
+    unsafe fn pair(low: i16, high: i16) -> __m256i { _mm256_set1_epi32((high as i32) << 16 | (low as u16) as i32) }
+
+    /// Eight pixels: their luma, not yet moved up by 16.
+    #[target_feature(enable = "avx2")]
+    unsafe fn luma(p: __m256i) -> __m256i {
+        let bytes = _mm256_set1_epi16(0xff);
+        let rb = _mm256_madd_epi16(_mm256_and_si256(p, bytes), pair(16, 47));
+        let g = _mm256_madd_epi16(_mm256_and_si256(_mm256_srli_epi16(p, 8), bytes), pair(157, 0));
+        _mm256_srli_epi32(_mm256_add_epi32(_mm256_add_epi32(rb, g), _mm256_set1_epi32(128)), 8)
+    }
+
+    /// Does as many of the `w` columns as go in 32s, and says how many.
+    ///
+    /// # Safety
+    /// Only where there is AVX2. (The lengths are checked.)
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn two_rows(s0: &[u8], s1: &[u8], w: usize, y0: &mut [u8], y1: &mut [u8], u: &mut [u8], v: &mut [u8]) -> usize {
+        let n = w / 32 * 32;
+        assert!(s0.len() >= n * 4 && s1.len() >= n * 4 && y0.len() >= n && y1.len() >= n && u.len() >= n / 2 && v.len() >= n / 2);
+        let (bytes, in_order) = (_mm256_set1_epi16(0xff), _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+        for x in (0..n).step_by(32) {
+            let row = |s: &[u8]| {
+                let s = s.as_ptr().add(x * 4).cast::<__m256i>();
+                [_mm256_loadu_si256(s), _mm256_loadu_si256(s.add(1)), _mm256_loadu_si256(s.add(2)), _mm256_loadu_si256(s.add(3))]
+            };
+            let (a, b) = (row(s0), row(s1));
+            for (p, y) in [(&a, y0.as_mut_ptr()), (&b, y1.as_mut_ptr())] {
+                let l = _mm256_packus_epi16(_mm256_packs_epi32(luma(p[0]), luma(p[1])), _mm256_packs_epi32(luma(p[2]), luma(p[3])));
+                let l = _mm256_add_epi8(_mm256_permutevar8x32_epi32(l, in_order), _mm256_set1_epi8(16));
+                _mm256_storeu_si256(y.add(x).cast(), l);
+            }
+            for half in 0..2 {
+                let (a0, a1, b0, b1) = (a[half * 2], a[half * 2 + 1], b[half * 2], b[half * 2 + 1]);
+                // Each colour of four pixels added up: two rows, then neighbours, then a quarter of it.
+                let four = |a0, a1, b0, b1| {
+                    let (l, r) = (_mm256_add_epi16(a0, b0), _mm256_add_epi16(a1, b1));
+                    let (l, r) = (_mm256_add_epi16(l, _mm256_srli_epi64(l, 32)), _mm256_add_epi16(r, _mm256_srli_epi64(r, 32)));
+                    let both = _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps(l), _mm256_castsi256_ps(r), 0x88));
+                    _mm256_srli_epi16(_mm256_permute4x64_epi64(both, 0xd8), 2)
+                };
+                let low = |p| _mm256_and_si256(p, bytes);
+                let high = |p| _mm256_and_si256(_mm256_srli_epi16(p, 8), bytes);
+                let (rb, g) = (four(low(a0), low(a1), low(b0), low(b1)), four(high(a0), high(a1), high(b0), high(b1)));
+                let part = |of_rb, of_g| {
+                    let sum = _mm256_add_epi32(_mm256_madd_epi16(rb, of_rb), _mm256_madd_epi16(g, of_g));
+                    _mm256_add_epi32(_mm256_srai_epi32(_mm256_add_epi32(sum, _mm256_set1_epi32(128)), 8), _mm256_set1_epi32(128))
+                };
+                let uv = _mm256_packs_epi32(part(pair(112, -26), pair(-86, 0)), part(pair(-10, 112), pair(-102, 0)));
+                let uv = _mm256_permutevar8x32_epi32(_mm256_packus_epi16(uv, uv), in_order);
+                let uv = _mm_min_epu8(_mm_max_epu8(_mm256_castsi256_si128(uv), _mm_set1_epi8(16)), _mm_set1_epi8(240u8 as i8));
+                let at = x / 2 + half * 8;
+                _mm_storel_epi64(u.as_mut_ptr().add(at).cast(), uv);
+                _mm_storel_epi64(v.as_mut_ptr().add(at).cast(), _mm_unpackhi_epi64(uv, uv));
+            }
+        }
+        n
     }
 }
 
@@ -541,6 +626,23 @@ mod tests {
             let mut fast = I420::new(1, 1);
             to_i420(&bgra, w * 4, w, h, &mut fast);
             assert!(plain.y == fast.y && plain.u == fast.u && plain.v == fast.v, "BGRA {w}x{h}");
+        }
+    }
+
+    /// cargo test --release conversion_timings -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn conversion_timings() {
+        for (w, h) in [(1280usize, 720usize), (1920, 1080)] {
+            let bgra: Vec<u8> = (0..w * h * 4).map(|i| (i * 2654435761usize >> 13) as u8).collect();
+            let (mut y, mut u, mut v) = (vec![0u8; w * h], vec![0u8; w * h / 4], vec![0u8; w * h / 4]);
+            let mut best = f64::MAX;
+            for _ in 0..60 {
+                let t = std::time::Instant::now();
+                plain_band(&bgra, w * 4, w, h, 0, &mut y, &mut u, &mut v);
+                best = best.min(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("CONVERT {w}x{h} on one thread: {best:.2} ms at best");
         }
     }
 
