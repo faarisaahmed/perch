@@ -453,13 +453,15 @@ final class CaptureSession: @unchecked Sendable {
     /// `floor`: the finest quantiser for this picture alone (NewPage), below the detail cap if there is one.
     private func encode(_ pb: CVPixelBuffer, pts: UInt64, floor: Int? = nil) {
         lastEncode = hostMicros()
+        let key = gate.isAwaiting
+        let floor = key ? NewPage.keyframeFloor(pixels: width * height, kbps: linkKbps) : floor
         if let floor, floor <= request.maxQP ?? H264Encoder.noQPCap {
             coarseFirst = encoder.setMinQP(floor) == noErr
         } else if coarseFirst, !dropLock.withLock({ newestWasDropped }) { // (dropped: its next try is as coarse)
             coarseFirst = false
             encoder.setMinQP(nil)
         }
-        encoder.encode(pb, ptsMicros: videoClock.next(pts), forceKeyframe: gate.isAwaiting)
+        encoder.encode(pb, ptsMicros: videoClock.next(pts), forceKeyframe: key)
     }
 
     private func startRepeats() {

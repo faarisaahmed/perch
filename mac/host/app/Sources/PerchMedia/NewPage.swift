@@ -37,6 +37,15 @@ public struct NewPage {
         return ms <= Self.quickMs ? nil : ms <= Self.longMs ? Self.coarse : Self.coarser
     }
 
+    /// The same for a keyframe, which is all new whatever moved, and a viewer sees nothing until it is through whole.
+    /// A session starts at 6 Mbit/s without knowing the link: at 3, the first keyframe lost a third of its packets, and so
+    /// did each one asked for after it, as big again. First picture after the code, on a 3 Mbit/s link: 3.3 s -> 0.5;
+    /// at 1.5: 4.6 -> 3.4; at 6: 0.52 -> 0.35. (Coarser still for each one asked for soon after, or sharpened in steps
+    /// after it: no better in whole sessions.)
+    public static func keyframeFloor(pixels: Int, kbps: Int) -> Int? {
+        Double(pixels) * bitsPerPixel / Double(max(kbps, 1)) <= quickMs ? nil : coarser
+    }
+
     /// How much of the picture differs from the one before (0...1): every 16th row, 64 pixels at a time. Pictures that
     /// can't be compared count as all new.
     public static func changed(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Double {

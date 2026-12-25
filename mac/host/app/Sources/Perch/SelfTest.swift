@@ -382,6 +382,9 @@ enum SelfTest {
         let on = (1...10).map { ask(4000 + UInt64($0) * 33, 3000, 0.9) }
         check("new page: something that goes on moving is left to the encoder", on.prefix(3).allSatisfy { $0 != nil } && on.dropFirst(3).allSatisfy { $0 == nil }, "\(on)")
 
+        check("keyframe: coarser first unless the link is fast", NewPage.keyframeFloor(pixels: 1280 * 720, kbps: 6000) == 36
+              && NewPage.keyframeFloor(pixels: 1280 * 720, kbps: 40_000) == nil)
+
         let w = 1280, h = 720
         guard let enc = try? H264Encoder(width: w, height: h, fps: 30, bitsPerSecond: 3_000_000, high: true) else { check("new page: encoder", false); return }
         defer { enc.invalidate() }
