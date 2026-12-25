@@ -1842,6 +1842,71 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
   }
 });
 
+// A session's start over a pretend link: a first picture of `kb` kB, and a small one every 17 ms from then on. Everything
+// as it is sent and as it gets there, the link's buffer holding `queue` ms.
+function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100 }) {
+  let t = 1000, free = 0, lost = 0;
+  const backs = [], there = [], rates = [], overflows = [];
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, onBitrate: k => rates.push([t - 1000, k]),
+    echo: n => { if (answers) backs.push({ n, at: Math.max(free, t) + rtt }); } });
+  m._sendVideoPacket = (p, f) => {
+    if (free - t > queue) { lost++; return; }
+    free = Math.max(free, t) + p.payload.length * 8 / rate;
+    if (f.next >= f.packets.length) there.push({ key: f.keyframe, at: Math.round(free + rtt / 2 - 1000) });
+  };
+  const over = m.pacer.onOverflow;
+  m.pacer.onOverflow = k => { overflows.push(t); over(k); };
+  m.pacer.now = () => t;
+  m.pacer.last = t;
+  const every = globalThis.setInterval;
+  globalThis.setInterval = () => 1; // (the ticks come from the loop below)
+  try {
+    m.start();
+    for (let ms = 0; ms < 2500; ms++) {
+      t = 1000 + ms;
+      if (ms % 17 === 0) {
+        const n = ms ? 1 : kb, size = ms ? small : 1000;
+        m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(size) })), bytes: n * size, keyframe: !ms });
+      }
+      if (ms % 5 === 0) m.pacer._tick();
+      for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
+    }
+  } finally { globalThis.setInterval = every; }
+  const r = { lost, there, rates, overflows, target: m.bitrate.target, waiting: m.pacer.queue.length, opening: m.opening };
+  m.pacer.timer = null;
+  m.stop();
+  return r;
+}
+
+test('the first picture of a session tells how fast the link is before the rest of it goes: nothing lost on a slow one', () => {
+  for (const rate of [1000, 1500, 3000, 6000]) {
+    const r = sessionStart({ rate });
+    assert.equal(r.lost, 0, `${rate}`);
+    assert.ok(r.there[0].key && r.there[0].at < 120_000 * 8 / rate * 1.25 + 150, `${rate}: there after ${r.there[0].at} ms`);
+    if (rate < 6000) assert.ok(r.target > rate * 0.7 && r.target < rate * 0.85, `${rate}: ${r.target}`);
+    assert.equal(r.opening, null);
+  }
+  const far = sessionStart({ rate: 100_000, rtt: 160 });
+  assert.ok(far.there[0].at < 80 + 64 + 160 + 60, `far away and fast, a round trip later: ${far.there[0].at}`);
+  assert.equal(far.target, 6000);
+  assert.deepEqual(far.rates.map(r => r[1]), [750, 6000], 'the encoder is told what it was again');
+  // A page that never answers: on after a while, as before.
+  const mute = sessionStart({ rate: 100_000, answers: false });
+  assert.ok(mute.there[0].at < 2000 && mute.target === 6000 && mute.opening === null && !mute.waiting, JSON.stringify(mute.there[0]));
+});
+
+test('what piled up behind a full picture waits until that is there and the decoder is ready, then goes one by one', () => {
+  for (const rate of [1000, 1500, 3000]) {
+    const r = sessionStart({ rate }), key = r.there[0].at, after = r.there.slice(1);
+    assert.ok(after[0].at >= key + 60, `${rate}: ${after[0].at - key} ms after it`);
+    for (let i = 4; i < after.length; i++) assert.ok(after[i].at - after[i - 4].at >= 8, `${rate}: five within ${after[i].at - after[i - 4].at} ms`);
+    assert.deepEqual(r.overflows, [], 'the wait is not the link falling behind');
+    assert.ok(r.waiting <= 1, `caught up: ${r.waiting}`);
+  }
+  const mute = sessionStart({ rate: 100_000, answers: false }); // (no echo: they go after a while all the same)
+  assert.ok(mute.there.length > 100, `${mute.there.length}`);
+});
+
 // Pages of `kb` kB every 1.5 s at 6 Mbit/s over a pretend link of `rate` kbit/s with `rtt` ms there and back, its clock
 // made up. How long each took from its first packet until all of it was there, and the pace at the end over the bitrate.
 // `first`: a session's start, the first of them the picture it starts with, small ones between them, and its first echo

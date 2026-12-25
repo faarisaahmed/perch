@@ -104,6 +104,11 @@ const MEASURE_KBPS = 1600; // paced as for this bitrate at least (Pacer sends 2.
 // and more at 1080p) a 1.5 Mbit/s link lost 37-61% of the first second at every start, and the picture took 2 to 4.7 s to come
 // (real.bench.mjs, 24 December 2026).
 const PROBE_BYTES = 24_000;
+// A session with nothing remembered starts at the preset's bitrate, and its first whole picture left at 2.5 times that: on
+// a 3 Mbit/s link a third of its packets were lost, at 1.5 most of them and the echo behind it too, so the first cut came
+// a second in, and the first picture after 3-4 s. Now its first PROBE_BYTES go as ever, an echo ahead of them and one
+// behind, and the rest (from OPEN_BYTES on) at OPEN_KBPS until that is back: one round trip on a fast link.
+const OPEN_BYTES = 36_000, OPEN_KBPS = 750, OPEN_MS = 1500;
 const LEAD_ECHO = 1_000_000; // the echoes ahead of a probe are numbered from here
 const PROBE_MS = 240; // ... and at first no more than the link remembered takes in this long (24 kB are 320 ms at 600 kbit/s)
 // While going by a poor link remembered, a whole new picture (and what waited behind it) goes at most this much faster: at 2.5 times the
@@ -1176,14 +1181,32 @@ export class ScreenPauses {
 // `maxQueueMs` behind (the encoder overshot badly), everything queued is dropped and a keyframe is requested,
 // because a late frame is worth less than a fresh one. A keyframe at the head of the queue gets extra time for its
 // own size, so a big keyframe on a slow link is not dropped over and over.
+// What piled up behind a keyframe (small pictures, 100 bytes each) used to leave with its last packet. Chrome's decoder is
+// still being set up by that keyframe then, holds only a few pictures, and past that throws away all it has, the keyframe
+// too, and asks for another: nothing on screen for 1.5 s more (Chrome's own counts every 60 ms, 25 December 2026: 18
+// received at once, 15 dropped, none decoded). So with this many waiting they start this much after it got there (an echo
+// behind it says when; without an answer, ARRIVED_MS), and one by one.
+const PILED_UP = 4, DECODER_READY_MS = 60, ARRIVED_MS = 600, ONE_BY_ONE_MS = 5;
+
 export class Pacer {
-  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0 }) {
-    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, roomKbps, patient });
+  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, capKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0 }) {
+    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, capKbps, roomKbps, patient });
     this.queue = [];   // frames: {packets, next, bytes, keyframe, at, ts}
     this.tokens = 0;   // bytes we may still send now
     this.last = now();
     this.timer = null;
     this.drops = 0;
+    this.piled = false;     // letting go what piled up behind a keyframe, one by one: the next from `nextAt`
+    this.nextAt = 0;
+    this.piledFrom = 0;     // when the first of them came
+  }
+
+  _gone(f, t) {
+    if (f.keyframe) { this.piled = this.queue.length >= PILED_UP; this.piledFrom = this.queue[0]?.at; this.nextAt = t + DECODER_READY_MS; }
+    else if (this.piled) {
+      this.piled = this.queue.length > 1;
+      this.nextAt = Math.max(this.nextAt, t - 4 * ONE_BY_ONE_MS) + ONE_BY_ONE_MS; // (Windows' ticks come 15.6 ms apart)
+    }
   }
 
   get queuedBytes() {
@@ -1194,6 +1217,8 @@ export class Pacer {
 
   // (`swiftKbps`: the link has been seen to take this much at once, see SWIFT_MS. `roomKbps`: a whole picture goes at most this fast.)
   _bytesPerMs(f = this.queue[0]) {
+    const cap = f ? this.capKbps(f) : 0;
+    if (cap) return cap / 8;
     const rate = Math.max(FLOOR_KBPS, this.rateKbps());
     const whole = !!f && this.whole(f), room = whole || f?.behind ? this.roomKbps() : 0;
     if (!whole && !room) return rate * this.burst / 8;
@@ -1210,7 +1235,7 @@ export class Pacer {
     if (this.queue.length) {
       const head = this.queue[0];
       const own = head.keyframe || (this.patient() && this.whole(head)) ? head.bytes / this._bytesPerMs() : 0;
-      const allowance = this.maxQueueMs + own + head.behind;
+      const allowance = this.maxQueueMs + own + head.behind + (this.piled ? Math.max(0, this.nextAt - this.piledFrom) : 0); // (kept waiting by us)
       if (t - head.at > allowance) {
         this.clear();
         this.drops++;
@@ -1239,10 +1264,11 @@ export class Pacer {
     this.last = t;
     while (this.queue.length && this.tokens > 0) {
       const f = this.queue[0];
+      if (this.piled && !f.keyframe && !f.next && t < this.nextAt) break;
       const p = f.packets[f.next++];
       this.tokens -= p.payload.length;
       try { this.send(p, f); } catch {}
-      if (f.next >= f.packets.length) { this.queue.shift(); this.onSent(f); }
+      if (f.next >= f.packets.length) { this.queue.shift(); this._gone(f, t); this.onSent(f); }
     }
     if (!this.queue.length && this.timer) {
       clearInterval(this.timer);
@@ -1321,6 +1347,7 @@ export class MediaSender {
     this.audio = audio;
     this.log = log;
     this.onKeyframe = onKeyframe;
+    this.encodeAt = onBitrate;
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
     this.swift = { kbps: 0, notBefore: 0, rest: SWIFT_REST_MS }; // see SWIFT_MS
@@ -1329,6 +1356,8 @@ export class MediaSender {
     this.firsts = null;   // the echoes behind a session's first pictures, with nothing remembered: see _judgeFirst
     this.stillPoor = false; // the last one said the link is no better than remembered
     this.leads = 0;
+    this.opening = null; // the first whole picture of a session, while it tells how fast the link is: see OPEN_BYTES
+    this.opened = false;
     this.linkKbps = 0; // what a probe found the link to carry, 0: more than it was sent at, or not known (HELD_UP)
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 }; // what is sent faster than that to find out: see PROBE_BYTES
     this.enabled = false;
@@ -1336,6 +1365,7 @@ export class MediaSender {
     this.lastKeyframeAsk = -Infinity;
     this.stuck = false;      // the next whole picture is for a viewer that can't show what it gets
     this.bigGone = null;     // when the last big picture's last packet left
+    this.arrived = 0;        // the echo behind a keyframe with pictures piled up behind it: see PILED_UP
     this.missedAt = -Infinity; // when the browser last said packets are missing
     this.quality = QUALITY[quality] ? quality : DEFAULT_QUALITY;
     this.droppedAt = -Infinity; // when the pacer last dropped what it held because the link couldn't keep up
@@ -1356,15 +1386,16 @@ export class MediaSender {
       // whether the link is still poor, see _probed. Until one says it is: on a 600 kbit/s link each big picture after it,
       // sent at 4 Mbit/s, filled the buffer, and the picture stood still for 2.6 s in 20 instead of 0.8.)
       rateKbps: () => (this._probing() ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
-      send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); },
-      patient: () => this.bitrate.ceilingHinted && !this.bitrate.lastDecrease,
+      send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._openFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); this._openSent(p.payload.length, f); },
+      patient: () => !!this.opening || (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease),
+      capKbps: f => this._openCap(f),
       roomKbps: () => {
         // (Only until this session has found its own limit. With pages held to that as well, a 3 Mbit/s link lost less, and
         // still showed fewer pictures, the slowest twentieth of them 100 ms later: real.bench.mjs, 24 December 2026.)
         const b = this.bitrate;
         return !this.pacer.patient() || this._probing() ? 0 : this.linkKbps ? this.linkKbps * 0.95 : b.room * ROOM_OVER;
       },
-      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe }; this._measure(f); },
+      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe }; this._waitArrived(f); this._measure(f); },
       swiftKbps: () => (this.bitrate.unspent ? this.swift.kbps : 0),
       onOverflow: (freshKeyframe) => {
         this.droppedAt = now();
@@ -1422,6 +1453,50 @@ export class MediaSender {
 
   _probeSize() { return Math.min(this.probe.size, this.probe.size / PROBE_BYTES * this.bitrate.room * PROBE_MS / 8); }
 
+  _waitArrived(f) {
+    if (!f.keyframe || !this.pacer.piled || !this.echo) return;
+    this.arrived = LEAD_ECHO + ++this.leads;
+    this.pacer.nextAt = this.pacer.now() + ARRIVED_MS;
+    this.echo(this.arrived);
+  }
+
+  // Before and after each packet of the first whole picture (OPEN_BYTES).
+  _openFrom(f) {
+    const b = this.bitrate, t = this.now();
+    if (this.opened || !this.echo || f.bytes < OPEN_BYTES || f.next > 1) return;
+    this.opened = true;
+    if (b.ceilingHinted || b.lastDecrease || !this.firsts || t - this.firsts.at > FIRST_MS) return;
+    this.opening = { of: f, sent: 0, from: t, lead: LEAD_ECHO + ++this.leads, leadAt: 0, behind: 0, at: 0, cap: 0, pace: this.pacer._bytesPerMs(f) * 8 };
+    this.echo(this.opening.lead);
+    this.encodeAt(Math.min(OPEN_KBPS, b.target)); // what comes meanwhile waits behind it
+  }
+
+  _openSent(bytes, f) {
+    const o = this.opening;
+    if (o?.of !== f) return;
+    o.sent += bytes;
+    if (!o.behind && o.sent >= PROBE_BYTES) {
+      Object.assign(o, { behind: LEAD_ECHO + ++this.leads, at: this.now(), cap: OPEN_KBPS, sent0: o.sent });
+      this.echo(o.behind);
+    }
+    if (o.known && f.next >= f.packets.length) this.opening = null;
+  }
+
+  _openCap(f) {
+    const o = this.opening;
+    if (o?.behind && !o.known && this.now() - o.at > OPEN_MS) this._openKnown(0); // no answer: as before
+    return this.opening && (f === o.of || !o.known) ? o.cap : 0;
+  }
+
+  // The link takes `kbps`, or as much as it was sent (0).
+  _openKnown(kbps) {
+    const o = this.opening, b = this.bitrate;
+    Object.assign(o, { known: true, cap: kbps * 0.95 });
+    if (o.of.next >= o.of.packets.length) this.opening = null;
+    if (kbps && b.noteMeasured(kbps)) this.answered = { t: this.now(), seq: this.vseq }; // (which tells the encoder)
+    else this.encodeAt(b.target);
+  }
+
   // Part of a big picture is enough to find out with: one echo goes ahead of it and one right behind, and the rest at what
   // is known until that is back. The time between the two is the link's; the way there and back is in neither (as part of
   // it, 9 kB on a good link 40 ms away looked like 1.2 Mbit/s).
@@ -1472,6 +1547,14 @@ export class MediaSender {
 
   noteEcho(n) {
     if (n <= 0) { this._judgeFirst(n); return; }
+    if (n === this.arrived) { this.pacer.nextAt = Math.min(this.pacer.nextAt, this.pacer.now() + DECODER_READY_MS); return; }
+    const o = this.opening;
+    if (o && n === o.lead) { o.leadAt = this.now(); return; }
+    if (o && n === o.behind) {
+      const kbps = o.sent0 * 8 / Math.max(1, this.now() - (o.leadAt || o.from));
+      if (!o.known) this._openKnown(kbps >= o.pace * HELD_UP ? 0 : kbps);
+      return;
+    }
     if (n === this.probe.lead) { this.probe.leadAt = this.now(); return; }
     const e = this.echoing;
     if (!e || e.n !== n || e.done) return;
