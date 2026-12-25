@@ -25,6 +25,7 @@ enum SelfTest {
         ipcFraming()
         annexBConversion()
         h264Encode()
+        newPages()
         hevcEncode()
         keepReady()
         opus()
@@ -367,6 +368,55 @@ enum SelfTest {
         let deltas = out.filter { !$0.isKeyframe }
         check("h264 delta frames carry no SPS/PPS", !deltas.isEmpty && deltas.allSatisfy { !$0.nalTypes.contains(7) && !$0.nalTypes.contains(8) && $0.nalTypes.contains(1) })
         check("h264 pts preserved and increasing", zip(out, out.dropFirst()).allSatisfy { $0.ptsMicros < $1.ptsMicros })
+    }
+
+    /// A page that is wholly new on a slow link: coarser first (NewPage.swift), and the encoder's own choice again after it.
+    private static func newPages() {
+        let px = 1920 * 1080
+        var p = NewPage(), asked = 0
+        let ask = { (at: UInt64, kbps: Int, share: Double) -> Int? in p.floor(at: at * 1000, pixels: px, kbps: kbps) { asked += 1; return share } }
+        check("new page: left alone on a fast link, without looking at it", ask(1000, 40_000, 1) == nil && asked == 0)
+        check("new page: a small change is left alone", ask(1100, 3000, 0.1) == nil && asked == 1)
+        check("new page: coarser on a slow link, less so on a better one", ask(2000, 3000, 0.65) == 36 && ask(3000, 6000, 0.65) == 32)
+        check("new page: also when it came blank first", ask(3100, 6000, 0.65) == 32)
+        let on = (1...10).map { ask(4000 + UInt64($0) * 33, 3000, 0.9) }
+        check("new page: something that goes on moving is left to the encoder", on.prefix(3).allSatisfy { $0 != nil } && on.dropFirst(3).allSatisfy { $0 == nil }, "\(on)")
+
+        let w = 1280, h = 720
+        guard let enc = try? H264Encoder(width: w, height: h, fps: 30, bitsPerSecond: 3_000_000, high: true) else { check("new page: encoder", false); return }
+        defer { enc.invalidate() }
+        // Fine stripes and grain, another set for each page: big when left to the encoder.
+        func page(_ n: UInt32) -> CVPixelBuffer? {
+            guard let pb = SyntheticVideoSource(width: w, height: h).makeFrame(index: 0), CVPixelBufferLockBaseAddress(pb, []) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+            let y = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!.assumingMemoryBound(to: UInt8.self), row = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+            var r: UInt32 = 0x9e37_79b9 &* n | 1
+            for j in 0..<h { for i in 0..<w { if i % 3 == 0 { r ^= r << 13; r ^= r >> 17; r ^= r << 5 }; y[j * row + i] = UInt8(120 + (r >> 24) / 4) } }
+            return pb
+        }
+        guard let a = page(1), let b = page(2), let c = page(3) else { check("new page: pictures", false); return }
+        check("new page: the same picture isn't new, another one is", NewPage.changed(a, a) == 0 && NewPage.changed(a, b) > 0.9)
+        let lock = NSLock()
+        var sizes: [Int] = []
+        enc.onFrame = { f in lock.withLock { sizes.append(f.annexB.count) } }
+        var at: UInt64 = 1_000_000
+        func size(_ pb: CVPixelBuffer) -> Int { // what this page's picture came to; then two seconds of the same, so nothing is owed
+            let had = lock.withLock { sizes.count }
+            enc.encode(pb, ptsMicros: at, forceKeyframe: at == 1_000_000)
+            enc.flush()
+            let n = lock.withLock { sizes.count > had ? sizes[had] : 0 }
+            enc.setMinQP(nil)
+            for _ in 0..<16 { at += 120_000; enc.encode(pb, ptsMicros: at, forceKeyframe: false); enc.flush() }
+            at += 120_000
+            return n
+        }
+        _ = size(a)
+        let free = size(b)
+        let took = enc.setMinQP(36)
+        let coarse = size(c)
+        // (CI's Macs have no hardware encoder; what theirs does with the limit isn't what is tested here.)
+        if enc.lowLatency && took == noErr { check("new page: the limit makes its picture smaller", coarse > 0 && coarse * 10 < free * 7, "\(free) -> \(coarse) bytes") }
+        else { print("     (no quantiser limit here: status \(took))") }
     }
 
     // MARK: Opus

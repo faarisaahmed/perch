@@ -60,6 +60,9 @@ public final class H264Encoder {
 
     /// H.264's coarsest quantiser: no cap beyond the codec's own.
     public static let noQPCap = 51
+    /// What a lifted setMinQP goes back to: as fine, and as many bytes, as with no limit ever set (49 dB on text; 10 took
+    /// a quarter more for 52). The property itself says -1 until it is set.
+    static let finestQP = 16
 
     /// `maxQP`: the coarsest quantiser allowed (nil: none), so rate control drops frames instead of blurring.
     public init(width: Int, height: Int, fps: Int, bitsPerSecond: Int, high: Bool = false, hevc: Bool = false, maxQP: Int? = nil) throws {
@@ -167,6 +170,13 @@ public final class H264Encoder {
     public func setMaxQP(_ qp: Int?) -> OSStatus {
         guard let s = session else { return -1 }
         return VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxAllowedFrameQP, value: (qp ?? Self.noQPCap) as CFNumber)
+    }
+
+    /// The finest quantiser allowed from the next picture on (nil: the encoder's own choice again).
+    @discardableResult
+    public func setMinQP(_ qp: Int?) -> OSStatus {
+        guard let s = session else { return -1 }
+        return VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MinAllowedFrameQP, value: (qp ?? Self.finestQP) as CFNumber)
     }
 
     @discardableResult

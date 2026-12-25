@@ -150,6 +150,11 @@ final class CaptureSession: @unchecked Sendable {
     private var gaps = PictureGaps()
     /// The detail cap is lifted for now, so a keyframe can get through (video queue).
     private var qpRelaxed = false
+    /// A new page on a slow link goes out coarser first (video queue): NewPage.swift.
+    private var newPage = NewPage()
+    private var coarseFirst = false
+    /// The bitrate now (video queue; request.kbps is what the capture was asked for with).
+    private var linkKbps: Int
     /// With a detail cap (request.maxQP) rate control can throw away the keyframe a viewer is waiting for, again and
     /// again on a slow link. After this many in a row the cap is lifted until a keyframe gets through, then put back.
     static let keyframeDropsBeforeRelax = 2
@@ -185,6 +190,7 @@ final class CaptureSession: @unchecked Sendable {
     init(request: CaptureRequest, display: DisplayInfo, region: CGRect? = nil, windowID: UInt32? = nil, synthetic: Bool,
          videoQueue: DispatchQueue, audioQueue: DispatchQueue) throws {
         self.request = request
+        linkKbps = request.kbps
         self.display = display
         shownRegion = region
         shownWindow = region == nil ? nil : windowID
@@ -302,9 +308,11 @@ final class CaptureSession: @unchecked Sendable {
             }
             nextDue = 0
             request.kbps = kbps
+            linkKbps = kbps
             request.fps = rate
             request.maxQP = maxQP
             qpRelaxed = false
+            coarseFirst = false
             dropLock.withLock { keyframeDrops = 0 }
             whereLock.withLock { shownRegion = r; shownWindow = r == nil ? nil : wid; shownProfile = Self.name(fresh) }
             gate.request()
@@ -397,7 +405,10 @@ final class CaptureSession: @unchecked Sendable {
     }
 
     func setBitrate(kbps: Int) {
-        videoQueue.async { [self] in encoder.setBitRate(CaptureSizing.clampKbps(kbps) * 1000) }
+        videoQueue.async { [self] in
+            linkKbps = CaptureSizing.clampKbps(kbps)
+            encoder.setBitRate(linkKbps * 1000)
+        }
         audioQueue.async { [self] in audio?.fit(video: kbps) }
     }
 
@@ -408,8 +419,12 @@ final class CaptureSession: @unchecked Sendable {
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         if w == sourceWidth && h == sourceHeight { sourceWas = nil }
         else { guard let was = sourceWas, w == was.width, h == was.height else { return } }
+        let before = lastPixelBuffer
         lastPixelBuffer = pb
         lastNewPicture = hostMicros()
+        let floor = before.flatMap { old in
+            newPage.floor(at: lastNewPicture, pixels: width * height, kbps: linkKbps) { NewPage.changed(old, pb) }
+        }
         if first.came == 0 { first.came = lastNewPicture }
         if let line = gaps.note(pts, asked: request.fps) { log(line) }
         // More pictures than asked for, from a source that can't be told: the ones between are left out (4 ms early is on time).
@@ -419,7 +434,7 @@ final class CaptureSession: @unchecked Sendable {
             nextDue = max(nextDue, pts) + 1_000_000 / UInt64(request.fps)
         }
         noteCounts(lastNewPicture)
-        encode(pb, pts: pts)
+        encode(pb, pts: pts, floor: floor)
     }
 
     /// Video queue: every 20 s of a moving screen, one line when rate control threw away more than one picture in
@@ -435,8 +450,15 @@ final class CaptureSession: @unchecked Sendable {
         if let line { log(line) }
     }
 
-    private func encode(_ pb: CVPixelBuffer, pts: UInt64) {
+    /// `floor`: the finest quantiser for this picture alone (NewPage), below the detail cap if there is one.
+    private func encode(_ pb: CVPixelBuffer, pts: UInt64, floor: Int? = nil) {
         lastEncode = hostMicros()
+        if let floor, floor <= request.maxQP ?? H264Encoder.noQPCap {
+            coarseFirst = encoder.setMinQP(floor) == noErr
+        } else if coarseFirst, !dropLock.withLock({ newestWasDropped }) { // (dropped: its next try is as coarse)
+            coarseFirst = false
+            encoder.setMinQP(nil)
+        }
         encoder.encode(pb, ptsMicros: videoClock.next(pts), forceKeyframe: gate.isAwaiting)
     }
 
