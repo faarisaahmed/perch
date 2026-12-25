@@ -3,10 +3,15 @@
 //! a time on one thread: over half of the time a page that scrolls took to encode, however many slices. Here plain
 //! stretches go many at a time, and the rows are shared out over a few threads.
 //!
+//! And only for a picture that did scroll. OpenH264 means to leave it out where it is no use, but takes a screen that stood
+//! still for one that scrolled by nothing, and so listed all of the last picture for every key typed: 70% of what encoding
+//! such a picture took. What else moves, a window or a line of text, looks the same without it.
+//!
 //! OpenH264's C++ calls these because .cargo/config.toml gives its own functions these names (Windows only; elsewhere
 //! the encoder keeps its own).
 use super::yuv::fast;
-use std::cell::RefCell;
+use openh264_sys2::ISVCEncoder;
+use std::cell::{Cell, RefCell};
 
 /// Places looked at together: on a page most are plain, with the same sum all along.
 const RUN: usize = 16;
@@ -74,6 +79,28 @@ fn shares(w: usize, h: usize) -> (usize, usize) {
 /// What the sums leave for the places: which picture's they were, and how often each sum came in each thread's rows.
 struct Counted { sums: *mut u16, w: usize, h: usize, each: Vec<Vec<u32>> }
 
+extern "C" {
+    /// lines.cpp: whether the picture this encoder has in hand is the last one scrolled.
+    fn roost_scrolled(encoder: *mut ISVCEncoder) -> bool;
+}
+
+thread_local! {
+    /// The encoder at work on this thread, if any. OpenH264 calls the two steps from the thread that called it.
+    static AT_WORK: Cell<*mut ISVCEncoder> = const { Cell::new(std::ptr::null_mut()) };
+    /// The sums were left out, so there are no places to list, nor room for them.
+    static LEFT_OUT: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    pub static LISTED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `encode`, which has `encoder` encode one picture.
+pub fn with<T>(encoder: *mut ISVCEncoder, encode: impl FnOnce() -> T) -> T {
+    AT_WORK.set(encoder);
+    let r = encode();
+    AT_WORK.set(std::ptr::null_mut());
+    r
+}
+
 thread_local! { static COUNTED: RefCell<Option<Counted>> = const { RefCell::new(None) }; }
 
 /// OpenH264's SumOf8x8BlockOfFrame: `w` × `h` places in a picture at least eight wider and higher.
@@ -83,6 +110,12 @@ thread_local! { static COUNTED: RefCell<Option<Counted>> = const { RefCell::new(
 #[no_mangle]
 pub unsafe extern "C" fn roost_sum_of_8x8(pic: *mut u8, w: i32, h: i32, stride: i32, out: *mut u16, times: *mut u32) {
     if w <= 0 || h <= 0 { return; }
+    // (No sum came even once, says `times`, which OpenH264 has cleared: its search then finds nothing to look at.)
+    let encoder = AT_WORK.get();
+    LEFT_OUT.set(!encoder.is_null() && !roost_scrolled(encoder));
+    if LEFT_OUT.get() { return; }
+    #[cfg(test)]
+    LISTED.set(LISTED.get() + 1);
     let (w, h, stride) = (w as usize, h as usize, stride as usize);
     let pic = std::slice::from_raw_parts(pic, (h + 6) * stride + w + 8);
     let to = std::slice::from_raw_parts_mut(out, w * h);
@@ -105,7 +138,7 @@ pub unsafe extern "C" fn roost_sum_of_8x8(pic: *mut u8, w: i32, h: i32, stride: 
 /// As OpenH264 calls it: `next` has a pointer for every sum, with room behind each for as many places as have it.
 #[no_mangle]
 pub unsafe extern "C" fn roost_fill_places(feature: *mut u16, w: i32, h: i32, next: *mut *mut u16) {
-    if w <= 0 || h <= 0 { return; }
+    if w <= 0 || h <= 0 || LEFT_OUT.replace(false) { return; }
     let (w, h, next) = (w as usize, h as usize, next.cast::<*mut u32>());
     let all = std::slice::from_raw_parts(feature, w * h);
     let counted = COUNTED.take().filter(|c| (c.sums, c.w, c.h) == (feature, w, h) && c.each.len() > 1);

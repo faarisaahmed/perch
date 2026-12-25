@@ -59,3 +59,12 @@ extern "C" void roost_go_on (ISVCEncoder* encoder) {
   sWelsEncCtx* ctx = static_cast<CWelsH264SVCEncoder*> (encoder)->m_pEncContext;
   if (ctx && ctx->pWelsSvcRc) ctx->pWelsSvcRc[0].iRcVaryPercentage = 200;
 }
+
+// Whether the picture being encoded, by one set for a screen, is the last one scrolled. OpenH264's own flag also says so of
+// one that stood still: "scrolled, by nothing".
+extern "C" bool roost_scrolled (ISVCEncoder* encoder) {
+  sWelsEncCtx* ctx = static_cast<CWelsH264SVCEncoder*> (encoder)->m_pEncContext;
+  if (!ctx || !ctx->pVaa || ctx->pSvcParam->iUsageType != SCREEN_CONTENT_REAL_TIME) return true;
+  const SScrollDetectionParam& s = static_cast<SVAAFrameInfoExt*> (ctx->pVaa)->sScrollDetectInfo;
+  return s.bScrollDetectFlag && (s.iScrollMvX | s.iScrollMvY);
+}

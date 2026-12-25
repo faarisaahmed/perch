@@ -319,7 +319,7 @@ impl H264 {
             bPsnrV: false,
         };
         if let Some(lines) = &self.enc.1 { lines.next(); }
-        let r = call!(self.enc, EncodeFrame, &raw const src, &raw mut self.out);
+        let r = super::moved::with(self.enc.0, || call!(self.enc, EncodeFrame, &raw const src, &raw mut self.out));
         if r != 0 { return Err(format!("encode: OpenH264 error {r}")); }
         let mut data = Vec::new();
         for layer in &self.out.sLayerInfo[..self.out.iLayerNum.max(0) as usize] {
@@ -820,6 +820,28 @@ mod tests {
             if e.encode(&pic, false, i as u64 * 33).unwrap().is_none() && i > 20 { held += 1; }
         }
         assert_eq!(held, 0);
+    }
+
+    /// (Elsewhere OpenH264 keeps its own two steps, see moved.rs.)
+    #[test]
+    #[cfg_attr(not(windows), ignore)]
+    fn the_last_picture_is_listed_only_to_scroll() {
+        use crate::media::moved::LISTED;
+        let (w, h) = (1280usize, 720usize);
+        let long = text_page(w, h * 2, 1);
+        let mut e = H264::in_profile(w, h, 30, 6000, None, 2, true).unwrap();
+        let mut pic = I420::new(w, h);
+        pic.u.fill(128); pic.v.fill(128);
+        pic.y.copy_from_slice(&long[..w * h]);
+        let mut at = 0;
+        let mut listed = |pic: &I420| { let n = LISTED.get(); at += 33; e.encode(pic, false, at).unwrap(); LISTED.get() - n };
+        listed(&pic);
+        let typed: u32 = (0..10).map(|k| { for r in 0..11 { pic.y[(500 + r) * w + 300 + k * 9] = 40; } listed(&pic) }).sum();
+        assert_eq!(typed, 0, "typing");
+        let scrolled: u32 = (1..11).map(|k| { pic.y.copy_from_slice(&long[k * 20 * w..][..w * h]); listed(&pic) }).sum();
+        assert!(scrolled >= 8, "{scrolled} of 10 while scrolling");
+        listed(&pic);
+        assert_eq!(listed(&pic), 0, "still again");
     }
 
     /// Another page after a still one: as it comes, or as a whole picture asked for. What its first picture weighs and takes,
