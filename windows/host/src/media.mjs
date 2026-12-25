@@ -1012,6 +1012,8 @@ export function ladderAtLeast(px) {
 
 const CHOPPY_FPS = 12, CALM_READINGS = 10; // see ResolutionGovernor.update
 const UP_CALM_READINGS = 15; // half a minute of status readings
+// What about 25 pictures a second take with all of the picture moving: 1200 kbit/s at 640 wide, 2000 at 960 (the encoder alone, December 2026).
+const filmNeeds = edge => 1200 * (edge / 640) ** 1.3;
 
 // Chooses the picture size the link can carry at full frame rate. Fed the bitrate target every couple of seconds:
 // steps down after two readings in a row say the current size needs more than the link gives, and back up after
@@ -1047,6 +1049,19 @@ export class ResolutionGovernor {
     if (!sure && this.need(current) <= targetKbps * 1.25) return undefined;
     this.down = this.up = 0;
     return (this.cap = fit >= steps.at(-1) ? null : fit);
+  }
+
+  // All of the picture began to move. Four whole pictures and big ones after them went out within a second then, on a link they
+  // filled, and two steps down followed, each with a whole picture of its own: the bitrate ended at 400 to 1300 of 3000 kbit/s,
+  // often at 9 pictures a second. Now 24 on average on 3 Mbit/s, where it was 18 (real.bench.mjs, 12 runs each, December
+  // 2026). Only ever down; back up as after any choppy size.
+  filmNow(targetKbps, ceiling) {
+    const steps = EDGE_LADDER.filter(e => e <= ceiling), current = Math.min(this.cap ?? Infinity, steps.at(-1));
+    const fit = steps.filter(e => filmNeeds(e) <= targetKbps).at(-1) ?? steps[0];
+    if (!steps.length || fit >= current) return undefined;
+    this.down = this.up = this.calm = 0;
+    this.choppy = { edge: steps[steps.indexOf(fit) + 1], kbps: targetKbps };
+    return (this.cap = fit);
   }
 
   // `ceiling`: the largest size wanted anyway (the quality preset and the viewer's screen). Returns the new cap when

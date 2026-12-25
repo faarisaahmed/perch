@@ -550,6 +550,15 @@ export class Session {
     if (sized) this.hub.captureChanged(this, kbps); else if (timed) this.hub.fpsChanged(this, kbps);
   }
 
+  // Everything on the screen began to move: at a size the link can carry that at, before the next whole picture goes out.
+  film() {
+    const target = this.media?.bitrate.target;
+    if (this.guest || !target || this._holdsSize()) return;
+    if (this.governor.filmNow(target, this.wantedEdge()) === undefined) return;
+    this.log?.info?.(`picture at most ${this.captureEdge()} wide (all of it moves, at ${target} kbit/s)`);
+    this.hub.captureChanged(this);
+  }
+
   // What to capture at right now: wantedEdge, less if the link can't carry it (unless the preset holds its size).
   captureEdge() {
     if (this._holdsSize()) return this.wantedEdge();

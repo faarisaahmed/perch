@@ -1011,6 +1011,31 @@ test('one-tap sign-in: the passkey signs the viewer\'s own certificate up front;
   }
 });
 
+test('everything on the screen begins to move: a smaller picture at once if the link needs it, but not in Sharp', async (t) => {
+  // (Not in a whole session: how fast its first pictures got through says how large the picture is by then.)
+  const film = (kbps, quality = 'balanced', guest = false) => {
+    const changed = [], s = standIn(quality);
+    Object.assign(s, { guest, viewEdge: 1920, media: { bitrate: { target: kbps } }, hub: { captureChanged: () => changed.push(s.captureEdge()) } });
+    for (let i = 0; i < 2; i++) Session.prototype.film.call(s);
+    return changed;
+  };
+  assert.deepEqual(film(2500), [960], 'once');
+  assert.deepEqual(film(6000), [], 'room for all of it');
+  assert.deepEqual(film(2500, 'sharp'), [], 'Sharp keeps its size');
+  assert.deepEqual(film(2500, 'balanced', true), []);
+  assert.deepEqual(film(undefined), []);
+  // The app's event reaches the session (and one that says it is over does nothing).
+  const ctx = await pairedHost(t);
+  const { app } = ctx;
+  const signIn = app.commands.length;
+  const { end } = await passkey(t, ctx);
+  assert.equal(end.t, 'ready');
+  await app.waitForCommand(c => c.c === 'capture' && c.on, { since: signIn });
+  app.event({ e: 'film', on: false });
+  app.event({ e: 'film', on: true });
+  await app.waitForCommand(c => c.c === 'capture' && c.on && c.maxEdge <= 1920, { since: signIn });
+});
+
 test('passkeys made before one-tap sign-in (48-byte user handle) still sign in', async (t) => {
   const ctx = await pairedHost(t);
   const legacy = Buffer.from([...ctx.hostId, ...ctx.sigKey]).toString('base64url');

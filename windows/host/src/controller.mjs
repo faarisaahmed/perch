@@ -358,6 +358,10 @@ export class Controller {
       case 'clipboard-set':
         this.active?.sendClipSet(ev.ok === true);
         break;
+      case 'film':
+        // Everything on the screen began to move (or no longer does).
+        if (ev.on === true) this.leader?.film?.();
+        break;
       case 'text-focus':
         // A click just put the PC's focus in a text box (or out of one): a phone can bring up its keyboard.
         this.active?.sendTextFocus(ev.editable === true, ev.secure === true);

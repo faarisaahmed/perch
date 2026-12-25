@@ -485,8 +485,11 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
         let force = gate.awaiting;
         let pts = clock.next(clock::now_us());
         let t = Instant::now();
+        let film = enc.moving();
         let encoded = enc.encode(&pic, force, pts / 1000);
         tally.encode += t.elapsed();
+        // (The host may want it smaller: at once, before the next picture, which is a whole one.)
+        if enc.moving() != film { sink.event(serde_json::json!({"e": "film", "on": !film})); }
         match encoded {
             Ok(Some(f)) => {
                 tally.sent += 1;

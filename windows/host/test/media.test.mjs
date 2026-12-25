@@ -1931,6 +1931,20 @@ test('a smaller picture takes the place of the first one, still on its way over 
   assert.equal(new ResolutionGovernor().fitNow(1144, 1280), undefined, 'what the viewer wants already fits');
 });
 
+test('all of the picture moving gets a size the link carries that at, at once, and never a larger one', () => {
+  const g = new ResolutionGovernor();
+  assert.equal(g.filmNow(1700, 1920), 640);
+  assert.equal(g.filmNow(2700, 1920), undefined, 'only down');
+  // The link says it has room for a text page at the next size (900 kbit/s at 960): not for this, so it stays.
+  for (let i = 0; i < 20; i++) assert.equal(g.update(1700, 1920, { fps: 25, kbps: 1300 }), undefined, `reading ${i}`);
+  // Calm for a while: back up as usual.
+  let to; for (let i = 0; i < 20 && to === undefined; i++) to = g.update(1700, 1920, { fps: 3, kbps: 100 });
+  assert.ok(to > 640, `${to}`);
+  assert.equal(new ResolutionGovernor().filmNow(2400, 1920), 960);
+  assert.equal(new ResolutionGovernor().filmNow(6000, 1920), undefined, 'room for all of it');
+  assert.equal(new ResolutionGovernor().filmNow(500, 640), undefined, 'nothing smaller');
+});
+
 test('a slow link found by the first picture gets fewer pictures and a smaller one at once, each told once', async () => {
   const { Session } = await import('../src/session.mjs');
   const { FpsGovernor } = await import('../src/media.mjs');
