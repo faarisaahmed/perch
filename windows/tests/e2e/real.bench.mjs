@@ -144,6 +144,14 @@ try {
     await page.eval('Object.assign(window.__b, { on: true, d: [], t: [] }), 1'); await sleep(SECONDS * 1000);
     const b = await page.eval('(window.__b.on = false, window.__b)'), secs = (Date.now() - t0) / 1000, d1 = await src.eval('window.drawn'), s1 = await page.eval(STATS), c1 = cpu([roost.pid, host]);
     if (s1[0] - s0[0] < 3 * secs) console.log(`hardly a picture; in front: ${inFront().slice(1).join(' ')}`);
+    if (kind === 'pages') {
+      // How long after the PC turned to a page the viewer first saw it (each picture says when it was drawn).
+      const from = await src.eval('performance.timeOrigin'), to = await page.eval('performance.timeOrigin'), late = [];
+      const seen = b.t.map((t, i) => [to + t - b.d[i], to + t]).filter((_, i) => b.d[i] < 5000);
+      for (let n = Math.ceil((to + (b.t[0] ?? 0) - from) / 1500); from + (n + 1) * 1500 < to + b.t.at(-1); n++) {
+        const first = seen.find(([drawn]) => drawn >= from + n * 1500 + 5); if (first) late.push(first[1] - from - n * 1500); }
+      console.log(`PAGES a new page is seen after ${q(late, .5).toFixed(0)} ms, the slowest after ${Math.max(...late).toFixed(0)} (${late.map(l => l.toFixed(0)).join(' ')})`);
+    }
     const took = (Date.now() - t0) / 100, gaps = b.t.slice(1).map((t, i) => t - b.t[i]), ok = b.d.filter(d => d < 5000);
     console.log(`BENCH ${kind.padEnd(6)} ${b.size} · drawn ${((d1 - d0) / secs).toFixed(1)} fps · arrived ${((s1[0] - s0[0]) / secs).toFixed(1)}, decoded ${((s1[1] - s0[1]) / secs).toFixed(1)}, shown ${(b.t.length / secs).toFixed(1)} fps · ${((s1[3] - s0[3]) / 125 / secs).toFixed(0)} kbit/s · delay ${q(ok, .5)?.toFixed(0)} ms, p95 ${q(ok, .95)?.toFixed(0)} (${ok.length} of ${b.d.length} read) · gaps p95 ${q(gaps, .95)?.toFixed(0)} ms, worst ${Math.max(...gaps).toFixed(0)} · roost.exe ${((c1[0] - c0[0]) / took).toFixed(0)}% of a core, host ${((c1[1] - c0[1]) / took).toFixed(0)}%`);
   }

@@ -37,6 +37,9 @@ const ENOUGH: i32 = 28;
 const STEP: i32 = 6;
 /// What the link may still have to take, ms, when more is sent only to sharpen: keys and clicks come after it.
 const FREE_MS: i64 = 60;
+/// ... and how long the screen must have stood still, ms. In the pause between two turns of the wheel, the next one had to
+/// wait behind it: on 3 Mbit/s one picture in twenty came after 0.21 s instead of 0.14.
+const STILL_MS: i64 = 300;
 /// A block of text takes about this many bits at 20, and one part in e less for every 22 steps.
 const BLOCK_BITS: f64 = 120.0;
 const STEPS: f64 = 22.0;
@@ -46,6 +49,8 @@ struct Sharp {
     /// The coarsest that anything on the screen was last encoded with.
     base: i32,
     at: i64,
+    /// When more than a little last moved.
+    moved_at: i64,
     /// Bits that a link of just the bitrate still had to take then.
     queued: i64,
 }
@@ -57,22 +62,23 @@ impl Sharp {
             self.queued = (self.queued + p.last_bits - (p.at - self.at).min(10_000) * p.rate / 1000).max(0);
         }
         self.at = p.at;
+        // More than a little is moving: OpenH264 knows best.
+        let much = p.moved * 50 >= p.blocks;
+        if much { self.moved_at = p.at; }
         if !p.screen || !p.part || p.rate <= 0 { return (p.least, p.most); }
         let takes = p.moved as f64 * BLOCK_BITS * 1000.0 / p.rate as f64;
         if takes > QUICK_MS {
             let coarser = p.least + ((takes / QUICK_MS).ln() * STEPS) as i32;
             return (coarser.min(COARSEST).max(p.least).min(p.most), p.most);
         }
-        // More than a little is moving: OpenH264 knows best.
-        if p.moved * 50 >= p.blocks { return (p.least, p.most); }
-        let free = self.queued * 1000 <= p.rate * FREE_MS;
+        if much { return (p.least, p.most); }
         if self.base > ENOUGH.max(p.least) {
+            let free = self.queued * 1000 <= p.rate * FREE_MS && p.at - self.moved_at >= STILL_MS;
             if free { self.base = (self.base - STEP).max(p.least); }
             let q = self.base.min(p.most);
             return (q, q);
         }
-        // A key typed after a big picture was as coarse as OpenH264 had become by then.
-        (p.least, if free { p.most.min(ENOUGH.max(p.least)) } else { p.most })
+        (p.least, p.most)
     }
 
     /// `p` gets the quantizer `q`.
@@ -133,16 +139,34 @@ mod tests {
         assert_eq!(went.iter().map(|w| w.1).collect::<Vec<_>>(), [30, 24]);
         assert!((8..=10).contains(&went[0].0), "after the page: {went:?}");
         assert!(went[1].0 >= went[0].0 + 4, "after the first step: {went:?}");
-        assert_eq!(s.limits(&picture(3000, 3000, 0, 0)), (20, ENOUGH), "sharp: left alone");
+        assert_eq!(s.limits(&picture(3000, 3000, 0, 0)), (20, 51), "sharp: left alone");
+    }
+
+    /// 100 pixels in 0.15 s, and again after 0.4: nothing is sent only to sharpen in between, and all is once it stops.
+    #[test]
+    fn nothing_gets_in_the_way_of_the_next_turn_of_the_wheel() {
+        let (mut s, mut sharpened) = (Sharp::default(), vec![]);
+        for i in 0..90i64 {
+            let turning = i < 60 && i % 12 < 5;
+            let p = picture(i * 33, 3000, if turning { 4000 } else { 0 }, if i > 0 && i <= 60 && (i - 1) % 12 < 5 { 6 } else { 0 });
+            let (least, most) = s.limits(&p);
+            if least == most && s.base < 36 && sharpened.last().is_none_or(|(_, q)| *q != least) { sharpened.push((i, least)); }
+            s.chosen(&p, if turning { 36 } else { least });
+        }
+        assert!(sharpened[0].0 >= 60 && sharpened.last().unwrap().1 <= ENOUGH, "{sharpened:?}");
     }
 
     #[test]
-    fn a_fast_link_and_small_changes_stay_sharp() {
+    fn a_fast_link_is_left_alone_and_a_small_change_is_sharpened_as_well() {
         let mut s = Sharp::default();
         assert_eq!(s.limits(&picture(0, 20_000, 18_000, 0)), (20, 51));
-        assert_eq!(s.limits(&picture(33, 1500, 40, 0)), (20, ENOUGH));
-        // Not while the link is full, and not of what moves a lot.
-        assert_eq!(s.limits(&picture(66, 1500, 40, 100)), (20, 51));
+        // A key typed while pictures are coarse, as after a big one.
+        let key = picture(33, 1500, 40, 0);
+        assert_eq!(s.limits(&key), (20, 51));
+        s.chosen(&key, 40);
+        assert_eq!(s.limits(&picture(100, 1500, 0, 1)), (40, 40), "not at once");
+        assert_eq!(s.limits(&picture(400, 1500, 0, 0)), (34, 34));
+        assert_eq!(s.limits(&picture(500, 1500, 0, 0)), (28, 28));
         assert_eq!(s.limits(&picture(5000, 20_000, 2000, 0)), (20, 51));
     }
 
