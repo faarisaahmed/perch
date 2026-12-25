@@ -183,13 +183,15 @@ const GOT_ALL = 0.9; // of what is due, acked: the link kept none of it back (_g
 // soft cut, with data getting through again and far less of it than was sent: the link, cut for then and not at the next
 // queue, six seconds of five times too much later.
 const SOFT_CHECK_MS = 1000;
-// Over the relay: what looked like a queue may be the link's own unevenness (busy Wi-Fi). A queue of ours drains once less is
+// What looked like a queue may be the link's own unevenness (busy Wi-Fi, a phone network). A queue of ours drains once less is
 // sent; unevenness stays as it was. So after a cut for a queue, from NOISE_AFTER_MS on, the last NOISE_OVER_MS are looked at:
 // clearly less going out than before, all of it arriving, and the round trips at least NOISE_STAYS as late as they were in
 // the same time before the cut (a full link's drop to a few ms): then it wasn't us. The cuts are taken back and that much
 // delay (up to NOISE_MAX_MS) no longer counts as a queue, until it has been gone for NOISE_GONE_MS. On a link with no limit at all but up to 60 ms of jitter, the target had gone 4392 -> 1215 in 45 s,
 // every cut finding the same "queue", the picture at 22 frames a second (latency.bench.mjs, PERCH_BENCH_RELAY=0,20,60,
 // December 2026).
+// Over WebRTC what arrived is from the browser's reports, one a second. Without this, a phone's session of nine minutes with nothing
+// lost was cut six times, to 0.8 Mbit/s and 960 wide (host.log, December 2026).
 const NOISE_AFTER_MS = 4000;
 const NOISE_OVER_MS = 2500;
 const NOISE_STAYS = 0.5;
@@ -675,10 +677,11 @@ export class BitrateController {
     this._cut(t, Math.min(this.target, most * 0.85), `packets still queueing ${Math.round(this.queueMs)} ms, ${Math.round(most)} kbit/s at most getting through`);
   }
 
-  // After a cut for a queue (over the relay): did the round trips get shorter? See NOISE_AFTER_MS.
+  // After a cut for a queue: did the round trips get shorter? See NOISE_AFTER_MS.
   _judgeNoise(t) {
-    if (!this.ceilingMeasured || !this.rtt) return;
-    this.readings.push({ t, late: (this.rtt - this.baseRtt) * 1000, sent: this.sentKbps() ?? 0, got: this.deliveredKbps() ?? 0 });
+    const through = this.deliveredKbps() ?? this.receivedKbps();
+    if (through === null || !this.rtt) return;
+    this.readings.push({ t, late: (this.rtt - this.baseRtt) * 1000, sent: this.sentKbps() ?? 0, got: through });
     while (t - this.readings[0].t > NOISE_OVER_MS) this.readings.shift();
     const late = this._recently('late');
     if (this.noiseMs) {

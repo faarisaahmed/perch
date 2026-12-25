@@ -50,3 +50,15 @@ test('netem: jitter delays packets in bursts and never lets one overtake another
   await new Promise(r => setTimeout(r, 200));
   assert.deepEqual(got, Array.from({ length: 300 }, (_, i) => i));
 });
+
+test('netem: a delay that wanders keeps each value for a while, and the order', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let ms = 0;
+  const late = [], order = [];
+  const send = netemSend(([i, at]) => { late.push(ms - at); order.push(i); }, parseNetem('delay=10,wander=80,wanderEvery=1000'), { now: () => ms, random: (k => () => [0.9, 0.5, 0.5, 0.1, 0.5][k++ % 5])(0) });
+  for (let i = 0; i < 400; i++) { send([i, ms]); ms += 10; t.mock.timers.tick(10); }
+  ms += 200; t.mock.timers.tick(200);
+  assert.deepEqual(order, order.toSorted((a, b) => a - b));
+  assert.ok(Math.min(...late) <= 20 && Math.max(...late) >= 50 && Math.max(...late) <= 100, `${Math.min(...late)} to ${Math.max(...late)} ms`);
+  assert.ok(late.filter((l, i) => i && Math.abs(l - late[i - 1]) > 11).length < 12, 'it changes now and then, not with each packet');
+});

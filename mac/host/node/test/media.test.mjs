@@ -1571,6 +1571,39 @@ test('bitrate: Chrome\'s estimate climbing back out of a crash is not followed d
   assert.ok(b.target >= 4500, `back where it was within 12 s: ${b.target} kbit/s`);
 });
 
+// A direct route over a phone network whose delay comes and goes (0 to 125 ms, for a second or two at a time) whatever is sent.
+function phoneRun(cap, seconds = 120) {
+  let t = 0, seed = 5, q = 0, late = 0, until = 0, target = 0, queued = 0, n = 0;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647, sent = [], got = [];
+  const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => mean(sent), receivedKbps: () => mean(got) });
+  b.target = 2700;
+  for (; t < seconds * 1000; t += 100) {
+    if (t >= until) { late = rnd() < 0.6 ? 90 * (0.4 + rnd()) : 0; until = t + (late ? 1500 : 2500) * (0.5 + rnd()); }
+    const out = Math.min(b.target, 6000);
+    q = Math.max(0, Math.min(cap * 0.4, q + (out - cap) * 0.1));
+    sent.push(out); got.push(q > 0 ? cap : Math.min(out, cap));
+    if (sent.length > 10) { sent.shift(); got.shift(); }
+    if (t % 1000 === 900) b.onReport({ fractionLost: 0, rtt: (50 + late + q / cap * 1000) / 1000 });
+    if (t > 20000) { target += b.target; queued += q / cap * 1000; n++; }
+  }
+  return { target: target / n, queued: queued / n };
+}
+
+test('bitrate: a phone network\'s delay, coming and going whatever is sent, does not hold a direct picture down', () => {
+  // host.log, December 2026: nine minutes with nothing lost, cut six times, to 0.8 Mbit/s and 960 wide.
+  const { target } = phoneRun(30000);
+  assert.ok(target > 4500, `${Math.round(target)} kbit/s of the 6000 the picture needs`);
+});
+
+test('bitrate: ... and with such a delay, a direct link that is full is still held near what it carries', () => {
+  for (const cap of [1000, 2000, 4000]) {
+    const { target, queued } = phoneRun(cap);
+    assert.ok(target > cap * 0.5 && target < cap * 1.1, `${cap}: ${Math.round(target)}`);
+    assert.ok(queued < 120, `${cap}: ${Math.round(queued)} ms queued on average`);
+  }
+});
+
 // The relay's way of sending, over a pretend link: `late(rate)` is how late a round trip is (ms) with that much going out.
 function relayRun({ late, carries = Infinity, seconds, start = 3000 }) {
   let t = 0;

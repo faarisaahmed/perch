@@ -10,6 +10,9 @@
 //   jitter=15    up to this many ms more for any packet, at random. Order is kept (like Wi-Fi, which delays in
 //                bursts rather than reordering): a late packet holds up the ones behind it.
 //   loss=0.01    the share of packets lost at random (0..1).
+//   wander=0     every so often (about every `wanderEvery` ms) all packets take up to this many ms longer, until the next
+//                time: a phone network, whose delay comes and goes whatever is sent.
+//   wanderEvery=2000
 //   stall=0      every so often (about every `stallEvery` ms) the link stops for up to this many ms, then delivers
 //                everything at once: what a phone's Wi-Fi does when it naps between beacons.
 //   stallEvery=400
@@ -20,7 +23,7 @@
 //   blinkLoss=1  the share of packets lost during a blink (0..1): 0.2 every few seconds is Wi-Fi's bursts of loss.
 export function parseNetem(spec) {
   if (!spec) return null;
-  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0, blinkLoss: 1 };
+  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, wander: 0, wanderEvery: 2000, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0, blinkLoss: 1 };
   for (const part of String(spec).split(',')) {
     const [k, v] = part.split('=').map(s => s.trim());
     if (!k) continue;
@@ -35,6 +38,7 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
   let free = 0;          // when the link has finished sending what it already has (ms)
   let lastArrival = 0;   // arrivals keep their order
   let stallUntil = 0, nextStall = now() + o.stallEvery * random();
+  let extra = 0, nextWander = now();
   const stats = { sent: 0, dropped: 0, lost: 0, blinked: 0 };
   let first = null;
   const blinking = t => {
@@ -71,7 +75,11 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
       stallUntil = t + o.stall * random();
       nextStall = t + o.stallEvery * (0.5 + random());
     }
-    let arrive = Math.max(leave, stallUntil) + o.delay + (o.jitter ? o.jitter * random() : 0);
+    if (o.wander && t >= nextWander) {
+      extra = random() < 0.4 ? 0 : o.wander * random();
+      nextWander = t + o.wanderEvery * (0.5 + random());
+    }
+    let arrive = Math.max(leave, stallUntil) + o.delay + extra + (o.jitter ? o.jitter * random() : 0);
     arrive = Math.max(arrive, lastArrival);
     lastArrival = arrive;
     const wait = arrive - t;
