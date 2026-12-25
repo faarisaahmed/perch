@@ -973,7 +973,10 @@ mod tests {
         listed(&pic);
         let typed: u32 = (0..10).map(|k| { for r in 0..11 { pic.y[(500 + r) * w + 300 + k * 9] = 40; } listed(&pic) }).sum();
         assert_eq!(typed, 0, "typing");
-        let scrolled: u32 = (1..11).map(|k| { pic.y.copy_from_slice(&long[k * 20 * w..][..w * h]); listed(&pic) }).sum();
+        // By a line of text at a time, next to nothing comes into view: not worth it either.
+        let slowly: u32 = (1..11).map(|k| { pic.y.copy_from_slice(&long[k * 20 * w..][..w * h]); listed(&pic) }).sum();
+        assert_eq!(slowly, 0, "scrolling slowly");
+        let scrolled: u32 = (1..11).map(|k| { pic.y.copy_from_slice(&long[k * 60 * w..][..w * h]); listed(&pic) }).sum();
         assert!(scrolled >= 8, "{scrolled} of 10 while scrolling");
         listed(&pic);
         assert_eq!(listed(&pic), 0, "still again");

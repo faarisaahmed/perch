@@ -5,8 +5,8 @@
 //!
 //! And only for a picture that did scroll. OpenH264 means to leave it out where it is no use, but takes a screen that stood
 //! still for one that scrolled by nothing, and so listed all of the last picture for every key typed: 70% of what encoding
-//! such a picture took. What else moves, a window or a line of text, looks the same without it, and
-//! so does a pane that scrolls in a page that doesn't.
+//! such a picture took. Nor for one that scrolled so little that next to nothing came into view. What else moves, a window
+//! or a line of text, looks the same without it, and so does a pane that scrolls in a page that doesn't.
 //!
 //! OpenH264's C++ calls these because .cargo/config.toml gives its own functions these names (Windows only; elsewhere
 //! the encoder keeps its own).
