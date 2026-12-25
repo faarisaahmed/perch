@@ -577,6 +577,35 @@ mod tests {
         assert!(db[0] > 28.0 && *db.last().unwrap() > 38.0, "{db:?} dB, {sizes:?}");
     }
 
+    /// ... also while something small goes on moving beside it, as a video does.
+    #[test]
+    fn a_new_page_is_sharpened_beside_a_video() {
+        use openh264::formats::YUVSource;
+        let (w, h, kbps) = (1280usize, 720usize, 2500u32);
+        let mut e = H264::in_profile(w, h, 30, kbps, None, 2, true).unwrap();
+        let mut d = openh264::decoder::Decoder::new().unwrap();
+        let mut pic = I420::new(w, h);
+        pic.u.fill(128); pic.v.fill(128);
+        let (mut at, mut db, mut sizes) = (0u64, vec![], vec![]);
+        let mut seen = vec![0u8; w * h];
+        for page in 1..3 {
+            pic.y.copy_from_slice(&text_page(w, h, page));
+            for i in 0..120usize {
+                for r in 0..200 { for c in 0..320 { pic.y[(400 + r) * w + 900 + c] = (108.0 + 50.0 * ((c + i * 4) as f32 * 0.05).sin() * ((r + i * 2) as f32 * 0.04).cos()) as u8 + (((c / 3) * 7919 ^ (r / 3) * 6101 ^ (i / 2) * 7477).wrapping_mul(2654435761) >> 13 & 31) as u8; } }
+                at += 33;
+                let Some(f) = e.encode(&pic, false, at).unwrap() else { continue };
+                if let Some(y) = d.decode(&f.annex_b).unwrap() { for r in 0..h { seen[r * w..][..w].copy_from_slice(&y.y()[r * y.strides().0..][..w]); } }
+                if page < 2 { continue; }
+                sizes.push(f.annex_b.len());
+                if i % 10 == 0 {
+                    let off: f64 = (0..390 * w).map(|k| (seen[k] as f64 - pic.y[k] as f64).powi(2)).sum();
+                    db.push((10.0 * (65025.0 / (off / (390 * w) as f64).max(0.01)).log10()).round());
+                }
+            }
+        }
+        assert!(*db.last().unwrap() >= 38.0, "{db:?} dB, {sizes:?}");
+    }
+
     /// The High profile (CABAC) for viewers that take it: said in the SPS with no B pictures (constraint sets 4 and 5), kept
     /// when the encoder is made anew, left when a viewer without it joins, and whole pictures come out of it.
     #[test]
