@@ -1942,11 +1942,11 @@ test('a slow link found by the first picture gets fewer pictures and a smaller o
     return { s, told };
   };
   const slow = make(1920);
-  slow.s._fitLink(768); slow.s._fitLink(790);
+  slow.s._fitLink(768, false); slow.s._fitLink(790);
   assert.deepEqual(slow.told, [['capture', 960, 30, 768]], 'at the rate read, not the one before');
   const middling = make(1920);
-  middling.s._fitLink(2337);
-  assert.deepEqual(middling.told, [['fps', 30, 2337]], '3 Mbit/s: the size stays, and no whole picture for the rate');
+  middling.s._fitLink(1875, false); middling.s._fitLink(2337);
+  assert.deepEqual(middling.told, [['fps', 30, 1875]], '3 Mbit/s: the size stays, and no whole picture for the rate');
   const sharp = make(1920, true);
   sharp.s._fitLink(768);
   assert.deepEqual(sharp.told, [['fps', 30, 768]], 'Sharp holds its size');

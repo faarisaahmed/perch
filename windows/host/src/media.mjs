@@ -1036,13 +1036,15 @@ export class ResolutionGovernor {
   need(edge) { return (EDGE_NEEDS_KBPS[edge] ?? 0) * this.factor; }
 
   // The link was just measured, by a session's first picture: the size that update would come to two readings later, at
-  // once, and back up if a second look says more.
+  // once, and back up if a second look says more. The first look is `sure` only of what is far too big: 3 Mbit/s reads as 1.8
+  // at first, and carries 1920 x 1080.
   // At 1 Mbit/s that first picture took 2 s, all of 1920 x 1080, and 3 s after it the picture stopped for the smaller one
   // (real.bench.mjs, December 2026). Returns as update does.
-  fitNow(targetKbps, ceiling) {
+  fitNow(targetKbps, ceiling, sure = true) {
     const steps = EDGE_LADDER.filter(e => e <= ceiling), fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
     const current = Math.min(this.cap ?? Infinity, steps.at(-1));
     if (!steps.length || fit === current || (fit > current && this.need(fit) * 1.25 > targetKbps)) return undefined;
+    if (!sure && this.need(current) <= targetKbps * 1.25) return undefined;
     this.down = this.up = 0;
     return (this.cap = fit >= steps.at(-1) ? null : fit);
   }
@@ -1378,7 +1380,7 @@ export class MediaSender {
     this.audio = audio;
     this.log = log;
     this.onKeyframe = onKeyframe;
-    this.onSlow = onSlow; // (kbps) what a slow link gets from now on, said by the first picture while still on its way
+    this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way
     this.encodeAt = onBitrate;
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
@@ -1546,7 +1548,7 @@ export class MediaSender {
       const to = Math.round(Math.min(this.bitrate.target, kbps * MEASURED_SHARE));
       this.encodeAt(to);
       this._openAsk(OPEN_AGAIN);
-      this.onSlow(to); // (now: with the second answer, most of the big picture is gone already)
+      this.onSlow(to, false); // (now: with the second answer, most of the big picture is gone already)
     }
     else this._openKnown(Math.max(kbps, o.read));
     return true;

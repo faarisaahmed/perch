@@ -496,7 +496,7 @@ export class Session {
         this._presetRates();
         if (this.captureFps() !== fps) this.hub.fpsChanged(this);
       },
-      onSlow: kbps => this._fitLink(kbps),
+      onSlow: (kbps, sure) => this._fitLink(kbps, sure),
     };
     // Over the Worker relay, whole frames go over the WebSocket instead of RTP (wsrelay.mjs).
     this.media = this.peer.createMediaSender ? this.peer.createMediaSender(mediaOptions)
@@ -542,9 +542,9 @@ export class Session {
   }
 
   // The session's first picture said how slow the link is: a smaller one at once, in place of what is left of it.
-  _fitLink(kbps) {
+  _fitLink(kbps, sure) {
     if (this.guest) return;
-    const sized = !this._holdsSize() && this.governor.fitNow(kbps, this.wantedEdge()) !== undefined;
+    const sized = !this._holdsSize() && this.governor.fitNow(kbps, this.wantedEdge(), sure) !== undefined;
     const timed = this.fpsGovernor.fitNow(kbps, this.governor.need(this.captureEdge())) !== undefined;
     if (sized) this.log?.info?.(`picture at most ${this.captureEdge()} wide (the first picture says ${kbps} kbit/s)`);
     if (sized) this.hub.captureChanged(this, kbps); else if (timed) this.hub.fpsChanged(this, kbps);
