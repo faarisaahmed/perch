@@ -57,10 +57,10 @@ MACOS_MINOR="$(echo "$MACOS_VERSION" | cut -s -d. -f2)"
 # PERCH_RELEASES_API lets tests point the installer at a local copy of the releases API.
 API="${PERCH_RELEASES_API:-https://api.github.com/repos/$REPO/releases}"
 if [ -n "${PERCH_VERSION:-}" ]; then
-  RELEASE_JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API/tags/v${PERCH_VERSION#v}")" ||
+  RELEASE_JSON="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github+json' "$API/tags/v${PERCH_VERSION#v}")" ||
     fail "couldn't find Perch version ${PERCH_VERSION}."
 else
-  RELEASE_JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API/latest")" ||
+  RELEASE_JSON="$(curl -fsSL --retry 3 -H 'Accept: application/vnd.github+json' "$API/latest")" ||
     fail "couldn't reach GitHub to find the latest Perch. Check your internet connection and try again."
 fi
 # The release JSON is parsed with plain grep/sed so nothing extra is needed.

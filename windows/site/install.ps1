@@ -76,19 +76,16 @@ function Install-Roost {
   }
   function Get-Web([string]$Url, [string]$OutFile) {
     $headers = @{ 'Accept' = 'application/vnd.github+json' }
-    if ($OutFile) {
-      # Three tries, as `curl --retry 3` on the Mac.
-      for ($try = 1; ; $try++) {
-        try {
-          Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing
-          return
-        } catch {
-          if ($try -ge 3) { throw }
-          Start-Sleep -Seconds 2
-        }
+    # Three tries, as `curl --retry 3` on the Mac. (Not when GitHub answered that it isn't there, or is asked too often.)
+    for ($try = 1; ; $try++) {
+      try {
+        if ($OutFile) { Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing; return }
+        return (Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing).Content
+      } catch {
+        if ($try -ge 3 -or @(403, 404, 429) -contains (Get-HttpStatus $_)) { throw }
+        Start-Sleep -Seconds 2
       }
     }
-    return (Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing).Content
   }
   # roost.exe processes started from the install folder. One running as administrator (the scheduled task of
   # "Control admin apps") hides its path from this unelevated PowerShell, so a roost.exe whose path can't be read
@@ -182,7 +179,11 @@ function Install-Roost {
     if ($wanted) {
       $wanted = $wanted.TrimStart('v')
       try { $json = Get-Web ($api + '/tags/windows-v' + $wanted) } catch {
-        if ((Get-HttpStatus $_) -eq 404) { Fail "couldn't find Roost version $wanted." }
+        $status = Get-HttpStatus $_
+        if ($status -eq 404) { Fail "couldn't find Roost version $wanted." }
+        if ($status -eq 403 -or $status -eq 429) {
+          Fail 'GitHub is limiting how often it can be asked from this network. Try again in an hour.'
+        }
         Fail "couldn't reach GitHub to find Roost $wanted. Check your internet connection and try again."
       }
     } else {
