@@ -8,7 +8,7 @@ const pair = a => Array.isArray(a) && a.length === 2 && a.every(Number.isFinite)
 export const PREFS_KEY = 'perch.prefs.v1';
 
 // Remembered for each Mac: its picture quality and shape, and how far the mouse and scrolling go on it.
-export const PER_MAC = ['quality', 'shape', 'mouseSpeed', 'scrollSpeed'];
+export const PER_MAC = ['quality', 'shape', 'shapeWide', 'mouseSpeed', 'scrollSpeed'];
 const MAX_MACS = 30; // the Macs whose own choices are kept (the least recently changed go first)
 
 // How far a captured mouse and scrolling go on the Mac, smallest and largest (1 = as on this screen).
@@ -52,6 +52,9 @@ export function defaultPrefs({ apple = false } = {}) {
     padSwipe: 'off', swipe: 'spaces',
     clipSync: true, // what's copied on the Mac lands on this device's clipboard by itself
     shape: 'fit', // the picture on this screen: 'fit' (whole, bars where the shapes differ), 'fill' or 'stretch'
+    // The same on a phone held sideways, which is so much wider than a Mac's screen that a whole picture leaves almost half
+    // of the phone empty. null: it fills the phone, unless something other than 'fit' is chosen for every way of holding it.
+    shapeWide: null,
     mouseSpeed: 1, // a captured mouse: how far it moves the Mac's pointer (0.2 to 2, 1 = as on this screen)
     scrollSpeed: 1, // how far scrolling goes on the Mac (0.25 to 3, 1 = as on this screen)
     keyRemap: {}, // keys on this keyboard that press others on the Mac: {code: code}, '' = the key does nothing
@@ -97,6 +100,7 @@ const CHECKS = {
   swipe: v => (typeof v === 'string' ? v : undefined),
   padSwipe: v => (typeof v === 'string' ? v : undefined),
   shape: v => (['fit', 'fill', 'stretch'].includes(v) ? v : undefined),
+  shapeWide: v => (['fit', 'fill', 'stretch'].includes(v) ? v : undefined),
   mouseSpeed: range(...MOUSE_SPEED),
   scrollSpeed: range(...SCROLL_SPEED),
   keyRemap: v => (v && typeof v === 'object' && !Array.isArray(v) ? v : undefined), // cleaned where it's used (cleanRemap)
@@ -105,6 +109,11 @@ const CHECKS = {
 // Kept for this visit only, never saved: sound switched off stayed off on every visit after, without a word, and to
 // the person it looked as if sound had stopped working (December 2026). Each visit starts with sound on.
 export const VISIT_ONLY = ['muted'];
+
+// A phone held sideways. (Wider than any phone held upright, so that one whose keyboard takes half of the screen isn't taken
+// for it; a tablet is wider still.)
+const SIDEWAYS = '(pointer: coarse) and (orientation: landscape) and (min-width: 560px) and (max-width: 1000px) and (max-height: 500px)';
+export const sideways = () => !!globalThis.matchMedia?.(SIDEWAYS).matches;
 
 export class Prefs {
   constructor({ storage = safeStorage(), apple = false } = {}) {
@@ -130,6 +139,10 @@ export class Prefs {
   }
 
   get(k) { return this.values[k]; }
+
+  // The picture's shape the way this screen is held now, and choosing it for that way.
+  shapeNow() { return !sideways() ? this.values.shape : this.values.shapeWide ?? (this.values.shape === 'fit' ? 'fill' : this.values.shape); }
+  setShapeNow(v) { this.set(sideways() ? 'shapeWide' : 'shape', v); }
 
   // What is written to storage: everything chosen but VISIT_ONLY.
   _saved() {

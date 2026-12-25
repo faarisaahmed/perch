@@ -73,6 +73,9 @@ impl Raw {
 
 impl Drop for Raw {
     fn drop(&mut self) {
+        // First, while the encoder still has the memory its search is known by: an encoder another thread makes meanwhile may be
+        // given the same, and would find this one's, about to go. (Windows' tests crashed so once.)
+        self.1 = None;
         call!(self, Uninitialize);
         unsafe { openh264_sys2::source::APILoader::WelsDestroySVCEncoder(self.0) };
     }
@@ -564,13 +567,35 @@ mod tests {
             if let Some(f) = e.encode(&pic, false, i * 33).unwrap() { later = Some(f); }
         }
         assert!(!later.expect("some frame gets through").keyframe);
+        // Neither another frame rate nor another bitrate takes one.
+        e.set_fps(60);
         e.set_bitrate(500);
-        synthetic::draw(&mut pic, 9, None);
+        let mut went = 0;
+        for i in 5..15 {
+            synthetic::draw(&mut pic, i, None);
+            if let Some(f) = e.encode(&pic, false, 132 + (i - 4) * 17).unwrap() { assert!(!f.keyframe, "picture {i}"); went += 1; }
+        }
+        assert!(went > 0, "some get through");
         let mut key = None;
         for i in 0..10 {
             if let Some(f) = e.encode(&pic, i == 0, 400 + i * 33).unwrap() { key = Some(f); break; }
         }
         assert!(key.expect("the keyframe comes, even if rate control skips one").keyframe);
+    }
+
+    /// Encoders come and go on several threads at once, where one is soon given the memory of another: each has its own search.
+    #[test]
+    fn encoders_made_and_dropped_side_by_side_keep_apart() {
+        std::thread::scope(|scope| for t in 0..6usize { scope.spawn(move || {
+            let sizes = [(160, 96), (320, 192), (480, 272)];
+            let texts = sizes.map(|(w, h)| [1, 2].map(|page| text_page(w, h, page)));
+            for round in 0..60 {
+                let ((w, h), pages) = (sizes[(t + round) % 3], &texts[(t + round) % 3]);
+                let mut e = H264::in_profile(w, h, 30, 3000, None, 1, true).unwrap();
+                let mut pic = I420::new(w, h);
+                for (i, page) in pages.iter().enumerate() { pic.y.copy_from_slice(page); e.encode(&pic, false, i as u64 * 33).unwrap(); }
+            }
+        }); });
     }
 
     /// Another page of text on a slow link: in half the data at first, and then sharp, though nothing moves any more.

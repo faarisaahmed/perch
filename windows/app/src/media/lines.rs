@@ -63,6 +63,7 @@ impl Lines {
     /// For the encoder lines.cpp knows by `funcs`, with pictures of `w` × `h`.
     pub fn new(funcs: *const (), w: usize, h: usize) -> Option<Self> {
         if funcs.is_null() { return None; }
+        debug_assert!(!WHOSE.iter().any(|w| std::ptr::eq(w.load(Acquire), funcs)), "another encoder's search is still here");
         let (w, h) = (w.next_multiple_of(16), h.next_multiple_of(16));
         let place = (0..MOST).find(|k| KNOWN[*k].load(Acquire).is_null() && {
             let known = Box::into_raw(Box::new(Known { w, h, now: AtomicU32::new(0), pic: Default::default(), down: Sums::new(w / 8, h), along: Sums::new(h / 8, w) }));

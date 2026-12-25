@@ -10,9 +10,12 @@ import { shownScale } from './coords.js';
 
 export const LINK_HINT_MS = 12 * 3600 * 1000; // a link remembered from longer ago than this says little about today's
 
+// How the picture fits this window (Perch has a choice of its own for a phone held sideways).
+const shapeOf = prefs => prefs.shapeNow?.() ?? prefs.get('shape') ?? 'fit';
+
 // This window, as far as the size of the picture in it goes.
 export function viewGeometry(prefs) {
-  return `${innerWidth}x${innerHeight}@${globalThis.devicePixelRatio || 1}/${prefs.get('shape') ?? 'fit'}`;
+  return `${innerWidth}x${innerHeight}@${globalThis.devicePixelRatio || 1}/${shapeOf(prefs)}`;
 }
 
 // The first 'view' of a session, to the computer named `name`: with the computer's picture (`pic`: [width, height]) and the
@@ -29,7 +32,7 @@ function sizedAnew(prefs, v) {
   if (!Array.isArray(v.pic) || !Array.isArray(v.less)) return null;
   const [pw, ph] = v.pic, w = innerWidth - v.less[0], h = innerHeight - v.less[1];
   if (!(pw > 0 && ph > 0 && w > 0 && h > 0)) return null;
-  const at = high => Math.max(pw, ph) * Math.max(...shownScale(w, high, pw, ph, prefs.get('shape') ?? 'fit')) * (globalThis.devicePixelRatio || 1);
+  const at = high => Math.max(pw, ph) * Math.max(...shownScale(w, high, pw, ph, shapeOf(prefs))) * (globalThis.devicePixelRatio || 1);
   const edge = at(h), step = px => EDGE_LADDER.find(e => e >= px) ?? EDGE_LADDER.at(-1);
   if (step(edge * 0.96) !== step(edge * 1.04)) return null;
   const typing = /^(input|textarea)$/i.test(globalThis.document?.activeElement?.tagName ?? '') && globalThis.matchMedia?.('(pointer: coarse)').matches;

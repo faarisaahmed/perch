@@ -168,6 +168,23 @@ test('Prefs: defaults depend on the keyboard; saved values are checked', () => {
   assert.doesNotThrow(() => new Prefs({ storage: memStorage({ throwOn: 'getset' }) }).set('volume', 0.5));
 });
 
+test('Prefs: a phone held sideways fills its screen unless chosen otherwise, and has a choice of its own', () => {
+  const p = new Prefs({ storage: memStorage() });
+  let wide = false;
+  globalThis.matchMedia = () => ({ matches: wide });
+  try {
+    assert.equal(p.shapeNow(), 'fit');
+    wide = true;
+    assert.equal(p.shapeNow(), 'fill');
+    wide = false; p.setShapeNow('stretch'); wide = true;
+    assert.equal(p.shapeNow(), 'stretch', 'chosen before there were two');
+    p.setShapeNow('fit');
+    assert.equal(p.shapeNow(), 'fit');
+    wide = false;
+    assert.equal(p.shapeNow(), 'stretch');
+  } finally { delete globalThis.matchMedia; }
+});
+
 test('Prefs: each Mac keeps its own quality, shape and speeds; a new Mac starts from the last choice', () => {
   const st = memStorage();
   const p = new Prefs({ storage: st });

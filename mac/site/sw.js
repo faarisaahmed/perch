@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'bfba2b2872ebf6f1',
+    'version': '116d244d77b8702c',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -26,7 +26,7 @@ const PAGES = {
       'js/ui/app.js': 'fd1f57cabbf18114',
       'js/ui/env.js': '37da3d0532bac448',
       'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
-      'js/ui/prefs.js': '426c8ced0cb2d3f1',
+      'js/ui/prefs.js': 'ccc5779a07b4d28e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '088cb3159ff28633',
       'js/ui/connection.js': 'c096e9cd8dd3127b',
@@ -52,7 +52,7 @@ const PAGES = {
       'js/ui/deadpath.js': '68f926c7895e77a0',
       'js/shared/route.js': 'c3be82b2747bf4e7',
       'js/shared/bind.js': '3fa2012930058b3f',
-      'js/viewer/lastview.js': 'caa788d7a34929f2',
+      'js/viewer/lastview.js': '62cb26ec7e311c4e',
       'js/shared/mqtt.js': 'e483729ffdaff941',
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
@@ -62,7 +62,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': '0c5a35b6260841e4',
-      'js/viewer/viewer.js': 'a7d38537b29682bf',
+      'js/viewer/viewer.js': '9813c306aec9b641',
       'js/viewer/pointer.js': 'ea620ba7414ba68c',
       'js/viewer/keyboard.js': '28d97bd1498be461',
       'js/viewer/banners.js': '42f614e439e7d757',
@@ -89,7 +89,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '4252b7a88d1aac7e',
+    'version': 'bb9e6ef014f65a52',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -125,7 +125,7 @@ const PAGES = {
       'windows/js/ui/deadpath.js': '68f926c7895e77a0',
       'windows/js/shared/route.js': 'c3be82b2747bf4e7',
       'windows/js/shared/bind.js': '3fa2012930058b3f',
-      'windows/js/viewer/lastview.js': 'caa788d7a34929f2',
+      'windows/js/viewer/lastview.js': '62cb26ec7e311c4e',
       'windows/js/shared/mqtt.js': 'e483729ffdaff941',
       'windows/js/shared/crypto.js': 'bdd38da62623e647',
       'windows/js/shared/product.js': '32dbef616aaf25a2',
