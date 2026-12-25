@@ -2,6 +2,7 @@ pub mod h264;
 mod lines;
 pub mod moved;
 pub mod opus;
+mod sharp;
 pub mod synthetic;
 pub mod yuv;
 

@@ -1,6 +1,6 @@
-// What OpenH264 has no options for: lines.rs does its search along a block's row and column, and a big picture doesn't hold
-// back those after it. Compiled by build.rs with OpenH264's own headers, as
-// this takes its inner structures; what to do with them is all in lines.rs.
+// What OpenH264 has no options for: lines.rs does its search along a block's row and column, sharp.rs says how fine each
+// picture is, and a big one doesn't hold back those after it. Compiled by build.rs with OpenH264's own headers, as this
+// takes its inner structures; what to do with them is all in lines.rs and sharp.rs.
 #include <cstdint>
 #include <sstream>
 #define private public
@@ -40,6 +40,38 @@ static void search (SWelsFuncPtrList* funcs, SWelsME* me, uint16_t* mvd, const i
   }
 }
 
+// As in sharp.rs, which says how fine a picture may be, just before OpenH264 chooses.
+struct Picture {
+  int64_t at, rate, last_bits;
+  uint32_t moved, blocks;
+  int32_t least, most;
+  bool part, screen;
+};
+extern "C" void roost_limits (const void* encoder, Picture* picture);
+extern "C" void roost_chosen (const void* encoder, const Picture* picture, int32_t q);
+
+static PWelsRCPictureInitFunc choose;
+
+static void limited (sWelsEncCtx* ctx, long long at) {
+  SWelsSvcRc* rc = &ctx->pWelsSvcRc[ctx->uiDependencyId];
+  SRCTemporal* t = &rc->pTemporalOverRc[ctx->uiTemporalId];
+  const int32_t least = t->iMinQp, most = t->iMaxQp;
+  const bool part = ctx->eSliceType == P_SLICE, screen = ctx->pSvcParam->iUsageType == SCREEN_CONTENT_REAL_TIME;
+  Picture p = { at, rc->iBitRate, rc->iFrameDqBits, 0, 0, least, most, part, screen };
+  if (part && screen) {
+    const uint8_t* still = static_cast<SVAAFrameInfoExt*> (ctx->pVaa)->pVaaBestBlockStaticIdc;
+    p.blocks = ctx->pCurDqLayer->iMbWidth * ctx->pCurDqLayer->iMbHeight * 4;
+    for (uint32_t i = 0; still && i < p.blocks; i++) p.moved += still[i] == NO_STATIC;
+  }
+  roost_limits (ctx, &p);
+  // (Only then: before an encoder's first picture they aren't set yet.)
+  const bool set = p.least != least || p.most != most;
+  if (set) { t->iMinQp = p.least; t->iMaxQp = p.most; }
+  choose (ctx, at);
+  if (set) { t->iMinQp = least; t->iMaxQp = most; }
+  roost_chosen (ctx, &p, ctx->iGlobalQp);
+}
+
 // Gives an encoder that has its parameters that search: what lines.rs will know it by, or null if it keeps its own.
 extern "C" const void* roost_quicken (ISVCEncoder* encoder) {
   sWelsEncCtx* ctx = static_cast<CWelsH264SVCEncoder*> (encoder)->m_pEncContext;
@@ -58,6 +90,15 @@ extern "C" const void* roost_quicken (ISVCEncoder* encoder) {
 extern "C" void roost_go_on (ISVCEncoder* encoder) {
   sWelsEncCtx* ctx = static_cast<CWelsH264SVCEncoder*> (encoder)->m_pEncContext;
   if (ctx && ctx->pWelsSvcRc) ctx->pWelsSvcRc[0].iRcVaryPercentage = 200;
+}
+
+// Lets sharp.rs say how fine its pictures may be. (OpenH264 has one such function for the way Roost sets its bitrate.)
+extern "C" void roost_sharpen (ISVCEncoder* encoder) {
+  sWelsEncCtx* ctx = static_cast<CWelsH264SVCEncoder*> (encoder)->m_pEncContext;
+  if (!ctx || !ctx->pFuncList || !ctx->pWelsSvcRc) return;
+  PWelsRCPictureInitFunc& f = ctx->pFuncList->pfRc.pfWelsRcPictureInit;
+  static const PWelsRCPictureInitFunc first = choose = f;
+  if (f && f == first) f = limited;
 }
 
 // If the picture being encoded, by one set for a screen, is the last one scrolled: how many of its blocks changed, in

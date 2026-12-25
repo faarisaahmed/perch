@@ -24,6 +24,8 @@ extern "C" {
     fn roost_quicken(encoder: *mut ISVCEncoder) -> *const ();
     /// lines.cpp: a big picture doesn't hold back the ones after it.
     fn roost_go_on(encoder: *mut ISVCEncoder);
+    /// lines.cpp: sharp.rs says how fine its pictures are.
+    fn roost_sharpen(encoder: *mut ISVCEncoder);
 }
 
 #[cfg(test)]
@@ -53,7 +55,7 @@ impl Raw {
         call!(self, SetOption, openh264_sys2::ENCODER_OPTION_TRACE_LEVEL, (&raw mut quiet).cast());
         call!(self, SetOption, openh264_sys2::ENCODER_OPTION_DATAFORMAT, (&raw mut format).cast());
         // (For a film, a picture that big is a new scene, and the next ones are big as well.)
-        if full.iUsageType == openh264_sys2::SCREEN_CONTENT_REAL_TIME { unsafe { roost_go_on(self.0); } }
+        if full.iUsageType == openh264_sys2::SCREEN_CONTENT_REAL_TIME { unsafe { roost_go_on(self.0); roost_sharpen(self.0); } }
         #[cfg(test)]
         if OWN_SEARCH.get() { return Ok(()); }
         self.1 = super::lines::Lines::new(unsafe { roost_quicken(self.0) }, full.iPicWidth as usize, full.iPicHeight as usize);
@@ -546,6 +548,35 @@ mod tests {
         assert!(key.expect("the keyframe comes, even if rate control skips one").keyframe);
     }
 
+    /// Another page of text on a slow link: in half the data at first, and then sharp, though nothing moves any more.
+    #[test]
+    fn a_new_page_comes_soon_and_is_then_sharpened() {
+        use openh264::formats::YUVSource;
+        let (w, h, kbps) = (1280usize, 720usize, 1500u32);
+        let mut e = H264::in_profile(w, h, 30, kbps, None, 2, true).unwrap();
+        let mut d = openh264::decoder::Decoder::new().unwrap();
+        let mut pic = I420::new(w, h);
+        pic.u.fill(128); pic.v.fill(128);
+        let (mut at, mut sizes, mut db) = (0u64, vec![], vec![]);
+        for page in 1..3 {
+            pic.y.copy_from_slice(&text_page(w, h, page));
+            for i in 0..60 {
+                at += 33;
+                let Some(f) = e.encode(&pic, false, at).unwrap() else { continue };
+                let out = d.decode(&f.annex_b).unwrap();
+                if page < 2 { continue; }
+                sizes.push(f.annex_b.len());
+                if let Some(y) = out.filter(|_| i % 10 == 0 || sizes.len() == 1) {
+                    let off: f64 = (0..h).map(|r| y.y()[r * y.strides().0..][..w].iter().zip(&pic.y[r * w..]).map(|(a, b)| (*a as f64 - *b as f64).powi(2)).sum::<f64>()).sum();
+                    db.push(10.0 * (65025.0 / (off / (w * h) as f64).max(0.01)).log10());
+                }
+            }
+        }
+        let rest: usize = sizes[1..].iter().sum();
+        assert!(sizes[0] > 20_000 && sizes[0] < 80_000, "the page itself: {} bytes, {rest} after it", sizes[0]);
+        assert!(db[0] > 28.0 && *db.last().unwrap() > 38.0, "{db:?} dB, {sizes:?}");
+    }
+
     /// The High profile (CABAC) for viewers that take it: said in the SPS with no B pictures (constraint sets 4 and 5), kept
     /// when the encoder is made anew, left when a viewer without it joins, and whole pictures come out of it.
     #[test]
@@ -857,7 +888,7 @@ mod tests {
         use openh264::formats::YUVSource;
         let (w, h) = (1920usize, 1080usize);
         let text: Vec<Vec<u8>> = (1..9).map(|s| text_page(w, h, s)).collect();
-        for (kind, share) in [("text", 100usize), ("text", 60), ("text", 30), ("photo", 100)] { for kbps in [2500u32, 6000, 14_000] { for ask in [false, true] {
+        for (kind, share) in [("text", 100usize), ("text", 60), ("text", 30), ("photo", 100)] { for kbps in [600u32, 1500, 3000, 6000, 14_000] { for ask in [false, true] {
             // PAGE="text,60,6000,now": only that one. PAGES, PICTURES: how many, and of each. OWN=1: with OpenH264's own search.
             if std::env::var("PAGE").is_ok_and(|v| v != format!("{kind},{share},{kbps},{}", if ask { "whole" } else { "now" })) { continue; }
             OWN_SEARCH.set(std::env::var("OWN").is_ok());
@@ -867,12 +898,15 @@ mod tests {
             pic.u.fill(128); pic.v.fill(128);
             let mut seen = vec![0u8; w * h];
             let (mut rows, mut at) = (vec![], 0u64);
+            // A link that carries the bitrate: when each picture is through it, and so when the page shows and is sharp.
+            let (mut through, mut shows) = (0.0f64, vec![]);
             for page in 0..std::env::var("PAGES").ok().and_then(|v| v.parse().ok()).unwrap_or(12usize) {
                 let changed = h * share / 100;
                 for r in 0..if page == 0 { h } else { changed } { for c in 0..w {
                     pic.y[r * w + c] = if kind == "text" { text[page % 8][r * w + c] } else {
                         let (x, y, p) = (c as f32, r as f32, page as f32);
                         (120.0 + 50.0 * ((x * 0.011 + p) .sin() + (y * 0.017 + x * 0.004 * (p + 1.0)).cos()) + ((c * 7919 ^ r * 6101).wrapping_mul(2654435761) >> 13 & 15) as f32) as u8 }; } }
+                let (from, mut show, mut good, mut sum) = (at as f64, 0.0f64, 0.0f64, 0usize);
                 let (mut first, mut held, mut db) = ((0usize, 0.0f64, 0u32), 0, [0f64; 4]);
                 for i in 0..std::env::var("PICTURES").ok().and_then(|v| v.parse().ok()).unwrap_or(45u64) {
                     let t = std::time::Instant::now();
@@ -881,22 +915,34 @@ mod tests {
                     if let Some(f) = &out {
                         if let Ok(Some(y)) = d.decode(&f.annex_b) { let st = y.strides().0; for r in 0..h { seen[r * w..][..w].copy_from_slice(&y.y()[r * st..][..w]); } }
                     } else if i < 12 { held += 1; }
+                    if let Some(f) = &out {
+                        sum += f.annex_b.len();
+                        through = through.max(at as f64) + f.annex_b.len() as f64 * 8.0 / kbps as f64;
+                        if show == 0.0 { show = through - from; }
+                        if good == 0.0 {
+                            let m = (0..changed).map(|r| (0..w).map(|c| { let x = seen[r * w + c] as f64 - pic.y[r * w + c] as f64; x * x }).sum::<f64>()).sum::<f64>() / (w * changed) as f64;
+                            if 10.0 * (65025.0 / m.max(0.01)).log10() >= 38.0 { good = through - from; }
+                        }
+                    }
                     if i == 0 {
                         let mut st = openh264_sys2::SEncoderStatistics::default();
                         call!(e.enc, GetOption, openh264_sys2::ENCODER_OPTION_GET_STATISTICS, (&raw mut st).cast());
                         first = (out.map_or(0, |f| f.annex_b.len()), took, st.uiAverageFrameQP);
                     }
-                    if let Some(k) = [0u64, 3, 6, 15].iter().position(|k| *k == i) {
+                    if let Some(k) = [0u64, 6, 15, 85].iter().position(|k| *k == i) {
                         let m = (0..changed).map(|r| (0..w).map(|c| { let x = seen[r * w + c] as f64 - pic.y[r * w + c] as f64; x * x }).sum::<f64>()).sum::<f64>() / (w * changed) as f64;
                         db[k] = 10.0 * (65025.0 / m.max(0.01)).log10();
                     }
                     at += 33;
                 }
-                if page > 1 { rows.push((first, held, db)); }
+                if page > 1 { rows.push((first, held, db)); shows.push((show, good, sum)); }
             }
             let n = rows.len() as f64;
             let mean = |f: &dyn Fn(&((usize, f64, u32), i32, [f64; 4])) -> f64| rows.iter().map(f).sum::<f64>() / n;
-            println!("{kind:<6}{share:3}% {kbps:5} kbit/s {} first {:4.0} KB {:5.1} ms QP {:4.1}, held {:.1} of 12, dB at once {:.1}, 0.1 s {:.1}, 0.2 s {:.1}, 0.5 s {:.1}", if ask { "whole  " } else { "as now " },
+            let (k, sharp) = (shows.len() as f64, shows.iter().filter(|s| s.1 > 0.0).count());
+            print!("shows {:4.0} ms, 38 dB {:4.0} ms ({sharp} of {k}), all {:4.0} KB | ", shows.iter().map(|s| s.0).sum::<f64>() / k,
+                shows.iter().map(|s| s.1).sum::<f64>() / sharp.max(1) as f64, shows.iter().map(|s| s.2 as f64).sum::<f64>() / k / 1000.0);
+            println!("{kind:<6}{share:3}% {kbps:5} kbit/s {} first {:4.0} KB {:5.1} ms QP {:4.1}, held {:.1} of 12, dB at once {:.1}, 0.2 s {:.1}, 0.5 s {:.1}, 2.8 s {:.1}", if ask { "whole  " } else { "as now " },
                 mean(&|r| r.0.0 as f64) / 1000.0, mean(&|r| r.0.1), mean(&|r| r.0.2 as f64), mean(&|r| r.1 as f64), mean(&|r| r.2[0]), mean(&|r| r.2[1]), mean(&|r| r.2[2]), mean(&|r| r.2[3]));
         } } }
     }
