@@ -11,7 +11,7 @@ import { splitAnnexB, groupAccessUnits, packetizeAccessUnit, depacketize, nalTyp
 import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS, RESEND_MAX_AGE_MS, RESEND_QUIET_MS, RESEND_SHARE, RECENT_RESEND_SHARE, RTP_FLOOR_KBPS,
   CEILING_MEMORY_MS, LINK_SLOW_AFTER_MS, LINK_GOOD_AFTER_MS, QUEUE_FULL_MS, rttOf, absSendTime, PLAYOUT_DELAY_URI,
   ABS_SEND_TIME_URI, HOLD_AT } from '../src/media.mjs';
-import { ntpNow } from '../src/rtc.mjs';
+import { ntpNow, fixSenderClock } from '../src/rtc.mjs';
 import { QUALITY } from '../../../site/js/shared/proto.js';
 
 // Fixed presets for the bitrate tests, so their arithmetic doesn't follow every retuning of the real ones (proto.js).
@@ -911,6 +911,31 @@ test('round trips come from each receiver report\'s echo of the last sender repo
   // NTP time is seconds since 1900 above and a true binary fraction below (werift's own is not: see rtc.mjs).
   const half = ntpNow(Date.UTC(2026, 0, 1) + 500);
   assert.equal(Number(half & 0xffffffffn), 2 ** 31);
+});
+
+test('a sender report says when it left, not when the last packet did, so a still screen is no round trip', () => {
+  const t0 = Date.UTC(2026, 0, 1);
+  let t = t0;
+  const sender = { ntpTimestamp: 0n, rtpTimestamp: 7 };
+  fixSenderClock(sender, 90000, () => t);
+  assert.equal(sender.ntpTimestamp, 0n, 'nothing sent yet: no time either');
+  assert.equal(sender.rtpTimestamp, 7);
+  const send = rtp => { sender.ntpTimestamp = 5n; sender.rtpTimestamp = rtp; }; // as werift does for every packet
+  const report = () => ({ ntp: sender.ntpTimestamp, rtp: sender.rtpTimestamp, noted: sender.ntpTimestamp });
+  send(1000);
+  t += 240;
+  const r = report();
+  assert.equal(r.ntp, ntpNow(t0 + 240));
+  assert.equal(r.rtp, 1000 + 240 * 90, 'the picture\'s time at that moment, on the same line');
+  assert.equal(r.noted, r.ntp, 'what werift notes for itself is what went out');
+  // Back 30 ms later, held 10 ms: a round trip of 20, where it said 260.
+  const rtt = rttOf({ lsr: Number((r.ntp >> 16n) & 0xffffffffn), dlsr: Math.round(0.01 * 65536) }, ntpNow(t + 30));
+  assert.ok(Math.abs(rtt - 0.02) < 0.001, `${rtt}`);
+  // Round the end of the 32-bit clock.
+  send(2 ** 32 - 90); t += 11;
+  assert.equal(report().rtp, 900);
+  t += 1000;
+  assert.equal(report().ntp, ntpNow(t));
 });
 
 test('sender: video packets ask the browser for no playout delay and carry when they left', async () => {

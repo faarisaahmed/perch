@@ -50,13 +50,25 @@ export function ntpNow(ms = performance.timeOrigin + performance.now()) {
 // view of when packets were sent is scrambled, and the abs-send-time on every video packet is made from it too
 // (fixed in media.mjs: the Mac writes its own). Here the sender keeps the right time instead: werift sets
 // sender.ntpTimestamp for every packet it sends and reads it back for the next sender report.
-export function fixSenderClock(sender) {
+//
+// And a report says when *it* goes out (RFC 3550 6.4.1), not when the last packet did, as werift has it: the round trip is
+// counted from there (rttOf in media.mjs), so the time since the last packet was in it. With few pictures going out that is up
+// to a quarter of a second, taken for a full link: a busy screen on a 1.5 Mbit/s link was cut to 130 kbit/s for "packets
+// queueing 214 ms", which made the pictures fewer still (real.bench.mjs, December 2026). The RTP time goes along with it.
+const REPORT_MS = 5; // a report's fields, and werift's own note of it, are read within this and must agree
+export function fixSenderClock(sender, clockRate, now = () => performance.timeOrigin + performance.now()) {
   if (!sender || Object.getOwnPropertyDescriptor(sender, 'ntpTimestamp')?.set) return;
-  let value = sender.ntpTimestamp ?? 0n;
+  let sentAt = null, rtp = sender.rtpTimestamp ?? 0, at = 0;
+  const reportAt = () => { const t = now(); if (!(t - at < REPORT_MS)) at = t; return Math.max(at, sentAt); };
   Object.defineProperty(sender, 'ntpTimestamp', {
     configurable: true, enumerable: true,
-    get: () => value,
-    set: () => { value = ntpNow(); },
+    get: () => sentAt === null ? 0n : ntpNow(reportAt()),
+    set: () => { sentAt = now(); },
+  });
+  Object.defineProperty(sender, 'rtpTimestamp', {
+    configurable: true, enumerable: true,
+    get: () => sentAt === null ? rtp : (rtp + Math.round((reportAt() - sentAt) * clockRate / 1000)) >>> 0,
+    set: v => { rtp = v; },
   });
 }
 // Chrome's playout-delay extension. Sent as "no delay at all" (min 0, max 0), it puts the browser in the mode cloud
@@ -206,8 +218,8 @@ export class HostPeer {
     this.videoTransceiver = this.pc.addTransceiver('video', { direction: 'sendonly', streams: [{ id: 'perch-screen' }] });
     // Both ways: the Mac's sound goes out, and the viewer's microphone can come back on the same line.
     this.audioTransceiver = this.pc.addTransceiver('audio', { direction: 'sendrecv', streams: [{ id: 'perch-sound' }] });
-    fixSenderClock(this.videoTransceiver.sender);
-    fixSenderClock(this.audioTransceiver.sender);
+    fixSenderClock(this.videoTransceiver.sender, 90000);
+    fixSenderClock(this.audioTransceiver.sender, 48000);
     fixFeedbackRouting(this.pc.router);
     /** Called with each RTP packet of the viewer's microphone (set by the session). */
     this.onMicRtp = null;
