@@ -7,6 +7,7 @@
 // to showing (median, 95th percentile), the longest gaps, and what roost.exe and its host took of one CPU core.
 // ROOST_BENCH_STARTS=<n>: instead, signs in n times more and says how long each took from the code to the first picture, and
 // the pictures shown in each of the first four seconds.
+// ROOST_BENCH_FORGET=1: each time as in a browser that remembers nothing of the link.
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -124,6 +125,11 @@ try {
     await tab.close(); await sleep(2500);
     const from = log.length;
     tab = await openPage(stack, `${stack.base}connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}`, { name: `start${i}`, view: { width: 1920, height: 1080, mobile: false } });
+    if (process.env.ROOST_BENCH_FORGET) { // (what it remembers of the link)
+      await tab.waitScreen('home');
+      await tab.eval(`(() => { for (const k of Object.keys(localStorage)) if (k.endsWith('prefs.v1')) { const p = JSON.parse(localStorage[k]); delete p.linkRoom; localStorage[k] = JSON.stringify(p); } setTimeout(() => location.reload(), 50); })()`);
+      await sleep(1500);
+    }
     await tab.waitScreen('home'); await tab.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered PC' });
     await sleep(1500);
     await tab.eval(`(() => { const T = window.__s = { shown: [] }; const v = document.getElementById('video');

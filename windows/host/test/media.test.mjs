@@ -1844,11 +1844,16 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
 
 // A session's start over a pretend link: a first picture of `kb` kB, and a small one every 17 ms from then on. Everything
 // as it is sent and as it gets there, the link's buffer holding `queue` ms.
-function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100 }) {
-  let t = 1000, free = 0, lost = 0;
+function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0 }) {
+  let t = 1000, free = 0, lost = 0, page = 0; // `busy`: how long the page takes over an answer that came at some ms
   const backs = [], there = [], rates = [], overflows = [];
   const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, onBitrate: k => rates.push([t - 1000, k]),
-    echo: n => { if (answers) backs.push({ n, at: Math.max(free, t) + rtt }); } });
+    echo: n => {
+      if (!answers) return;
+      const there = Math.max(free, t) + rtt / 2;
+      page = Math.max(page, there) + busy(there - 1000);
+      backs.push({ n, at: page + rtt / 2 });
+    } });
   m._sendVideoPacket = (p, f) => {
     if (free - t > queue) { lost++; return; }
     free = Math.max(free, t) + p.payload.length * 8 / rate;
@@ -1889,7 +1894,12 @@ test('the first picture of a session tells how fast the link is before the rest 
   const far = sessionStart({ rate: 100_000, rtt: 160 });
   assert.ok(far.there[0].at < 80 + 64 + 160 + 60, `far away and fast, a round trip later: ${far.there[0].at}`);
   assert.equal(far.target, 6000);
-  assert.deepEqual(far.rates.map(r => r[1]), [750, 6000], 'the encoder is told what it was again');
+  assert.deepEqual(far.rates, [], 'and the encoder is told nothing');
+  // A phone's page, busy starting up as the first answer is due: no slow link.
+  const phone = sessionStart({ rate: 100_000, rtt: 12, busy: ms => (ms > 10 && ms < 40 ? 70 : 0) });
+  assert.equal(phone.target, 6000);
+  assert.equal(phone.rates.at(-1)[1], 6000, 'the encoder is told what it was again');
+  assert.ok(phone.there[0].at < 260, `${phone.there[0].at}`);
   // A page that never answers: on after a while, as before.
   const mute = sessionStart({ rate: 100_000, answers: false });
   assert.ok(mute.there[0].at < 2000 && mute.target === 6000 && mute.opening === null && !mute.waiting, JSON.stringify(mute.there[0]));

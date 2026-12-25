@@ -108,7 +108,10 @@ const PROBE_BYTES = 24_000;
 // a 3 Mbit/s link a third of its packets were lost, at 1.5 most of them and the echo behind it too, so the first cut came
 // a second in, and the first picture after 3-4 s. Now its first PROBE_BYTES go as ever, an echo ahead of them and one
 // behind, and the rest (from OPEN_BYTES on) at OPEN_KBPS until that is back: one round trip on a fast link.
-const OPEN_BYTES = 36_000, OPEN_KBPS = 750, OPEN_MS = 1500;
+// TELL_AT_ONCE: the encoder goes by OPEN_KBPS too meanwhile, or (Roost) only once the first answer says slow. Apple's, not
+// told, sharpened the first picture at 6 Mbit/s on a link of 1; Roost's, told, held its pictures back for 0.8 s after the
+// first one on a fast link far away.
+const OPEN_BYTES = 36_000, OPEN_KBPS = 750, OPEN_MS = 1500, OPEN_AGAIN = 8000, TELL_AT_ONCE = true;
 const LEAD_ECHO = 1_000_000; // the echoes ahead of a probe are numbered from here
 const PROBE_MS = 240; // ... and at first no more than the link remembered takes in this long (24 kB are 320 ms at 600 kbit/s)
 // While going by a poor link remembered, a whole new picture (and what waited behind it) goes at most this much faster: at 2.5 times the
@@ -1466,26 +1469,52 @@ export class MediaSender {
     if (this.opened || !this.echo || f.bytes < OPEN_BYTES || f.next > 1) return;
     this.opened = true;
     if (b.ceilingHinted || b.lastDecrease || !this.firsts || t - this.firsts.at > FIRST_MS) return;
-    this.opening = { of: f, sent: 0, from: t, lead: LEAD_ECHO + ++this.leads, leadAt: 0, behind: 0, at: 0, cap: 0, pace: this.pacer._bytesPerMs(f) * 8 };
-    this.echo(this.opening.lead);
-    this.encodeAt(Math.min(OPEN_KBPS, b.target)); // what comes meanwhile waits behind it
+    this.opening = { of: f, cap: 0, read: 0, known: false, pace: this.pacer._bytesPerMs(f) * 8 };
+    this._openAsk(PROBE_BYTES);
+    if (TELL_AT_ONCE) this.encodeAt(Math.min(OPEN_KBPS, b.target));
+  }
+
+  // The next `size` bytes at full pace, an echo ahead of them and one behind.
+  _openAsk(size) {
+    this.opening.cap = 0;
+    this.opening.ask = { size, sent: 0, lead: LEAD_ECHO + ++this.leads, from: this.now(), leadAt: 0, behind: 0, at: 0 };
+    this.echo(this.opening.ask.lead);
   }
 
   _openSent(bytes, f) {
-    const o = this.opening;
+    const o = this.opening, a = o?.ask;
     if (o?.of !== f) return;
-    o.sent += bytes;
-    if (!o.behind && o.sent >= PROBE_BYTES) {
-      Object.assign(o, { behind: LEAD_ECHO + ++this.leads, at: this.now(), cap: OPEN_KBPS, sent0: o.sent });
-      this.echo(o.behind);
+    a.sent += bytes;
+    if (!a.behind && a.sent >= a.size) {
+      Object.assign(a, { behind: LEAD_ECHO + ++this.leads, at: this.now(), bytes: a.sent });
+      o.cap = Math.max(OPEN_KBPS, o.read * 0.95);
+      this.echo(a.behind);
     }
     if (o.known && f.next >= f.packets.length) this.opening = null;
   }
 
   _openCap(f) {
     const o = this.opening;
-    if (o?.behind && !o.known && this.now() - o.at > OPEN_MS) this._openKnown(0); // no answer: as before
+    if (o?.ask.behind && !o.known && this.now() - o.ask.at > OPEN_MS) this._openKnown(o.read); // no answer: as before
     return this.opening && (f === o.of || !o.known) ? o.cap : 0;
+  }
+
+  // A page busy starting up, or Wi-Fi holding things back, makes a fast link look slow: asked once more, with less, and the
+  // better reading counts. (A slow link says the same again.)
+  _openEcho(n) {
+    const o = this.opening, a = o?.ask, t = this.now();
+    if (!a || (n !== a.lead && n !== a.behind)) return false;
+    if (n === a.lead) { a.leadAt = t; return true; }
+    if (o.known) return true;
+    const kbps = a.bytes * 8 / Math.max(1, t - (a.leadAt || a.from));
+    if (kbps >= o.pace * HELD_UP) this._openKnown(0);
+    else if (!o.read && o.of.packets.length - o.of.next > OPEN_AGAIN / RTP_MTU + 1) {
+      o.read = kbps;
+      this.encodeAt(Math.round(Math.min(this.bitrate.target, kbps * MEASURED_SHARE)));
+      this._openAsk(OPEN_AGAIN);
+    }
+    else this._openKnown(Math.max(kbps, o.read));
+    return true;
   }
 
   // The link takes `kbps`, or as much as it was sent (0).
@@ -1493,8 +1522,8 @@ export class MediaSender {
     const o = this.opening, b = this.bitrate;
     Object.assign(o, { known: true, cap: kbps * 0.95 });
     if (o.of.next >= o.of.packets.length) this.opening = null;
-    if (kbps && b.noteMeasured(kbps)) this.answered = { t: this.now(), seq: this.vseq }; // (which tells the encoder)
-    else this.encodeAt(b.target);
+    if (kbps && b.noteMeasured(kbps)) this.answered = { t: this.now(), seq: this.vseq };
+    else if (TELL_AT_ONCE || o.read) this.encodeAt(b.target);
   }
 
   // Part of a big picture is enough to find out with: one echo goes ahead of it and one right behind, and the rest at what
@@ -1548,13 +1577,7 @@ export class MediaSender {
   noteEcho(n) {
     if (n <= 0) { this._judgeFirst(n); return; }
     if (n === this.arrived) { this.pacer.nextAt = Math.min(this.pacer.nextAt, this.pacer.now() + DECODER_READY_MS); return; }
-    const o = this.opening;
-    if (o && n === o.lead) { o.leadAt = this.now(); return; }
-    if (o && n === o.behind) {
-      const kbps = o.sent0 * 8 / Math.max(1, this.now() - (o.leadAt || o.from));
-      if (!o.known) this._openKnown(kbps >= o.pace * HELD_UP ? 0 : kbps);
-      return;
-    }
+    if (this._openEcho(n)) return;
     if (n === this.probe.lead) { this.probe.leadAt = this.now(); return; }
     const e = this.echoing;
     if (!e || e.n !== n || e.done) return;
