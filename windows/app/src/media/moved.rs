@@ -5,7 +5,8 @@
 //!
 //! And only for a picture that did scroll. OpenH264 means to leave it out where it is no use, but takes a screen that stood
 //! still for one that scrolled by nothing, and so listed all of the last picture for every key typed: 70% of what encoding
-//! such a picture took. What else moves, a window or a line of text, looks the same without it.
+//! such a picture took. What else moves, a window or a line of text, looks the same without it, and
+//! so does a pane that scrolls in a page that doesn't.
 //!
 //! OpenH264's C++ calls these because .cargo/config.toml gives its own functions these names (Windows only; elsewhere
 //! the encoder keeps its own).
@@ -80,9 +81,15 @@ fn shares(w: usize, h: usize) -> (usize, usize) {
 struct Counted { sums: *mut u16, w: usize, h: usize, each: Vec<Vec<u32>> }
 
 extern "C" {
-    /// lines.cpp: whether the picture this encoder has in hand is the last one scrolled.
-    fn roost_scrolled(encoder: *mut ISVCEncoder) -> bool;
+    /// lines.cpp: how many of a hundred blocks changed in the picture this encoder has in hand, if it is the last one
+    /// scrolled; or 0.
+    fn roost_scrolled(encoder: *mut ISVCEncoder) -> u32;
 }
+
+/// The least that must change, in hundredths of the blocks, for the lists to show. Panes of up to 1000 × 800 in 1920 × 1080
+/// (12 to 39) lose 0.2 dB at most without them; 1500 × 900 (45 to 54) lost 2; a whole page of text is 61 to 72. (How much
+/// each block changes says less: it is as much for a small pane of dense text as for half a page of thin.)
+const MOST_OF_IT: u32 = 42;
 
 thread_local! {
     /// The encoder at work on this thread, if any. OpenH264 calls the two steps from the thread that called it.
@@ -112,7 +119,7 @@ pub unsafe extern "C" fn roost_sum_of_8x8(pic: *mut u8, w: i32, h: i32, stride: 
     if w <= 0 || h <= 0 { return; }
     // (No sum came even once, says `times`, which OpenH264 has cleared: its search then finds nothing to look at.)
     let encoder = AT_WORK.get();
-    LEFT_OUT.set(!encoder.is_null() && !roost_scrolled(encoder));
+    LEFT_OUT.set(!encoder.is_null() && roost_scrolled(encoder) < MOST_OF_IT);
     if LEFT_OUT.get() { return; }
     #[cfg(test)]
     LISTED.set(LISTED.get() + 1);

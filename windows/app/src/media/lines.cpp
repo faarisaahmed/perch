@@ -60,11 +60,17 @@ extern "C" void roost_go_on (ISVCEncoder* encoder) {
   if (ctx && ctx->pWelsSvcRc) ctx->pWelsSvcRc[0].iRcVaryPercentage = 200;
 }
 
-// Whether the picture being encoded, by one set for a screen, is the last one scrolled. OpenH264's own flag also says so of
-// one that stood still: "scrolled, by nothing".
-extern "C" bool roost_scrolled (ISVCEncoder* encoder) {
+// If the picture being encoded, by one set for a screen, is the last one scrolled: how many of its blocks changed, in
+// hundredths. 0 if not: OpenH264's own flag also says so of one that stood still, "scrolled, by nothing".
+extern "C" uint32_t roost_scrolled (ISVCEncoder* encoder) {
   sWelsEncCtx* ctx = static_cast<CWelsH264SVCEncoder*> (encoder)->m_pEncContext;
-  if (!ctx || !ctx->pVaa || ctx->pSvcParam->iUsageType != SCREEN_CONTENT_REAL_TIME) return true;
+  if (!ctx || !ctx->pVaa || !ctx->pCurDqLayer || ctx->pSvcParam->iUsageType != SCREEN_CONTENT_REAL_TIME) return 100;
   const SScrollDetectionParam& s = static_cast<SVAAFrameInfoExt*> (ctx->pVaa)->sScrollDetectInfo;
-  return s.bScrollDetectFlag && (s.iScrollMvX | s.iScrollMvY);
+  if (!s.bScrollDetectFlag || ! (s.iScrollMvX | s.iScrollMvY)) return 0;
+  const int32_t (*sad)[4] = ctx->pVaa->sVaaCalcInfo.pSad8x8;
+  if (!sad) return 100;
+  const uint32_t blocks = ctx->pCurDqLayer->iMbWidth * ctx->pCurDqLayer->iMbHeight;
+  uint32_t changed = 0;
+  for (uint32_t i = 0; i < blocks; i++) changed += (sad[i][0] | sad[i][1] | sad[i][2] | sad[i][3]) != 0;
+  return changed * 100 / blocks;
 }

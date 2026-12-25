@@ -842,6 +842,11 @@ mod tests {
         assert!(scrolled >= 8, "{scrolled} of 10 while scrolling");
         listed(&pic);
         assert_eq!(listed(&pic), 0, "still again");
+        let pane: u32 = (1..11).map(|k| {
+            for r in 0..240 { pic.y[(100 + r) * w + 80..][..400].copy_from_slice(&long[(300 + r + k * 3) * w + 80..][..400]); }
+            listed(&pic)
+        }).sum();
+        assert_eq!(pane, 0, "a pane that scrolls");
     }
 
     /// Another page after a still one: as it comes, or as a whole picture asked for. What its first picture weighs and takes,
@@ -912,9 +917,10 @@ mod tests {
         }
         let long = text_page(w, h * 3, 1);
         let pages: Vec<Vec<u8>> = (2..6).map(|s| text_page(w, h, s)).collect();
-        let all = ["typing", "small", "scroll", "wheel", "switch", "video", "game", "busy"];
+        let all = ["typing", "small", "scroll", "pale", "wheel", "switch", "video", "game", "busy", "window", "pane-600x400-3", "pane-1500x900-3", "editor"];
         let only = std::env::var("KINDS").unwrap_or_default();
-        let kinds = all.into_iter().filter(|k| only.is_empty() || only.split(',').any(|o| o == *k)).collect::<Vec<_>>();
+        // (A pane of any size and speed: pane-<width>x<height>-<rows a picture>.)
+        let kinds: Vec<&str> = if only.is_empty() { all.to_vec() } else { only.split(',').filter(|k| all.contains(k) || k.starts_with("pane-")).collect() };
         let draw = |kind: &str, f: usize, p: &mut I420| {
             p.u.fill(128); p.v.fill(128);
             let from = |p: &mut I420, o: usize| p.y.copy_from_slice(&long[o * w..][..w * h]);
@@ -922,7 +928,17 @@ mod tests {
                 "typing" => { from(p, 0); for k in 0..f / 6 { for r in 0..11 { p.y[(900 + r) * w + 1000 + k * 9 + r % 6] = 40; } } }
                 "small" => { from(p, 0); let x = 200 + f * 5 % 600; for r in 300..390 { p.y[r * w + x..r * w + x + 120].fill(120); } }
                 "scroll" => from(p, f * 9 % (h * 2)),
+                "pale" => { from(p, f * 9 % (h * 2)); for y in &mut p.y { *y = 235 - (235 - (*y).min(235)) / 3; } } // (grey on white)
                 "wheel" => from(p, (f / 20 * 120 + [0, 20, 45, 70, 90, 105, 115, 120][(f % 20).min(7)]) % (h * 2)),
+                // A window dragged over the page; a pane that scrolls in a page that doesn't, small or most of it; and a line of
+                // text pushed along by what is typed in it, everything below going down now and then.
+                "window" => { from(p, 0); let (a, b) = (f * 8 % 2400, f * 3 % 1200); let (x0, y0) = (a.min(2400 - a), b.min(1200 - b));
+                    for r in 0..400 { p.y[(y0 + r) * w + x0..][..640].copy_from_slice(&pages[1][(100 + r) * w + 100..][..640]); } }
+                k if k.starts_with("pane-") => { from(p, 0); let n: Vec<usize> = k[5..].split(['x', '-']).map(|n| n.parse().unwrap()).collect();
+                    for r in 0..n[1] { p.y[(100 + r) * w + 200..][..n[0]].copy_from_slice(&long[(400 + r + f * n[2] % 1700) * w + 100..][..n[0]]); } }
+                "editor" => { from(p, 0); let (down, push) = (f / 120 % 20 * 20, f / 6 * 9 % 180);
+                    for r in 500 + down..h { p.y[r * w..][..w].copy_from_slice(&long[(r - down) * w..][..w]); }
+                    for r in 480..500 { p.y[r * w + 400 + push..(r + 1) * w].copy_from_slice(&long[r * w + 400..(r + 1) * w - push]); } }
                 "switch" => p.y.copy_from_slice(&pages[f / 45 % 4]),
                 // A film: soft shapes sliding slowly, with grain. A game: a whole detailed scene sliding.
                 "video" => for r in 0..h { for c in 0..w {

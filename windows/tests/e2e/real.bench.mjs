@@ -2,7 +2,7 @@
 // screen with a moving page that carries the time it was drawn, roost.exe captures and encodes the screen, and a
 // second (headless) Chrome signs in, shows the picture and reads that time back off every frame. It measures, it
 // doesn't pass or fail. It takes over the screen, so build machines only (or ROOST_BENCH_REAL=1).
-//   (cd app && cargo build --release) && node tests/e2e/real.bench.mjs [seconds per screen] [busy scroll wheel pages small typing]
+//   (cd app && cargo build --release) && node tests/e2e/real.bench.mjs [seconds per screen] [busy scroll wheel pane pages small typing]
 // Prints for each kind of screen: the pictures the page drew a second, those the viewer showed, the delay from drawing
 // to showing (median, 95th percentile), the longest gaps, and what roost.exe and its host took of one CPU core.
 // ROOST_BENCH_STARTS=<n>: instead, signs in n times more and says how long each took from the code to the first picture, and
@@ -45,12 +45,14 @@ const s = document.getElementById('s'), sx = s.getContext('2d');
 // ('typing': a few letters change and nothing else is drawn; the time is on a strip of its own.)
 // (A turn of the wheel every 400 ms, 100 pixels in 150 ms: five down the page, five up again.)
 // ('pages': another page every second and a half, nothing moving in between.)
+// ('pane': a fifth of the page scrolls, the rest stands still.)
 const wheel = t => { const n = Math.floor(t / 400), at = k => { k %= 10; return 100 * (k < 5 ? k : 10 - k); }; return Math.round(at(n) + (at(n + 1) - at(n)) * (1 - (1 - Math.min(1, t % 400 / 150)) ** 2)); };
 const draw = () => { f++; window.drawn++;
   if (kind === 'typing') { if (was !== kind) x.drawImage(text, 0, 0); sx.fillStyle = '#ffd'; sx.fillRect(0, 0, 240, 60); sx.fillStyle = '#222'; sx.font = '20px sans-serif'; sx.fillText((f * 7919 % 46656 + 46656).toString(36), 10, 38); }
   else if (was === 'typing') sx.clearRect(0, 0, 240, 60);
   was = kind;
-  if (kind === 'typing') {} else if (kind === 'busy') x.drawImage(noise, -(f * 11 % 256), -(f * 7 % 256));
+  if (kind === 'typing') {} else if (kind === 'pane') { x.drawImage(text, 0, 0); const w = W * .4 | 0, h = H * .5 | 0; x.drawImage(text, 0, 200 + f * 3 % (H - 200), w, h, 200, 100, w, h); }
+  else if (kind === 'busy') x.drawImage(noise, -(f * 11 % 256), -(f * 7 % 256));
   else { x.drawImage(text, 0, kind === 'scroll' ? -(f * 9 % H) : kind === 'wheel' ? -wheel(performance.now()) : kind === 'pages' ? -(Math.floor(performance.now() / 1500) * 733 % H) : 0); if (kind === 'small') { x.fillStyle = 'hsl(' + f % 360 + ' 80% 50%)'; x.fillRect(200 + f * 5 % 300, 300, 120, 90); } }
   const now = Date.now() % 2 ** 32;
   for (let b = 0; b < 32; b++) { kx.fillStyle = Math.floor(now / 2 ** b) % 2 ? '#fff' : '#000'; kx.fillRect(b * B, 0, B, 40); }
