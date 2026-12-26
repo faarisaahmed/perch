@@ -217,7 +217,9 @@ through: the page's `{t:"renew", sid, n, proof}`, the Mac's `{t:"renew-offer", s
 sdp, proof}`, and once the path carries `{t:"renewed", n}` on `control`. `n` goes up with every attempt; `proof` =
 HMAC-SHA256(secret, "perch renew v1 " ‖ (`ask` | `offer` | `answer`) ‖ " " ‖ sid ‖ " " ‖ n ‖ "\n" ‖ sdp), and a message whose proof doesn't
 fit is dropped. A session that is over is answered `{t:"renew-no", sid}` (at most one a second), and the page signs in again. The binding
-stays that of the first offer and answer. Not over the Worker relay.
+stays that of the first offer and answer. Not over the Worker relay. The page asks when the browser says the path failed, 3 s after it says
+"disconnected", or when it has heard nothing for about 3 s (no message and no byte; the Mac says something at least every 2 s). It goes
+on trying for a minute while there is no network, and stays on the old path if that carries again before it has asked.
 
 ## Binding
 

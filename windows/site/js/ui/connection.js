@@ -33,10 +33,11 @@ import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { PROTO, MIN_PEER_PROTO, CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../shared/proto.js';
 
 // A signed-in connection whose path died gets a new one instead of a new sign-in (shared/renew.js): asked for this long after
-// the browser first says "disconnected" (it often comes back by itself), and given up after RENEW_MS.
+// the browser first says "disconnected" (it often comes back by itself), or when nothing at all comes in (_watchSilence).
 export const RENEW_AFTER_MS = 3000;
-export const RENEW_MS = 8000;
-const RENEW_OFFER_MS = 4000; // the computer's side of it comes in well under a second when it is there
+export const RENEW_FOR_MS = 60_000; // with no network; the computer waits longer (session.mjs RENEW_WITHIN_MS)
+const RENEW_STEP_MS = 4000; // for a message service, or the computer's side, which come in well under a second when they are there
+const QUIET_TICKS = 6, FLAT_TICKS = 5, QUIET_TICK_MS = 500;
 const RENEW_GATHER_MS = 1000;
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
@@ -189,6 +190,7 @@ export class Connection {
     this.failed.catch(() => {});
     this._rejectFailed = rejectFailed;
     this._lostTimer = null;
+    this._heardAt = 0;
   }
 
   // Runs steps 1–3. Resolves to the PC's hi message, with this.bind ready.
@@ -356,7 +358,7 @@ export class Connection {
   // Signed in: from now on every control message goes to onmessage.
   goLive() {
     this.live = true;
-    if (this.canRenew()) this.send({ t: 'renews' });
+    if (this.canRenew()) { this.send({ t: 'renews' }); this._watchSilence(); }
     for (const m of this.mailbox.splice(0)) this._dispatch(m);
   }
 
@@ -714,6 +716,7 @@ export class Connection {
   }
 
   _dispatch(msg) {
+    this._heardAt = performance.now();
     if (msg.t === 'renewed') { this._renewed?.(msg.n); return; }
     if (msg.t === 'ready' && typeof msg.renew === 'string') this.renewKey = msg.renew;
     // Sent right behind a picture: sent straight back, it tells the PC how fast the picture got through.
@@ -792,54 +795,128 @@ export class Connection {
 
   canRenew() { return this.live && !!this.renewKey && !!this.pc && this.via !== 'relay'; }
 
-  // A new path for this connection. Done when the computer says so over it; without one in RENEW_MS the connection is lost.
+  // A new path for this connection, tried until there is one: with no network at all for up to RENEW_FOR_MS. Given up sooner when
+  // the computer says the session is over, or twice doesn't answer or can't be reached directly from here: then the usual
+  // sign-in, which can go by the relay.
   async _renew(why = '') {
     if (this._renewing || this.closed) return;
     this._renewing = true;
     clearTimeout(this._lostTimer);
     this._lostTimer = null;
     this.onlink('disconnected');
-    const from = performance.now(), { pc, sid, renewKey } = this, { topic, key } = this._meeting, n = this._renewN = (this._renewN ?? 0) + 1;
-    const rdv = new Rendezvous({ brokers: this.brokers, log: this.log });
-    let giveUp;
-    const late = new Promise((_, reject) => { giveUp = setTimeout(() => reject(new Error('no answer')), RENEW_MS); });
-    late.catch(() => {});
-    const step = p => Promise.race([p, late, this.failed]);
+    const from = performance.now(), failed = {}, run = { asked: false, over: false };
+    const revived = this._revival(run);
+    let spent = 0, pause = 1000; // (counted by attempts, not by the clock: a page frozen meanwhile still gets its attempt)
     try {
-      const heard = new Promise(resolve => { this._renewed = m => { if (m === n) resolve(); }; });
-      await step(rdv.start(RENEW_MS));
+      for (;;) {
+        const at = performance.now(), r = await Promise.race([this._renewOnce(run), revived]);
+        if (this.closed) return;
+        if (r === 'revived') { this.send({ t: 'keyframe' }); break; }
+        if (r === 'done') break;
+        this.log(`no new path yet: ${r}`);
+        failed[r] = (failed[r] ?? 0) + 1;
+        if (r === 'over' || failed['no offer'] >= 2 || failed['no path'] >= 2) return this._end(why || r);
+        // (Longer each time: after a few failed tries Chrome holds the next ones back for seconds, a good one as well.)
+        if (r === 'no network' && await Promise.race([this._networkOr(pause), revived])) { this.send({ t: 'keyframe' }); break; }
+        pause = Math.min(pause * 2, 8000);
+        spent += Math.min(performance.now() - at, RENEW_STEP_MS * 2);
+        if (this.closed) return;
+        if (spent > RENEW_FOR_MS) return this._end(why || r);
+      }
+      this.renewMs = Math.round(performance.now() - from);
+      this.log(`a path again after ${this.renewMs} ms`);
+      this.onlink('connected');
+    } finally {
+      run.over = true;
+      this._renewing = false;
+    }
+  }
+
+  // Resolves to 'revived' when the old path carries again by itself: seen by what arrives, within 0.2 s, not by the next message.
+  // Only while the computer hasn't been asked to leave it.
+  async _revival(run) {
+    const before = await this._bytes();
+    while (!run.over && !this.closed) {
+      await sleep(200);
+      if (!run.asked && this.pc?.connectionState === 'connected' && await this._bytes() > before && !run.asked && !run.over) {
+        run.over = true;
+        return 'revived';
+      }
+    }
+    return new Promise(() => {});
+  }
+
+  async _renewOnce(run) {
+    const { pc, sid, renewKey } = this, { topic, key } = this._meeting;
+    const rdv = new Rendezvous({ brokers: this.brokers, log: this.log }), timers = [];
+    const within = (p, ms, what) => Promise.race([p, this.failed, new Promise((_, reject) => { timers.push(setTimeout(() => reject(new Error(what)), ms)); })]);
+    try {
+      await within(rdv.start(RENEW_STEP_MS), RENEW_STEP_MS, 'no network').catch(() => { throw new Error('no network'); });
+      if (run.over) return 'over';
+      const n = this._renewN = (this._renewN ?? 0) + 1;
+      const done = new Promise(resolve => { this._renewed = m => { if (m === n) resolve(); }; });
       const offer = new Promise((resolve, reject) => {
-        setTimeout(() => reject(new Error('no offer')), Math.max(0, RENEW_OFFER_MS - (performance.now() - from)));
         rdv.listen(replyTopic(topic, sid), key, async m => {
-          if (m.t === 'renew-no' && m.sid === sid) reject(new Error('the session is over'));
+          if (m.t === 'renew-no' && m.sid === sid) reject(new Error('over'));
           if (m.t === 'renew-offer' && m.sid === sid && m.n === n && typeof m.sdp === 'string'
             && await renewProofFits(m.proof, renewKey, 'offer', sid, n, m.sdp)) resolve(m.sdp);
         }).catch(() => {});
       });
       offer.catch(() => {});
-      await step(rdv.send(topic, key, { t: 'renew', sid, n, proof: await renewProof(renewKey, 'ask', sid, n) }, { lateMs: RENEW_MS }));
-      await step(pc.setRemoteDescription({ type: 'offer', sdp: await step(offer) }));
+      run.asked = true;
+      await rdv.send(topic, key, { t: 'renew', sid, n, proof: await renewProof(renewKey, 'ask', sid, n) }, { lateMs: RENEW_STEP_MS });
+      const theirs = await within(offer, RENEW_STEP_MS, 'no offer');
+      await pc.setRemoteDescription({ type: 'offer', sdp: theirs });
       const gathered = new Promise(resolve => {
-        setTimeout(resolve, RENEW_GATHER_MS);
-        pc.addEventListener('icecandidate', ev => { if (!ev.candidate) resolve(); else if (/ typ (srflx|relay)/.test(ev.candidate.candidate)) setTimeout(resolve, GATHER_ENOUGH_GRACE_MS); });
+        timers.push(setTimeout(resolve, RENEW_GATHER_MS));
+        pc.addEventListener('icecandidate', ev => {
+          if (!ev.candidate) resolve();
+          else if (/ typ (srflx|relay)/.test(ev.candidate.candidate)) timers.push(setTimeout(resolve, GATHER_ENOUGH_GRACE_MS));
+        });
       });
-      await step(pc.setLocalDescription(await pc.createAnswer()));
-      await step(gathered);
+      await pc.setLocalDescription(await pc.createAnswer());
+      await gathered;
       const sdp = pc.localDescription.sdp;
-      await step(rdv.send(topic, key, { t: 'renew-answer', sid, n, sdp, proof: await renewProof(renewKey, 'answer', sid, n, sdp) }));
-      await step(heard);
-      this.renewMs = Math.round(performance.now() - from);
-      this.log(`a new path after ${this.renewMs} ms`);
-      this.onlink('connected');
+      await rdv.send(topic, key, { t: 'renew-answer', sid, n, sdp, proof: await renewProof(renewKey, 'answer', sid, n, sdp) });
+      await within(done, RENEW_STEP_MS + 1000, 'no path');
+      return 'done';
     } catch (e) {
-      this.log(`no new path: ${e.message}`);
-      this._end(why || 'no new path');
+      return ['no network', 'no offer', 'over'].includes(e.message) ? e.message : 'no path';
     } finally {
-      clearTimeout(giveUp);
+      timers.forEach(clearTimeout);
       this._renewed = null;
-      this._renewing = false;
       try { rdv.close(); } catch {}
     }
+  }
+
+  // Until the browser says there is a network again, or `ms` at most.
+  _networkOr(ms) {
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(t); globalThis.removeEventListener?.('online', done); resolve(); };
+      const t = setTimeout(done, ms);
+      globalThis.addEventListener?.('online', done);
+    });
+  }
+
+  // The computer says something at least every 2 s (its status, its pongs). With nothing for QUIET_TICKS, and not a byte of
+  // picture or sound either, the path is dead: the browser takes 6 to 7 s to say so (December 2026). Ticks, not a clock: a page
+  // that was frozen hasn't been listening. Only in sight.
+  _watchSilence() {
+    let quiet = 0, flat = 0, last = 0, before = 0;
+    this._silenceTimer = setInterval(async () => {
+      if (this._renewing || this._heardAt !== last || globalThis.document?.hidden || !this.canRenew()) { quiet = flat = 0; last = this._heardAt; return; }
+      if (++quiet < QUIET_TICKS - FLAT_TICKS) return;
+      const now = await this._bytes();
+      flat = now === before ? flat + 1 : 0; // (messages late and bytes still coming: a slow link, left alone)
+      before = now;
+      if (quiet >= QUIET_TICKS && flat >= FLAT_TICKS && !this._renewing && !this.closed) this._renew('silent');
+    }, QUIET_TICK_MS);
+  }
+
+  async _bytes() {
+    let most = 0;
+    try { (await this.getStats()).forEach(r => { if (r.type === 'transport' || r.type === 'candidate-pair') most = Math.max(most, r.bytesReceived ?? 0); }); } catch { /* closed */ }
+    return most;
   }
 
   _linkState(state) {
@@ -945,6 +1022,7 @@ export class Connection {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.ackTimer);
+    clearInterval(this._silenceTimer);
     this._closedError = err;
     if (err.kind !== 'webrtc') this.takeSpare()?.close(); // (else app.js goes on with it)
     clearTimeout(this._lostTimer);

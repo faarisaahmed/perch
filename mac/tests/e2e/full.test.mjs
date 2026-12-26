@@ -417,6 +417,31 @@ test('the path dies: a new one in moments, still signed in; with the session ove
   await app.call('guestStop');
 });
 
+test('nothing comes in any more: noticed in about 3 s, and a new path as soon as there is a network; a slow link is left alone', async () => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'silence' });
+  await assertPlaying(page);
+  // No word from the computer, though bytes still trickle in: slow, not dead.
+  await page.eval(`(() => { const c = window.__conn = window.__perch.conn, d = c._dispatch.bind(c), W = window.WebSocket; let n = 0; window.__deaf = true; window.__flat = false;
+    c._dispatch = m => { if (!window.__deaf || m.t === 'renewed') d(m); };
+    const real = c.getStats.bind(c); c.getStats = async () => window.__deaf ? new Map([['T', { type: 'transport', bytesReceived: window.__flat ? n : ++n }]]) : real();
+    const r = c._renew.bind(c); c._renew = w => { if (!c._renewing) window.__renewAt ??= performance.now(); return r(w); };
+    window.WebSocket = class extends W { constructor(u, p) { super(window.__down ? 'ws://127.0.0.1:9/' : u, p); } }; })()`);
+  await sleep(4500);
+  assert.equal(await page.eval('window.__renewAt'), undefined, 'slow: left alone');
+  await page.eval('window.__flat = true; window.__down = true; window.__at = performance.now()');
+  await page.waitFor('window.__renewAt !== undefined', { what: 'the silence noticed', timeoutMs: 5000 });
+  await sleep(1200); // no network: it goes on trying
+  assert.deepEqual(await page.eval('[window.__conn._renewing, window.__conn.closed]'), [true, false]);
+  await page.eval(`window.__down = false; window.dispatchEvent(new Event('online'))`);
+  await page.waitFor('window.__conn.renewMs > 0', { what: 'a new path', timeoutMs: 8000 });
+  await page.eval('window.__deaf = false');
+  await assertPlaying(page);
+  assert.equal(await page.eval(`window.__conn === window.__perch.conn && !window.__conn.closed`), true, 'the same session');
+  assert.ok(await page.eval('window.__renewAt - window.__at') >= 2000, 'not at a cut of a second or two');
+  await app.call('guestStop');
+});
+
 test('a guest link: the page watches with no sign-in, shows it is view only, and can control nothing', async () => {
   const { link } = await app.call('guestStart', 30);
   assert.match(link, /connect\.html#guest=[A-Za-z0-9_-]+$/);

@@ -92,6 +92,7 @@ export class Session {
     this.heardAt = 0;           // when it last said something
     this.renewKey = null;       // for a new path, once signed in (shared/renew.js)
     this.renewN = 0;            // the last attempt at one
+    this.renews = false;        // its page can use one
     this.renewAnswered = false;
     this.renewFrom = 0;
     this.silent = 0;            // checks in a row with nothing from it
@@ -666,8 +667,9 @@ export class Session {
     try {
       await this.peer.renewAnswer(sdp);
     } catch (e) {
-      if (n !== this.renewN) return; // another attempt took its place meanwhile
-      throw e;
+      // (The page tries again, or signs in again. This session waits for it as for any silent viewer: _checkSilent.)
+      if (n === this.renewN) this.log?.info(`no new path: ${e.message}`);
+      return;
     }
     if (this.state !== 'ready' || n !== this.renewN) return;
     this.log?.info(`new path after ${((this.now() - this.renewFrom) / 1000).toFixed(1)} s (${this.path ?? '?'})`);
@@ -685,7 +687,7 @@ export class Session {
     this.silent = this.heard || !this.pinged ? 0 : this.silent + 1;
     this.heard = false;
     if (this.away && this.pinged) this._send({ t: 'echo' });
-    const most = this.away ? AWAY_SILENT_CHECKS : SILENT_CHECKS;
+    const most = this.renews ? RENEW_WITHIN_MS / SILENT_EVERY_MS : this.away ? AWAY_SILENT_CHECKS : SILENT_CHECKS;
     if (this.silent < most) return;
     this.log?.info(`nothing from the viewer for ${Math.round(most * SILENT_EVERY_MS / 1000)} s: taken as gone`);
     this.end('disconnected', { sendBye: false });
@@ -755,7 +757,7 @@ export class Session {
         if (Number.isFinite(msg.n) && Number.isFinite(msg.ts)) this._send({ t: 'pong', n: msg.n, ts: msg.ts });
         return;
       case 'echo': this.media.noteEcho?.(msg.n); return;
-      case 'renews': if (this.renewKey) this.peer.waitMs = RENEW_WITHIN_MS; return;
+      case 'renews': if (this.renewKey) { this.renews = true; this.peer.waitMs = RENEW_WITHIN_MS; } return;
       case 'quality':
         if (typeof msg.preset !== 'string' || !Object.hasOwn(QUALITY, msg.preset) || msg.preset === this.quality) return;
         this.quality = msg.preset;

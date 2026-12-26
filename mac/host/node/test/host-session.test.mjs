@@ -772,6 +772,10 @@ test('a viewer that draws the pointer itself gets a picture without it, and its 
   v.send({ t: 'view', edge: 1280 });
   assert.equal((await app.waitForCommand(c => c.c === 'capture' && c.on, { since })).pointer, undefined, 'in the picture unless asked');
   app.event({ e: 'pointer-shape', ...shape, png: 'AAAA' });
+  // Handled before the viewer asks for the shapes: this answer comes behind it, from the app too. (The two ways are not in step:
+  // on a slow machine the request got ahead, and the shape went out twice.)
+  v.send({ t: 'windows' });
+  await v.next(['windows']);
   since = app.commands.length;
   v.send({ t: 'view', edge: 1280, pointer: false });
   assert.equal((await app.waitForCommand(c => c.c === 'capture' && c.on, { since })).pointer, false);
