@@ -82,10 +82,12 @@ test('settings that cannot be read just now are not taken for a first run', { sk
   assert.deepEqual(b.hostId, a.hostId);
   assert.equal(b.devices.length, 1);
   // Only for a moment (an antivirus has it open): waited for.
-  // (The shell is running before the file is shut: starting one can take longer than the second it is waited for.)
-  const free = spawn('sh', ['-c', `echo up; sleep 0.3; chmod 600 "${path}"`]);
+  // (The shell is running before the file is shut: starting one can take longer than the second it is waited for. And it
+  // counts from when the file is shut: on a busy machine it had opened it again before that.)
+  const free = spawn('sh', ['-c', `echo up; read go; sleep 0.3; chmod 600 "${path}"`]);
   await new Promise(resolve => free.stdout.once('data', resolve));
   chmodSync(path, 0o000);
+  free.stdin.write('go\n');
   assert.deepEqual((await Store.open({ home, secrets: 'file' })).hostId, a.hostId);
   free.kill();
 });
