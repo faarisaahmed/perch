@@ -93,6 +93,7 @@ export class Session {
     this.renewKey = null;       // for a new path, once signed in (shared/renew.js)
     this.renewN = 0;            // the last attempt at one
     this.renews = false;        // its page can use one
+    this.pathless = false;      // over the relay: the connection is gone, the session waits for a new one
     this.renewAnswered = false;
     this.renewFrom = 0;
     this.silent = 0;            // checks in a row with nothing from it
@@ -139,14 +140,14 @@ export class Session {
     const subs = this.peerSubs = [];
     subs.push(control.stateChanged.subscribe(s => {
       if (s === 'open') this._onControlOpen().catch(e => { this.log?.error('hi failed:', e); this.end('error'); });
-      else if (s === 'closed') this.end('disconnected', { sendBye: false });
+      else if (s === 'closed') { if (this._waitsForPath()) this._pathGone(); else this.end('disconnected', { sendBye: false }); }
     }));
     subs.push(control.onMessage.subscribe(d => this._onControl(d)));
     subs.push(input.onMessage.subscribe(d => this._onInput(d, 'input')));
     subs.push(pointer.onMessage.subscribe(d => this._onInput(d, 'pointer')));
     peer.onMicRtp = rtp => this._onMic(rtp);
     const unwatch = peer.onConnectionState(s => {
-      if (s === 'failed' || s === 'closed') this.end('disconnected', { sendBye: false });
+      if (s === 'failed' || s === 'closed') { if (this._waitsForPath()) this._pathGone(); else this.end('disconnected', { sendBye: false }); }
       // A connection that stalls and comes back: logged, so drops can be told apart from a slow picture.
       else if (s === 'disconnected' && this.signedInAt) {
         this.interruptedAt = this.now();
@@ -218,6 +219,14 @@ export class Session {
   }
 
   async _onControlOpen() {
+    if (this.state === 'ready' && this.pathless) {
+      const target = this.media.bitrate.target;
+      this.pathless = false;
+      this._startMedia();
+      if (target > 0) this.media.bitrate.startFrom(Math.max(FLOOR_KBPS, Math.round(target)));
+      this._pathBack(this.renewN);
+      return;
+    }
     if (this.state !== 'connecting') return;
     this.linkedAt = this.now();
     const nonce = randomBytes(32);
@@ -499,7 +508,7 @@ export class Session {
     this.quality = info.quality;
     this._presetRates();
     this.display = info.display.id;
-    const mediaOptions = {
+    this.mediaOptions = {
       quality: this.quality,
       log: this.log,
       onKeyframe: () => this.hub.keyframe(this),
@@ -514,16 +523,15 @@ export class Session {
       },
       onSlow: (kbps, sure) => this._fitLink(kbps, sure),
     };
-    // Over the Worker relay, whole frames go over the WebSocket instead of RTP (wsrelay.mjs).
-    this.media = this.peer.createMediaSender ? this.peer.createMediaSender(mediaOptions)
-      : new MediaSender({ video: this.peer.videoSender, audio: this.peer.audioSender, ...mediaOptions });
-    if (this.peer.renewOffer) this.renewKey = toB64url(randomBytes(32));
-    this._send({ t: 'ready', name: this.store.macName, hv: this.hub.hv, ...info, ...(this.renewKey ? { renew: this.renewKey } : {}) });
+    this.media = this._makeMedia();
+    this.renewKey = toB64url(randomBytes(32));
+    this._send({ t: 'ready', name: this.store.macName, hv: this.hub.hv, ...info, renew: this.renewKey });
     this.media.start();
     if (this.earlyView && !this.guest) this._handleReady({ t: 'view', ...this.earlyView });
     // Rates are measured over each status period. A status sent early because something changed (capture started,
     // a permission, the lock) repeats the last measurement: measuring over a few milliseconds would show nonsense.
     this._timer(() => {
+      if (this.pathless) return;
       this.lastSample = this.media.sample();
       if (!this.guest && this._adjustQp(this.lastSample)) this.hub.maxQpChanged?.(this);
       // A link that can't carry this picture size at full frame rate gets a smaller picture (and the size comes back
@@ -646,6 +654,14 @@ export class Session {
   }
 
   // See SILENT_EVERY_MS and AWAY_SILENT_CHECKS.
+  // Over the Worker relay, whole frames go over the WebSocket instead of RTP (wsrelay.mjs).
+  _makeMedia() {
+    const o = { ...this.mediaOptions, quality: this.quality };
+    return this.peer.createMediaSender ? this.peer.createMediaSender(o)
+      : new MediaSender({ video: this.peer.videoSender, audio: this.peer.audioSender, ...o });
+  }
+  _startMedia() { this.media = this._makeMedia(); this.media.start(); }
+
   // --- a new path for this session (shared/renew.js; the messages come by signaling.mjs) ---
 
   // True for a message this session's own viewer made, and for each attempt only once.
@@ -671,7 +687,56 @@ export class Session {
       if (n === this.renewN) this.log?.info(`no new path: ${e.message}`);
       return;
     }
-    if (this.state !== 'ready' || n !== this.renewN) return;
+    if (this.state === 'ready' && n === this.renewN) this._pathBack(n);
+  }
+
+  // Over the Worker relay: a new room with new keys, in place of the one that closed. The proofs cover both sides' key texts, so
+  // it is the same two ends as at the sign-in.
+  async renewRelayOffer(n) {
+    this.log?.info('the viewer lost its path: making a new one by the relay');
+    this.renewFrom = this.now();
+    const ws = await this.hub.relayOffer(this);
+    if (!ws) throw new Error('no relay');
+    return { ws, proof: await renewProof(this.renewKey, 'offer', this.sid, n, ws) };
+  }
+
+  async renewRelayAnswer(n, text) {
+    const { eph } = readAnswer(text, { sid: this.sid });
+    const peer = await this.hub.relayPeer(this, await sessionKeys(this.ws.privateKey, eph, this.ws.offerText, text, 'mac'), text);
+    if (this.state !== 'ready' || n !== this.renewN) { peer.close(); return; }
+    const old = this.peer;
+    this._detach();
+    this._pathGone();
+    old.close();
+    this.peer = peer;
+    this._attach(peer); // its control channel opening goes on in _onControlOpen
+    peer.connect();
+  }
+
+  // The relay connection closed under a viewer that can make a new one: the session stays, for as long as for a silent one.
+  _waitsForPath() { return this.state === 'ready' && this.renews && this.transport === 'relay'; }
+
+  _pathGone() {
+    if (this.pathless) return;
+    this.pathless = true;
+    this.log?.info('the relay connection ended: waiting for its viewer');
+    this.media.stop();
+    this._rest();
+  }
+
+  // Nobody can be seeing the picture: the screen is captured once a second until there is a sign of the viewer.
+  _rest() {
+    if (this.resting) return;
+    this.resting = true;
+    this.hub.restChanged(this);
+  }
+  _unrest() {
+    if (!this.resting || this.away) return false;
+    this.resting = false;
+    return this.hub.restChanged(this);
+  }
+
+  _pathBack(n) {
     this.log?.info(`new path after ${((this.now() - this.renewFrom) / 1000).toFixed(1)} s (${this.path ?? '?'})`);
     this.heard = true;
     this.heardAt = this.now();
@@ -679,15 +744,16 @@ export class Session {
     this._send({ t: 'renewed', n });
     this.peer.nudge?.();
     this.sendStatus();
-    if (!this.away) { this.needKey = true; this.media?.askKeyframe('new path'); }
+    if (!this.away) { this.needKey = true; if (!this._unrest()) this.media?.askKeyframe('new path'); }
   }
 
   _checkSilent() {
     if (this.state !== 'ready') return;
-    this.silent = this.heard || !this.pinged ? 0 : this.silent + 1;
+    this.silent = this.heard || !(this.pinged || this.pathless) ? 0 : this.silent + 1;
     this.heard = false;
     if (this.away && this.pinged) this._send({ t: 'echo' });
     const most = this.renews ? RENEW_WITHIN_MS / SILENT_EVERY_MS : this.away ? AWAY_SILENT_CHECKS : SILENT_CHECKS;
+    if (this.silent && this.renews) this._rest();
     if (this.silent < most) return;
     this.log?.info(`nothing from the viewer for ${Math.round(most * SILENT_EVERY_MS / 1000)} s: taken as gone`);
     this.end('disconnected', { sendBye: false });
@@ -748,7 +814,7 @@ export class Session {
     const quiet = this._quiet();
     this.heard = true;
     this.heardAt = this.now();
-    if (quiet) { this.peer.nudge?.(); this._timer(() => this.sendStatus(), 50); }
+    if (quiet) { this.peer.nudge?.(); this._unrest(); this._timer(() => this.sendStatus(), 50); }
     if (msg.t === 'ping') this.pinged = true;
     // A guest may only keep the connection alive and ask for a fresh picture; everything else is the owner's.
     if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe' && msg.t !== 'away' && msg.t !== 'renews') return;
@@ -757,7 +823,7 @@ export class Session {
         if (Number.isFinite(msg.n) && Number.isFinite(msg.ts)) this._send({ t: 'pong', n: msg.n, ts: msg.ts });
         return;
       case 'echo': this.media.noteEcho?.(msg.n); return;
-      case 'renews': if (this.renewKey) { this.renews = true; this.peer.waitMs = RENEW_WITHIN_MS; } return;
+      case 'renews': if (this.renewKey) { this.renews = true; if (this.transport !== 'relay') this.peer.waitMs = RENEW_WITHIN_MS; } return;
       case 'quality':
         if (typeof msg.preset !== 'string' || !Object.hasOwn(QUALITY, msg.preset) || msg.preset === this.quality) return;
         this.quality = msg.preset;

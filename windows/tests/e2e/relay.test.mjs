@@ -182,6 +182,16 @@ test('pairing over the relay: the PC on screen with sound, and input reaching th
   assert.equal(await page.eval(`window.__roost.conn.media.soundPaused`), true);
   await assertInputReachesMac(page);
   await page.waitFor(`window.__roost.conn.media.audio.ac.state === 'running'`, { what: 'the sound started by the click' });
+  // The relay connection drops: a new room, the same session, no signing in. Then one that goes silent without closing.
+  for (const [what, how] of [['closed', 'relaySocket.close()'], ['silent', 'relaySocket.onmessage = null']]) {
+    await page.eval(`(() => { const c = window.__conn = window.__roost.conn; c.renewMs = 0; window.__at = performance.now(); c.${how}; })()`);
+    await page.waitFor('window.__conn.renewMs > 0', { what: `a new path (${what})`, timeoutMs: 12000 });
+    console.log(`# relay ${what}: a new room ${await page.eval('Math.round(performance.now() - window.__at)')} ms later, ${await page.eval('window.__conn.renewMs')} ms after it was noticed`);
+    await assertPlaying(page);
+    assert.equal(await page.eval(`window.__conn === window.__roost.conn && !window.__conn.closed`), true, 'the same session');
+    await assertInputReachesMac(page);
+  }
+  assert.equal((app.log.match(/new path after [\d.]+ s \(worker\)/g) ?? []).length, 2);
   const st = await app.call('state');
   assert.equal(st.session?.route, 'pair');
   assert.equal(st.session?.transport, 'relay', 'the Mac used the relay');

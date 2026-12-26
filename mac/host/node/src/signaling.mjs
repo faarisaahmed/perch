@@ -274,14 +274,18 @@ export class Signaling {
       this.lastRenewNo = t;
       return this._reply(where, msg.sid, { t: 'renew-no' });
     }
-    if (!ask && (typeof msg.sdp !== 'string' || msg.sdp.length > MAX_SDP_BYTES || !msg.sdp.startsWith('v=0'))) return this._drop('bad renewal');
-    if (!await session.renewFits(ask ? 'ask' : 'answer', { n: msg.n, proof: msg.proof, sdp: ask ? '' : msg.sdp })) return this._drop('renewal without a proof that fits');
+    // By the Worker relay (`relay: 1` in the question, `ws` in the answer), or directly.
+    const relay = ask ? msg.relay === 1 : typeof msg.ws === 'string';
+    const text = ask ? '' : relay ? msg.ws : msg.sdp;
+    if (!ask && (typeof text !== 'string' || text.length > (relay ? MAX_RELAY_TEXT : MAX_SDP_BYTES) || !relay && !text.startsWith('v=0'))) return this._drop('bad renewal');
+    if (relay !== (session.transport === 'relay')) return this._drop('renewal by the other way');
+    if (!await session.renewFits(ask ? 'ask' : 'answer', { n: msg.n, proof: msg.proof, sdp: text })) return this._drop('renewal without a proof that fits');
     try {
-      if (ask) await this._reply(where, msg.sid, { t: 'renew-offer', n: msg.n, ...await session.renewOffer(msg.n) });
+      if (ask) await this._reply(where, msg.sid, { t: 'renew-offer', n: msg.n, ...await (relay ? session.renewRelayOffer(msg.n) : session.renewOffer(msg.n)) });
+      else if (relay) await session.renewRelayAnswer(msg.n, msg.ws);
       else await session.renewAnswer(msg.n, msg.sdp);
     } catch (e) {
-      this.log?.warn(`no new path: ${e.message}`);
-      session.end('disconnected', { sendBye: false });
+      this.log?.warn(`no new path: ${e.message}`); // (it may ask again; if not, the session ends as any silent one)
     }
   }
 

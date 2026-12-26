@@ -520,19 +520,18 @@ export class Connection {
   // and the session keys, and readies the channels. The answer text becomes answerSdp: the binding is made over the
   // relay texts, exactly as sent and received.
   async _answerRelay() {
-    let offer, keys;
+    let keys;
     try {
-      offer = await readOffer(this.relayOffer, { sid: this.sid, pin: this.pin, allowLocal: this.allowLocalRelay });
-      const { privateKey, pub } = await newEcdh();
-      this.answerSdp = makeAnswer({ sid: this.sid, eph: pub });
-      keys = await sessionKeys(privateKey, offer.eph, this.relayOffer, this.answerSdp, 'viewer');
+      const side = await this._relaySide(this.relayOffer);
+      this.answerSdp = side.answer;
+      this.relayUrl = side.url;
+      keys = side.keys;
     } catch (e) {
       throw this._fail(new PerchError('webrtc', { message: `relay: ${e.message}` }));
     }
     this._check();
     this.via = 'relay';
     this.offerSdp = this.relayOffer;
-    this.relayUrl = roomUrl(offer.url, offer.room, 'viewer');
     // One-tap sign-in is tied to a WebRTC certificate, and the relay has no microphone line: neither is offered here.
     this.caps = (this.caps ?? []).filter(c => c !== 'quick' && c !== 'mic');
     this.media = new RelayMedia({ log: this.log, onKeyframeNeeded: () => { if (this.live) this.send({ t: 'keyframe' }); },
@@ -544,9 +543,15 @@ export class Connection {
       byType[type] = ch;
       this._adoptChannel(ch);
     }
+    this._relayByType = byType;
+    this._useRelayKeys(keys);
+  }
+
+  _useRelayKeys(keys) {
+    const byType = this._relayByType;
     this.relayCipher = new RelayCipher({
       keys,
-      out: bytes => { try { this.relaySocket?.send(bytes); } catch {} },
+      out: bytes => { try { if (this.relaySocket?.readyState === 1) this.relaySocket.send(bytes); } catch {} },
       deliver: (type, payload) => {
         if (type === RELAY_T.VIDEO) {
           const v = readVideo(payload);
@@ -624,7 +629,7 @@ export class Connection {
       ws.binaryType = 'arraybuffer';
     }
     this._relayGiveUp = setTimeout(() => {
-      if (!this.relayPeer) this._shutdown(new PerchError('webrtc', { message: 'relay: the Mac never arrived' }));
+      if (!this.relayPeer && !this.live) this._shutdown(new PerchError('webrtc', { message: 'relay: the Mac never arrived' }));
     }, RELAY_PEER_TIMEOUT_MS);
     ws.onmessage = ev => {
       if (typeof ev.data === 'string') {
@@ -633,16 +638,19 @@ export class Connection {
           this.relayPeer = true;
           clearTimeout(this._relayGiveUp);
           for (const ch of Object.values(this.channels)) ch.readyState = 'open';
-          this._relayPing = setInterval(() => { try { ws.send('ping'); } catch {} }, RELAY_PING_MS);
+          this._relayPing = setInterval(() => { try { if (ws.readyState === 1) ws.send('ping'); } catch {} }, RELAY_PING_MS);
           this.onlink('connected');
         }
         return;
       }
+      this._relayBytes = (this._relayBytes ?? 0) + ev.data.byteLength;
       this.relayCipher.open(new Uint8Array(ev.data));
     };
     ws.onclose = () => {
       if (this.closed) return;
       for (const ch of Object.values(this.channels)) ch.readyState = 'closed';
+      if (this._renewing) return;
+      if (this.canRenew()) { this._renew('relay closed'); return; }
       this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc'));
     };
     ws.onerror = () => {}; // onclose follows
@@ -662,7 +670,7 @@ export class Connection {
         const ok = await new Promise(resolve => {
           const t = setTimeout(() => resolve(false), 2000);
           listen(() => { clearTimeout(t); resolve(true); });
-          try { ws.send('ping'); } catch { clearTimeout(t); resolve(false); }
+          try { if (ws.readyState > 1) throw new Error('closed'); ws.send('ping'); } catch { clearTimeout(t); resolve(false); }
         });
         if (ok) took.push(performance.now() - from);
         await new Promise(r => setTimeout(r, gapMs));
@@ -795,7 +803,7 @@ export class Connection {
     if (!this.near) look(this.deadBefore ? NO_REPLY_AGAIN_MS : NO_REPLY_MS, stats => noReplyYet(stats) === true);
   }
 
-  canRenew() { return this.live && !!this.renewKey && !!this.pc && this.via !== 'relay'; }
+  canRenew() { return this.live && !!this.renewKey && (!!this.pc || this.via === 'relay'); }
 
   // A new path for this connection, tried until there is one: with no network at all for up to RENEW_FOR_MS. Given up sooner when
   // the computer says the session is over, or twice doesn't answer or can't be reached directly from here: then the usual
@@ -840,7 +848,7 @@ export class Connection {
     const before = await this._bytes();
     while (!run.over && !this.closed) {
       await sleep(200);
-      if (!run.asked && this.pc?.connectionState === 'connected' && await this._bytes() > before && !run.asked && !run.over) {
+      if (!run.asked && (this.via === 'relay' ? this.relaySocket?.readyState === 1 : this.pc?.connectionState === 'connected') && await this._bytes() > before && !run.asked && !run.over) {
         run.over = true;
         return 'revived';
       }
@@ -849,7 +857,7 @@ export class Connection {
   }
 
   async _renewOnce(run) {
-    const { pc, sid, renewKey } = this, { topic, key } = this._meeting;
+    const { pc, sid, renewKey } = this, { topic, key } = this._meeting, relay = this.via === 'relay';
     const rdv = new Rendezvous({ brokers: this.brokers, log: this.log }), timers = [];
     const within = (p, ms, what) => Promise.race([p, this.failed, new Promise((_, reject) => { timers.push(setTimeout(() => reject(new Error(what)), ms)); })]);
     try {
@@ -860,14 +868,25 @@ export class Connection {
       const offer = new Promise((resolve, reject) => {
         rdv.listen(replyTopic(topic, sid), key, async m => {
           if (m.t === 'renew-no' && m.sid === sid) reject(new Error('over'));
-          if (m.t === 'renew-offer' && m.sid === sid && m.n === n && typeof m.sdp === 'string'
-            && await renewProofFits(m.proof, renewKey, 'offer', sid, n, m.sdp)) resolve(m.sdp);
+          const text = relay ? m.ws : m.sdp;
+          if (m.t === 'renew-offer' && m.sid === sid && m.n === n && typeof text === 'string'
+            && await renewProofFits(m.proof, renewKey, 'offer', sid, n, text)) resolve(text);
         }).catch(() => {});
       });
       offer.catch(() => {});
       run.asked = true;
-      await rdv.send(topic, key, { t: 'renew', sid, n, proof: await renewProof(renewKey, 'ask', sid, n) }, { lateMs: RENEW_STEP_MS });
+      await rdv.send(topic, key, { t: 'renew', sid, n, ...(relay ? { relay: 1 } : {}), proof: await renewProof(renewKey, 'ask', sid, n) }, { lateMs: RENEW_STEP_MS });
       const theirs = await within(offer, RENEW_STEP_MS, 'no offer');
+      if (relay) {
+        const { answer, keys, url } = await this._relaySide(theirs);
+        await rdv.send(topic, key, { t: 'renew-answer', sid, n, ws: answer, proof: await renewProof(renewKey, 'answer', sid, n, answer) });
+        this._leaveRelay();
+        this.relayUrl = url;
+        this._useRelayKeys(keys);
+        this._openRelaySocket();
+        await within(done, RENEW_STEP_MS + 1000, 'no path');
+        return 'done';
+      }
       await pc.setRemoteDescription({ type: 'offer', sdp: theirs });
       const gathered = new Promise(resolve => {
         timers.push(setTimeout(resolve, RENEW_GATHER_MS));
@@ -889,6 +908,26 @@ export class Connection {
       this._renewed = null;
       try { rdv.close(); } catch {}
     }
+  }
+
+  // This page's side of a relay offer: fresh keys, and the room to go to.
+  async _relaySide(offerText) {
+    const offer = await readOffer(offerText, { sid: this.sid, pin: this.pin, allowLocal: this.allowLocalRelay });
+    const { privateKey, pub } = await newEcdh();
+    const answer = makeAnswer({ sid: this.sid, eph: pub });
+    return { answer, keys: await sessionKeys(privateKey, offer.eph, offerText, answer, 'viewer'), url: roomUrl(offer.url, offer.room, 'viewer') };
+  }
+
+  // The old room, before going to a new one. The picture and the sound (RelayMedia) stay, and go on with the next keyframe.
+  _leaveRelay() {
+    clearTimeout(this._relayGiveUp);
+    clearInterval(this._relayPing);
+    clearTimeout(this.ackTimer);
+    this.ackTimer = this.ackPts = null;
+    this.relayPeer = false;
+    const ws = this.relaySocket;
+    if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch {} }
+    this.relaySocket = null;
   }
 
   // Until the browser says there is a network again, or `ms` at most.
@@ -916,6 +955,7 @@ export class Connection {
   }
 
   async _bytes() {
+    if (this.via === 'relay') return this._relayBytes ?? 0;
     let most = 0;
     try { (await this.getStats()).forEach(r => { if (r.type === 'transport' || r.type === 'candidate-pair') most = Math.max(most, r.bytesReceived ?? 0); }); } catch { /* closed */ }
     return most;

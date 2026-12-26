@@ -1668,6 +1668,7 @@ test('a new path is only for the viewer that is signed in: wrong proofs, old one
   assert.equal(await v.renew({ secret: wrong, waitMs: 700 }), null, 'another secret');
   assert.equal(await v.renew({ n: 0, waitMs: 700 }), null, 'not after the last attempt');
   assert.equal(await v.renew({ n: '1', waitMs: 700 }), null, 'not a number');
+  assert.equal(await v.renew({ relay: true, waitMs: 700 }), null, 'by the relay, for a direct connection');
   assert.equal((await v.renew({ sid: 'B'.repeat(22), waitMs: 2000 }))?.t, 'renew-no', 'no such session: said at once');
   assert.doesNotMatch(ctx.app.log, /making a new one/);
   const f0 = v.media.frames;
@@ -1785,6 +1786,15 @@ test('the capture slows down only when every viewer is out of sight, and speeds 
   hub.captureOn = false;
   set(owner, true); set(guest, true);
   assert.deepEqual(sent, [true, false], 'nothing is captured');
+});
+
+test('a relay connection that closed before the first ping: waited for three minutes, not for ever', () => {
+  const ended = [];
+  const s = { state: 'ready', renews: true, pathless: true, pinged: false, heard: true, silent: 0, now: () => 0, _rest() {}, _send() {}, end: why => ended.push(why) };
+  for (let i = 0; i < 18; i++) Session.prototype._checkSilent.call(s);
+  assert.deepEqual(ended, []);
+  Session.prototype._checkSilent.call(s);
+  assert.deepEqual(ended, ['disconnected']);
 });
 
 test('a viewer silent for a minute is taken as gone; not one out of sight, nor one that never pinged', async () => {

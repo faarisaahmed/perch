@@ -120,14 +120,14 @@ export class SoftViewer {
 
   // A new path for this connection, as the website asks for it (shared/renew.js). Resolves to what came back: the offer it
   // then answered, a refusal, or null after `waitMs`. `secret`, `n`, `sid`: to try wrong ones.
-  async renew({ n = 1, secret = this.ready?.renew, sid = this.sid, waitMs = 4000, answerProof = null } = {}) {
+  async renew({ n = 1, secret = this.ready?.renew, sid = this.sid, waitMs = 4000, answerProof = null, relay = false } = {}) {
     const { topic, key } = this.meeting, rv = new Rendezvous({ brokers: this.brokers });
     try {
       await rv.start(5000);
       let got;
       const reply = new Promise(r => { got = r; });
       await rv.listen(replyTopic(topic, sid), key, m => { if (m.t === 'renew-offer' || m.t === 'renew-no') got(m); });
-      await rv.send(topic, key, { t: 'renew', sid, n, proof: await renewProof(secret, 'ask', sid, n) });
+      await rv.send(topic, key, { t: 'renew', sid, n, ...(relay ? { relay: 1 } : {}), proof: await renewProof(secret, 'ask', sid, n) });
       const m = await Promise.race([reply, new Promise(r => setTimeout(r, waitMs, null))]);
       if (m?.t !== 'renew-offer') return m;
       if (!await renewProofFits(m.proof, secret, 'offer', sid, n, m.sdp)) throw new Error('the offer has no proof that fits');
