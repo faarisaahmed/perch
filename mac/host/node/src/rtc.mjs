@@ -155,23 +155,55 @@ export function fixFeedbackRouting(router) {
   router.__perchFeedbackRouting = true;
 }
 
-// And per connection: a message lost on the way goes again after 1 s at the earliest in werift 0.25.0 (3 s for the first ones),
-// and everything after it waits. In 10 of about 170 connections on a link with 6 to 9 ms of delay Chrome never took the first message ("hi"),
-// sent within half a millisecond of three other packets, and the sign-in stood still for that second (December 2026,
-// every datagram followed to the socket). So: the usual round trip and the time a browser may hold an answer back (200 ms in
-// Chrome), and a little. No answer again: twice as long, up to the second it was, so a link that got slower than that is
-// not sent everything twice for good (an answer to something sent twice says nothing about the round trip).
-const ANSWER_HELD_S = 0.25, RETRY_FIRST_S = 1, RETRY_MOST_S = 1, SETUP_MOST_S = 3;
-export function retrySooner(sctp) {
-  for (const f of ['updateRto', 'timer1Expired', 'timer3Expired']) if (typeof sctp?.[f] !== 'function') throw new Error(`werift changed: ${f} is missing`);
+// And per connection: werift 0.25.0 numbers the last message of the encryption handshake like those before it (8, in all 122
+// handshakes with Chrome traced), though it is the first under the new keys, and then counts from 1 again: the eighth message after that had a
+// number used already, and the browser throws it away as a repeat, as it must (RFC 6347, 4.1.2.6). So every connection lost one,
+// often an answer nobody missed, sometimes the "hi" or the sign-in's reply everything waited for (December 2026: of 116
+// connections traced number 8 was lost 5 times of the 5 it carried a message of ours, no other ever). The cipher's nonce is made of that
+// number too, and must never come twice. So: on from that last message's own number, and no further. (From 1000 on, a browser
+// that had lost that message took nothing of what was sent again: more than 64 behind the newest is too old, and it never connected.)
+export function numberOnce(dtls) {
+  if (typeof dtls?.onStateChange?.subscribe !== 'function') throw new Error('werift changed: no word of the encryption being up');
+  // (Announced before anything is sent under the new keys but that last message.)
+  dtls.onStateChange.subscribe(state => {
+    if (state !== 'connected') return;
+    const context = dtls.dtls?.dtls;
+    if (!Number.isInteger(context?.recordSequenceNumber)) throw new Error('werift changed: no record numbers');
+    const last = context.lastMessage?.at?.(-1); // type 22, a handshake message; version; epoch 1; number
+    if (!Buffer.isBuffer(last) || last[0] !== 22 || last.readUInt16BE(3) !== 1) throw new Error('werift changed: the last handshake message is not where it was');
+    context.recordSequenceNumber = Math.max(context.recordSequenceNumber, last.readUIntBE(5, 6));
+  });
+}
+
+// And per connection: a message lost on the way goes again after 1 s at the earliest in werift (3 s for the first ones), and
+// everything after it waits. So: the usual round trip and the time a browser may hold an answer back (200 ms in Chrome),
+// and a little. No answer again: twice as long, up to the second it was, so a link that got slower than that is not sent
+// everything twice for good (an answer to something sent twice says nothing about the round trip).
+// Setting up takes two messages of this side and then the channels' openings, and the browser's own try is not taken by
+// werift: with 5% lost, one connection in four stood still for a second or more there. So those two go again after 0.4 s,
+// or the round trip ICE measured and a little, whichever is longer, then ever later; and the time they took, a round trip
+// at least, is the first measure for what follows.
+const ANSWER_HELD_S = 0.25, SETUP_FIRST_S = 0.4, RETRY_MOST_S = 1, SETUP_MOST_S = 3;
+export function retrySooner(sctp, roundTrip = () => undefined) {
+  for (const f of ['start', 'updateRto', 'timer1Expired', 'timer3Expired']) if (typeof sctp?.[f] !== 'function') throw new Error(`werift changed: ${f} is missing`);
   if (sctp.__perchRetry) return;
-  const { updateRto, timer1Expired, timer3Expired } = sctp;
-  sctp.rto = RETRY_FIRST_S;
+  const { start, updateRto, timer1Expired, timer3Expired } = sctp;
+  let from = null;
+  sctp.rto = SETUP_FIRST_S;
+  sctp.start = function (...a) {
+    from ??= performance.now();
+    const s = roundTrip();
+    if (s > 0) sctp.rto = Math.min(SETUP_MOST_S, Math.max(SETUP_FIRST_S, 1.5 * s + 0.1));
+    return start.apply(this, a);
+  };
+  sctp.stateChanged.connected.subscribe(() => {
+    if (!sctp.srtt) sctp.rto = Math.min(RETRY_MOST_S, (from === null ? RETRY_MOST_S : (performance.now() - from) / 1000) + ANSWER_HELD_S);
+  });
   sctp.updateRto = function (r) {
     updateRto.call(this, r);
     this.rto = Math.min(60, this.srtt + Math.max(ANSWER_HELD_S, 4 * this.rttvar));
   };
-  // (Setting up gives up after nine: with the waits growing that is still over 20 s, as it was.)
+  // (Setting up gives up after nine: with the waits growing that is 17 s.)
   sctp.timer1Expired = () => { sctp.rto = Math.max(sctp.rto, Math.min(SETUP_MOST_S, sctp.rto * 1.5)); timer1Expired(); };
   sctp.timer3Expired = () => { sctp.rto = Math.max(sctp.rto, Math.min(RETRY_MOST_S, sctp.rto * 2)); timer3Expired(); };
   sctp.__perchRetry = true;
@@ -293,7 +325,8 @@ export class HostPeer {
       // Pointer moves only: a late move is worthless, so never retransmit and never hold others up.
       pointer: this.pc.createDataChannel(POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 }),
     };
-    retrySooner(this.pc.sctpTransport?.sctp);
+    numberOnce(this.pc.dtlsTransports?.[0]);
+    retrySooner(this.pc.sctpTransport?.sctp, () => this.pc.iceTransports?.[0]?.connection?.nominated?.rtt);
     openAtOnce(this.pc.sctpTransport, Object.values(this.channels));
     this.offerSdp = null;
     this.answerSdp = null;

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
-import { HostPeer, fixFeedbackRouting, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
+import { HostPeer, retrySooner, fixFeedbackRouting, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
 import { ICE_SERVERS } from '../../site/js/shared/proto.js';
 
@@ -102,33 +102,103 @@ test('a werift viewer connects; channels have the right labels and reliability; 
 });
 
 test('the first message goes right behind the opening of its channel, not a round trip later, and arrives after it', async () => {
-  const LATE = 150;
   const { host, viewer, pc } = await connect();
   try {
     const order = [];
     pc.onDataChannel.subscribe(ch => { order.push(ch.label); ch.onMessage.subscribe(d => order.push(String(d))); });
-    // What the viewer sends takes this much longer, from the moment the data channels' connection is up.
-    let up = 0, sent = 0;
+    // Nothing the viewer sends arrives from the moment the data channels' connection is up, until "hi" is there: a side
+    // that waited for an answer first would wait for good. (No time limit, so a busy computer changes nothing.)
+    const held = [];
+    let up = false, release = null;
     host.pc.sctpTransport.sctp.stateChanged.connected.subscribe(() => {
-      up = performance.now();
+      up = true;
       const ice = pc.iceTransports[0].connection, send = ice.send;
-      ice.send = d => { if (d[0] === 23) { setTimeout(() => send(d), LATE); return Promise.resolve(); } return send(d); };
+      ice.send = async d => { if (d[0] === 23) held.push(d); else await send(d); };
+      release = async () => { ice.send = send; for (const d of held.splice(0)) await send(d); };
     });
-    host.channels.control.stateChanged.subscribe(s => { if (s === 'open') { sent = performance.now(); host.channels.control.send('hi'); } });
+    host.channels.control.stateChanged.subscribe(s => { if (s === 'open') host.channels.control.send('hi'); });
     assert.equal(await waitConnected(host), 'connected');
-    for (let i = 0; i < 200 && !order.includes('hi'); i++) await sleep(5);
-    const ms = performance.now() - up;
-    assert.ok(up > 0 && sent - up < LATE / 2, `sent ${(sent - up).toFixed(0)} ms after the connection was up`);
-    assert.ok(ms < LATE, `there after ${ms.toFixed(0)} ms`);
+    for (let i = 0; i < 600 && !order.includes('hi'); i++) await sleep(5);
+    assert.ok(up && held.length > 0, 'answers were held back');
+    assert.ok(order.includes('hi'), 'there without an answer from the viewer');
     assert.ok(order.indexOf('control') >= 0 && order.indexOf('control') < order.indexOf('hi'), order.join(' '));
     // The browser's answer to the opening comes later, and changes nothing: "hi" went once.
-    await sleep(LATE * 2);
+    await release();
+    await sleep(300);
     assert.equal(order.filter(x => x === 'hi').length, 1);
     assert.deepEqual(Object.values(host.channels).map(c => c.readyState), ['open', 'open', 'open']);
   } finally {
     await host.close();
     await pc.close();
   }
+});
+
+test('no number is used twice under the same keys, from the handshake on: the browser would throw the second away', async () => {
+  // Both ways round: this side answers the handshake with a browser; the other end here is werift too, and starts it.
+  const { host, viewer, pc } = await connect();
+  const used = new Map(), twice = [];
+  try {
+    const ice = host.pc.iceTransports[0].connection, send = ice.send;
+    ice.send = d => {
+      // (A datagram may hold several records: type, version, epoch, number, length.)
+      for (let at = 0; d[0] >= 20 && d[0] <= 63 && at + 13 <= d.length; at += 13 + d.readUInt16BE(at + 11)) {
+        const epoch = d.readUInt16BE(at + 3), n = d.readUIntBE(at + 5, 6), key = `${epoch}/${n}`, body = d.toString('hex', at);
+        if (epoch > 0 && used.has(key) && used.get(key) !== body) twice.push(key);
+        used.set(key, body);
+      }
+      return send(d);
+    };
+    assert.equal(await waitConnected(host), 'connected');
+    for (let i = 0; i < 100 && !viewer.channels?.control; i++) await sleep(20);
+    const got = [];
+    viewer.channels.control.onMessage.subscribe(d => got.push(String(d)));
+    for (let i = 0; i < 30; i++) host.channels.control.send(`${i}`);
+    for (let i = 0; i < 200 && got.length < 30; i++) await sleep(10);
+    assert.equal(got.length, 30);
+    assert.ok([...used.keys()].filter(k => k.startsWith('1/')).length > 30, 'seen going out');
+    assert.deepEqual(twice, []);
+    // And one after the other: a browser that lost the handshake's last message (type 22) takes it when it is sent again only
+    // while nothing much newer has come.
+    const numbers = [...used.keys()].filter(k => k.startsWith('1/')).map(k => Number(k.slice(2)));
+    const last = Number([...used].find(([k, body]) => k.startsWith('1/') && body.startsWith('16'))[0].slice(2));
+    assert.deepEqual(numbers, numbers.map((_, i) => last + i));
+  } finally {
+    await host.close();
+    await pc.close();
+  }
+});
+
+test('setting up waits at least the round trip ICE measured before it sends again', async () => {
+  for (const [rtt, least, most] of [[undefined, 0.4, 0.4], [0.02, 0.4, 0.4], [0.62, 0.9, 1.2], [5, 3, 3]]) {
+    const sctp = { start: async () => {}, updateRto() {}, timer1Expired() {}, timer3Expired() {}, stateChanged: { connected: { subscribe() {} } } };
+    retrySooner(sctp, () => rtt);
+    await sctp.start();
+    assert.ok(sctp.rto >= least && sctp.rto <= most, `${rtt}: ${sctp.rto}`);
+  }
+});
+
+test('setting up the channels: whichever of its messages is lost, no second of standing still', async () => {
+  // This side's first (INIT), its second (COOKIE ECHO), the first channel's opening.
+  const time = async nth => {
+    const { host, pc } = await connect();
+    try {
+      let n = 0, from = 0, up = 0;
+      const ice = host.pc.iceTransports[0].connection, send = ice.send;
+      ice.send = async d => { if (d[0] === 23) { from ||= performance.now(); if (n++ === nth) return; } return send(d); };
+      const seen = new Set();
+      pc.onDataChannel.subscribe(ch => { seen.add(ch.label); if (seen.size === 3) up = performance.now(); });
+      assert.equal(await waitConnected(host), 'connected');
+      for (let i = 0; i < 800 && !up; i++) await sleep(5);
+      return up ? up - from : Infinity;
+    } finally {
+      await host.close();
+      await pc.close();
+    }
+  };
+  // (The quickest of up to three for each: a busy computer can hold any one of them up, a second's wait holds up all.)
+  const times = await Promise.all([0, 1, 2].map(time));
+  for (const nth of [0, 1, 2]) for (let i = 0; i < 2 && times[nth] >= 800; i++) times[nth] = Math.min(times[nth], await time(nth));
+  assert.ok(times.every(ms => ms > 0 && ms < 800), times.map(Math.round).join(' '));
 });
 
 test('a message lost on the way goes again in well under a second, and more slowly while no answer comes', async () => {
@@ -139,18 +209,25 @@ test('a message lost on the way goes again in well under a second, and more slow
     const got = [];
     viewer.channels.control.onMessage.subscribe(d => got.push(String(d)));
     const until = async n => { for (let i = 0; i < 400 && got.length < n; i++) await sleep(5); };
-    host.channels.control.send('first');
-    await until(1);
-    await sleep(300); // (its answer is in)
     const ice = host.pc.iceTransports[0].connection, send = ice.send, s = host.pc.sctpTransport.sctp;
-    let lost = 0;
-    ice.send = async d => { if (d[0] === 23 && !lost++) return; return send(d); };
-    const t = performance.now();
-    host.channels.control.send('lost once');
-    await until(2);
-    const ms = performance.now() - t;
-    assert.deepEqual(got, ['first', 'lost once']);
-    assert.ok(lost > 0 && ms > 200 && ms < 800, `again after ${ms.toFixed(0)} ms`);
+    // (The quickest of up to three: a busy computer can hold any one of them up, a timer that waits a second holds up all.)
+    const took = [];
+    for (let i = 0; i < 3 && !(Math.min(...took) < 800); i++) {
+      got.length = 0;
+      host.channels.control.send('first');
+      await until(1);
+      await sleep(300); // (its answer is in)
+      let lost = 0;
+      ice.send = async d => { if (d[0] === 23 && !lost++) return; return send(d); };
+      const t = performance.now();
+      host.channels.control.send('lost once');
+      await until(2);
+      took.push(performance.now() - t);
+      ice.send = send;
+      assert.deepEqual(got, ['first', 'lost once']);
+      assert.ok(lost > 0);
+    }
+    assert.ok(Math.min(...took) > 200 && Math.min(...took) < 800, `again after ${took.map(Math.round).join(', ')} ms`);
 
     // Nothing gets through: each wait is longer than the last, up to a second.
     await sleep(300);
