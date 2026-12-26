@@ -1634,6 +1634,63 @@ test('a connection that ends before anyone signs in says so in the log', async (
   assert.ok(!/never connected/.test(ctx.app.log));
 });
 
+test('a signed-in viewer whose path died gets a new one, and stays signed in', async (t) => {
+  const ctx = await pairedHost(t);
+  const { v, end } = await passkey(t, ctx);
+  assert.match(end.renew, /^[\w-]{43}$/, 'a secret for it, after the sign-in');
+  await v.waitForMedia(m => m.keyframes >= 1 && m.frames >= 5);
+  v.send({ t: 'renews' });
+  const ufrag = sdp => /a=ice-ufrag:(\S+)/.exec(sdp)[1], print = sdp => /a=fingerprint:(.+)/.exec(sdp)[1];
+  const m = await v.renew();
+  assert.equal(m?.t, 'renew-offer');
+  assert.notEqual(ufrag(m.sdp), ufrag(v.offerSdp), 'a new path');
+  assert.equal(print(m.sdp), print(v.offerSdp), 'the same encryption');
+  await ctx.app.waitForLog(/new path after [\d.]+ s/);
+  const f0 = v.media.frames, k0 = v.media.keyframes;
+  await v.waitForMedia(x => x.frames >= f0 + 5 && x.keyframes > k0);
+  v.send({ t: 'ping', n: 77, ts: 1 });
+  await sleep(300);
+  assert.ok(v.all.some(x => x.t === 'pong' && x.n === 77), 'messages both ways');
+  assert.equal((await v.renew({ n: 2 }))?.t, 'renew-offer', 'and again, should it die again');
+  await ctx.app.waitForLog(/new path after [\d.]+ s[\s\S]*new path after/);
+  assert.ok(!ctx.app.log.includes(`[session ${v.sid.slice(0, 6)}] session ended`), 'still the same session');
+});
+
+test('a new path is only for the viewer that is signed in: wrong proofs, old ones and other sessions get nowhere', async (t) => {
+  const ctx = await pairedHost(t);
+  const { v } = await passkey(t, ctx);
+  await v.waitForMedia(m => m.keyframes >= 1 && m.frames >= 5);
+  const wrong = 'A'.repeat(43);
+  assert.equal(await v.renew({ secret: wrong, waitMs: 700 }), null, 'another secret');
+  assert.equal(await v.renew({ n: 0, waitMs: 700 }), null, 'not after the last attempt');
+  assert.equal(await v.renew({ n: '1', waitMs: 700 }), null, 'not a number');
+  assert.equal((await v.renew({ sid: 'B'.repeat(22), waitMs: 2000 }))?.t, 'renew-no', 'no such session: said at once');
+  assert.doesNotMatch(ctx.app.log, /making a new one/);
+  const f0 = v.media.frames;
+  await v.waitForMedia(m => m.frames >= f0 + 5);
+  assert.equal((await v.renew({ n: 1 }))?.t, 'renew-offer');
+  await ctx.app.waitForLog(/new path after/);
+  assert.equal(await v.renew({ n: 1, waitMs: 700 }), null, 'the same one played again');
+  assert.ok(!ctx.app.log.includes(`[session ${v.sid.slice(0, 6)}] session ended`), 'still the same session');
+});
+
+test('a silent viewer is waited for only if it can renew its path, and not for ever', async () => {
+  const { applyWeriftPatches } = await import('../src/rtc.mjs');
+  const { Connection } = await import('werift');
+  applyWeriftPatches();
+  const told = [], make = ms => ({ state: 'connected', nominated: { responsesReceived: 3 }, consentFresh: true, asked: 0,
+    __waitMs: ms === null ? undefined : () => ms, queryConsent() { this.asked++; this.consentFresh = true; }, stateChanged: { execute: s => told.push(s) } });
+  const fail = c => Connection.prototype.setState.call(c, 'failed');
+  const old = make(null); fail(old);
+  assert.deepEqual([old.state, told.length], ['failed', 1], 'as before');
+  const c = make(60); fail(c);
+  assert.deepEqual([c.state, c.consentFresh, c.asked, told.length], ['connected', false, 1, 1], 'asked on, nothing else sent');
+  await sleep(80); fail(c);
+  assert.deepEqual([c.state, told.length], ['failed', 2], 'long enough');
+  const back = make(60); fail(back); await sleep(80); back.nominated.responsesReceived++; fail(back);
+  assert.equal(back.state, 'connected', 'it had answered meanwhile');
+});
+
 test('a page that gives up on the connection leaves its reason in the log', async (t) => {
   const ctx = await pairedHost(t);
   const { v } = await passkey(t, ctx);

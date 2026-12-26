@@ -16,7 +16,7 @@ import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedR
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
 import { OwnPointer } from './ownpointer.js';
-import { Away, PROBE_MS, PROBE_MOST_MS } from './away.js';
+import { Away, PROBE_MS, PROBE_RENEW_MS, PROBE_MOST_MS } from './away.js';
 import { touchpadOn } from './touchpad.js';
 import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
@@ -810,7 +810,7 @@ export class Viewer {
       this.log?.('no answer from the connection after coming back to the page: lost');
       this.session.lost?.('no answer');
     };
-    this.probeTimer = setTimeout(() => look(null), PROBE_MS - 1000);
+    this.probeTimer = setTimeout(() => look(null), (this.session.canRenew?.() ? PROBE_RENEW_MS : PROBE_MS) - 1000);
   }
 
   // Bytes this connection has received so far, picture and sound included.

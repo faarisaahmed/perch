@@ -102,6 +102,7 @@ export class Signaling {
     if (msg.t === 'hello') return this._hello(kind, where, msg);
     if (msg.t === 'answer') return this._answer(kind, where, msg);
     if (msg.t === 'cancel') return this._cancel(kind, where, msg);
+    if (msg.t === 'renew' || msg.t === 'renew-answer') return this._renew(where, msg);
     // Our own offers and refusals go to reply topics, which we don't listen to; anything else is noise.
   }
 
@@ -256,6 +257,28 @@ export class Signaling {
     } catch (e) {
       this.log?.warn(`answer rejected: ${e.message}`);
       entry.session.end('disconnected', { sendBye: false });
+    }
+  }
+
+  // A signed-in viewer whose path died asks for a new one, or answers with its side of it. The proof says it is that viewer.
+  async _renew(where, msg) {
+    const session = typeof msg.sid === 'string' ? this.sids.get(msg.sid)?.session : null;
+    const ask = msg.t === 'renew';
+    if (!session || session.state !== 'ready' || this.sids.get(msg.sid).topic !== where.topic) {
+      // Over meanwhile (away too long, or this app started again): said at once, so the page signs in again without waiting.
+      const t = this.now();
+      if (!ask || typeof msg.sid !== 'string' || !ID16_RE.test(msg.sid) || t - (this.lastRenewNo ?? 0) < 1000) return this._drop('renewal of an unknown session');
+      this.lastRenewNo = t;
+      return this._reply(where, msg.sid, { t: 'renew-no' });
+    }
+    if (!ask && (typeof msg.sdp !== 'string' || msg.sdp.length > MAX_SDP_BYTES || !msg.sdp.startsWith('v=0'))) return this._drop('bad renewal');
+    if (!await session.renewFits(ask ? 'ask' : 'answer', { n: msg.n, proof: msg.proof, sdp: ask ? '' : msg.sdp })) return this._drop('renewal without a proof that fits');
+    try {
+      if (ask) await this._reply(where, msg.sid, { t: 'renew-offer', n: msg.n, ...await session.renewOffer(msg.n) });
+      else await session.renewAnswer(msg.n, msg.sdp);
+    } catch (e) {
+      this.log?.warn(`no new path: ${e.message}`);
+      session.end('disconnected', { sendBye: false });
     }
   }
 

@@ -6,6 +6,7 @@
 // `tamper` simulates someone in the middle of the rendezvous changing an SDP on its way: `tamper.offer` changes the
 // offer before this viewer sees it, `tamper.answer` changes the answer after this viewer sent it. Either way the two
 // sides end up binding over different texts, and every sign-in proof must fail.
+import { renewProof, renewProofFits } from '../../site/js/shared/renew.js';
 import {
   RTCPeerConnection, useH264, useOPUS, useNACK, usePLI, useREMB, useSdesMid, useAbsSendTime, RtpHeader, RtpPacket,
 } from 'werift';
@@ -73,6 +74,7 @@ export class SoftViewer {
     const topic = route === 'backup' ? await nameTopic(macName) : route === 'guest' ? await guestTopic(guestId) : await hostTopic(hostId);
     const key = route === 'backup' ? await nameEnvelopeKey(macName) : route === 'guest' ? await guestEnvelopeKey(guestSecret)
       : await hostEnvelopeKey(sigKey);
+    this.meeting = { topic, key };
     this.rv = new Rendezvous({ brokers: this.brokers });
     await this.rv.start(5000);
     let gotReply;
@@ -114,6 +116,29 @@ export class SoftViewer {
     this.rv = null;
     this.bind = await bindingHash(fromB64url(this.hi.nonce), this.offerSdp, this.answerSdp);
     return this.hi;
+  }
+
+  // A new path for this connection, as the website asks for it (shared/renew.js). Resolves to what came back: the offer it
+  // then answered, a refusal, or null after `waitMs`. `secret`, `n`, `sid`: to try wrong ones.
+  async renew({ n = 1, secret = this.ready?.renew, sid = this.sid, waitMs = 4000, answerProof = null } = {}) {
+    const { topic, key } = this.meeting, rv = new Rendezvous({ brokers: this.brokers });
+    try {
+      await rv.start(5000);
+      let got;
+      const reply = new Promise(r => { got = r; });
+      await rv.listen(replyTopic(topic, sid), key, m => { if (m.t === 'renew-offer' || m.t === 'renew-no') got(m); });
+      await rv.send(topic, key, { t: 'renew', sid, n, proof: await renewProof(secret, 'ask', sid, n) });
+      const m = await Promise.race([reply, new Promise(r => setTimeout(r, waitMs, null))]);
+      if (m?.t !== 'renew-offer') return m;
+      if (!await renewProofFits(m.proof, secret, 'offer', sid, n, m.sdp)) throw new Error('the offer has no proof that fits');
+      await this.pc.setRemoteDescription({ type: 'offer', sdp: this.high ? m.sdp : withoutHigh(m.sdp) });
+      await this.pc.setLocalDescription(await this.pc.createAnswer());
+      await waitForGathering(this.pc, 3000);
+      const sdp = this.pc.localDescription.sdp;
+      this.pc.iceTransports[0].start().catch(() => {}); // (werift doesn't by itself: rtc.mjs renewAnswer)
+      await rv.send(topic, key, { t: 'renew-answer', sid, n, sdp, proof: answerProof ?? await renewProof(secret, 'answer', sid, n, sdp) });
+      return m;
+    } finally { rv.close(); }
   }
 
   _peer() {

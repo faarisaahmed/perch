@@ -373,6 +373,7 @@ for (const oneWay of [false, true]) test(`back on the page after a while away wi
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis });
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__vis === 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
+    window.__perch.conn.renewKey = null; // (with a Mac that can't give it a new path)
     window.__perch.conn.send = () => {};
     if (!${oneWay}) { const last = window.__perch.conn.getStats(); window.__perch.conn.getStats = () => last; }
     window.__countdown = false;
@@ -397,6 +398,23 @@ for (const oneWay of [false, true]) test(`back on the page after a while away wi
   assert.equal(await page.eval('window.__auto'), true, 'lost: reconnects by itself');
   await app.call('guestStop');
   assert.deepEqual(page.problems(), []);
+});
+
+test('the path dies: a new one in moments, still signed in; with the session over on the Mac, connected afresh at once', async () => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'renew' });
+  await assertPlaying(page);
+  await page.eval(`(() => { window.__conn = window.__perch.conn; window.__endedShown = false; const v = window.__perch.viewer, was = v.ended.bind(v);
+    v.ended = (...a) => { window.__endedShown = true; return was(...a); }; window.__conn._linkState('failed'); })()`);
+  await page.waitFor('window.__conn.renewMs > 0', { what: 'a new path', timeoutMs: 6000 });
+  await assertPlaying(page);
+  assert.deepEqual(await page.eval(`[window.__conn === window.__perch.conn, window.__conn.closed, window.__endedShown]`), [true, false, false], 'the same connection');
+  console.log(`# a new path after ${await page.eval('window.__conn.renewMs')} ms`);
+  // The Mac knows no such session (it ended there meanwhile).
+  await page.eval(`(() => { window.__at = performance.now(); window.__conn.sid = 'B'.repeat(22); window.__conn._linkState('failed'); })()`);
+  await page.waitFor(`window.__conn.closed && window.__perch.conn !== window.__conn && window.__perch.conn?.live`, { what: 'connected afresh', timeoutMs: 15000 });
+  await assertPlaying(page);
+  await app.call('guestStop');
 });
 
 test('a guest link: the page watches with no sign-in, shows it is view only, and can control nothing', async () => {

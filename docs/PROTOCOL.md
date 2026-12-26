@@ -209,6 +209,16 @@ encoder can sharpen it, and a picture dropped by rate control is tried again wit
 Audio: ScreenCaptureKit delivers 20 ms of 48 kHz Float32 stereo per buffer; the Mac encodes each buffer as one Opus
 packet with AudioToolbox (64 kbit/s) and the host sends it with RTP timestamp steps of 960.
 
+**A new path** (`core/protocol/renew.js`). A signed-in WebRTC session whose path has died (a phone froze the page, or went from Wi-Fi
+to mobile data) goes on over a new one, by an ICE restart; the DTLS keys, and so who is signed in, stay. `ready` carries `renew`, a
+secret of 32 random bytes (base64url) for this session only; a page that can use it says `{t:"renews"}`, and the Mac then waits up to 3
+minutes for it when it falls silent (30 s otherwise), sending nothing meanwhile. Messages, over the meeting point the session was made
+through: the page's `{t:"renew", sid, n, proof}`, the Mac's `{t:"renew-offer", sid, n, sdp, proof}`, the page's `{t:"renew-answer", sid, n,
+sdp, proof}`, and once the path carries `{t:"renewed", n}` on `control`. `n` goes up with every attempt; `proof` =
+HMAC-SHA256(secret, "perch renew v1 " ‖ (`ask` | `offer` | `answer`) ‖ " " ‖ sid ‖ " " ‖ n ‖ "\n" ‖ sdp), and a message whose proof doesn't
+fit is dropped. A session that is over is answered `{t:"renew-no", sid}` (at most one a second), and the page signs in again. The binding
+stays that of the first offer and answer. Not over the Worker relay.
+
 ## Binding
 
 After the `control` channel opens, the Mac sends `hi` with a fresh 32-byte `nonce`. Both sides compute

@@ -83,6 +83,20 @@ export const PLAYOUT_DELAY_URI = 'http://www.webrtc.org/experiments/rtp-hdrext/p
 // 2. When werift announces a data channel to the browser (RFC 8832 DATA_CHANNEL_OPEN), a channel that is both
 //    unordered and limited in retransmits loses its "unordered" flag, so the browser would deliver `pointer` moves
 //    in order and a late one would hold up the next. This sends the flag the RFC asks for (0x80 | type).
+// 3. werift calls a connection failed when the viewer has answered nothing for 30 s; RFC 7675 only asks to send nothing more
+//    until it answers again. For a viewer that can renew its path (session.mjs renewOffer) it stays, sending nothing but the
+//    question, for as long as the session says (HostPeer.waitMs).
+function waitOn(c) {
+  const most = c.__waitMs?.() ?? 0;
+  if (!most || (c.state !== 'connected' && c.state !== 'completed') || !c.nominated) return false;
+  const answers = c.nominated.responsesReceived, now = Date.now();
+  if (c.__silence?.answers !== answers) c.__silence = { answers, since: now };
+  if (now - c.__silence.since >= most) return false;
+  c.queryConsent();        // ask on (this alone would also let everything be sent)
+  c.consentFresh = false;  // until it answers
+  return true;
+}
+
 export function applyWeriftPatches() {
   const ice = Connection.prototype;
   if (!ice.__perchNoDefaultStun) {
@@ -93,6 +107,19 @@ export function applyWeriftPatches() {
       if (!this.options.stunServer) this.stunServer = undefined;
     };
     ice.__perchNoDefaultStun = true;
+  }
+  if (!ice.__perchPatient) {
+    for (const f of ['setState', 'handleConnectionClosed']) if (typeof ice[f] !== 'function') throw new Error(`werift changed: ${f} is missing`);
+    const { setState, handleConnectionClosed } = ice;
+    ice.setState = function (state) {
+      if (state === 'failed' && !this.__gone && waitOn(this)) return;
+      return setState.call(this, state);
+    };
+    ice.handleConnectionClosed = function (...a) {
+      this.__gone = true;
+      try { return handleConnectionClosed.apply(this, a); } finally { this.__gone = false; }
+    };
+    ice.__perchPatient = true;
   }
   const sctp = RTCSctpTransport.prototype;
   if (sctp.__perchUnorderedFlag === undefined) {
@@ -326,8 +353,32 @@ export class HostPeer {
   // The viewer is back after a silence: what it hasn't confirmed goes out again now, not at the next turn, up to a second
   // away, as everything after it waits for that.
   nudge() {
-    const s = this.pc.sctpTransport?.sctp;
+    const c = this.pc.iceTransports?.[0]?.connection, s = this.pc.sctpTransport?.sctp;
+    // (Its message came signed and over this very path, which is as good as an answer to "are you there".)
+    if (c?.consentFresh === false && c.nominated && (c.state === 'connected' || c.state === 'completed')) c.queryConsent();
     if (s?.timer3Handle) { clearTimeout(s.timer3Handle); s.timer3Expired(); }
+  }
+
+  // How long a viewer that answers nothing is waited for, beyond werift's 30 s (0: not at all).
+  set waitMs(ms) {
+    const c = this.pc.iceTransports?.[0]?.connection;
+    if (c) c.__waitMs = () => ms;
+  }
+
+  // A new path for this same connection (an ICE restart): the offer, then the viewer's answer to it. offerSdp and answerSdp
+  // stay the first ones, which the sign-in was bound to.
+  async renewOffer({ timeoutMs = GATHER_TIMEOUT_MS } = {}) {
+    await this.pc.setLocalDescription(await this.pc.createOffer({ iceRestart: true }));
+    await waitForGathering(this.pc, timeoutMs);
+    return this.pc.localDescription.sdp;
+  }
+
+  // Resolves once the new path carries. (werift's own connect() does nothing while DTLS is up, so after a restart no path was
+  // ever chosen and nothing sent from here left; December 2026.)
+  async renewAnswer(sdp) {
+    await this.pc.setRemoteDescription({ type: 'answer', sdp });
+    const ice = this.pc.iceTransports?.[0];
+    if (ice?.state === 'new' || ice?.state === 'completed' && !ice.connection.nominated) await ice.start();
   }
 
   // Fingerprints and state of the DTLS transport, for logs and tests. The binding itself uses the SDP texts, which

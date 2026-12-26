@@ -4,6 +4,7 @@
 // A session starts unauthenticated and stays that way until every check for its route has passed over this exact
 // connection's binding value. Until then nothing is sent but sign-in messages: no picture, no sound, and input is
 // ignored. The controller ("hub") owns the app and decides which signed-in session is the active one.
+import { renewProof, renewProofFits } from '../../site/js/shared/renew.js';
 import { randomBytes } from 'node:crypto';
 import { bindingHash, bindProof, quickChallenge, sdpFingerprint } from '../../site/js/shared/bind.js';
 import { toB64url, fromB64url, equalBytes } from '../../site/js/shared/bytes.js';
@@ -35,6 +36,9 @@ export const STATUS_EVERY_MS = 2000;
 // vanished, the screen captured all the while (host.log, December 2026). Checks, not a clock: one that jumps over this
 // computer's own sleep must not count. A page that was there after all has to sign in again.
 export const QUIET_MS = 7000;
+// A page that can renew its path (shared/renew.js) and has gone silent is waited for this long: an iPhone freezes a page that
+// is out of sight, and coming back after half a minute meant signing in again.
+export const RENEW_WITHIN_MS = 180_000;
 export const SILENT_EVERY_MS = 10000;
 export const SILENT_CHECKS = 6;
 // A page out of sight may be slowed or frozen by its browser, so it gets longer, and is asked for a word at each check
@@ -86,6 +90,10 @@ export class Session {
     this.pinged = false;        // this viewer pings (older ones may not)
     this.heard = false;         // anything from it since the last check (_checkSilent)
     this.heardAt = 0;           // when it last said something
+    this.renewKey = null;       // for a new path, once signed in (shared/renew.js)
+    this.renewN = 0;            // the last attempt at one
+    this.renewAnswered = false;
+    this.renewFrom = 0;
     this.silent = 0;            // checks in a row with nothing from it
     this.governor = new ResolutionGovernor();
     this.qpLift = 0;            // how far Sharp's detail cap has given way to a slow link (see QP_MIN_FPS)
@@ -508,7 +516,8 @@ export class Session {
     // Over the Worker relay, whole frames go over the WebSocket instead of RTP (wsrelay.mjs).
     this.media = this.peer.createMediaSender ? this.peer.createMediaSender(mediaOptions)
       : new MediaSender({ video: this.peer.videoSender, audio: this.peer.audioSender, ...mediaOptions });
-    this._send({ t: 'ready', name: this.store.macName, hv: this.hub.hv, ...info });
+    if (this.peer.renewOffer) this.renewKey = toB64url(randomBytes(32));
+    this._send({ t: 'ready', name: this.store.macName, hv: this.hub.hv, ...info, ...(this.renewKey ? { renew: this.renewKey } : {}) });
     this.media.start();
     if (this.earlyView && !this.guest) this._handleReady({ t: 'view', ...this.earlyView });
     // Rates are measured over each status period. A status sent early because something changed (capture started,
@@ -636,6 +645,41 @@ export class Session {
   }
 
   // See SILENT_EVERY_MS and AWAY_SILENT_CHECKS.
+  // --- a new path for this session (shared/renew.js; the messages come by signaling.mjs) ---
+
+  // True for a message this session's own viewer made, and for each attempt only once.
+  async renewFits(part, { n, proof, sdp }) {
+    const fresh = () => this.state === 'ready' && !!this.renewKey && Number.isInteger(n) && (part === 'ask' ? n > this.renewN : n === this.renewN && !this.renewAnswered);
+    if (!fresh() || !await renewProofFits(proof, this.renewKey, part, this.sid, n, sdp) || !fresh()) return false;
+    if (part === 'ask') { this.renewN = n; this.renewAnswered = false; } else this.renewAnswered = true;
+    return true;
+  }
+
+  async renewOffer(n) {
+    this.log?.info('the viewer lost its path: making a new one');
+    this.renewFrom = this.now();
+    const sdp = await this.peer.renewOffer();
+    return { sdp, proof: await renewProof(this.renewKey, 'offer', this.sid, n, sdp) };
+  }
+
+  async renewAnswer(n, sdp) {
+    try {
+      await this.peer.renewAnswer(sdp);
+    } catch (e) {
+      if (n !== this.renewN) return; // another attempt took its place meanwhile
+      throw e;
+    }
+    if (this.state !== 'ready' || n !== this.renewN) return;
+    this.log?.info(`new path after ${((this.now() - this.renewFrom) / 1000).toFixed(1)} s (${this.path ?? '?'})`);
+    this.heard = true;
+    this.heardAt = this.now();
+    this.silent = 0;
+    this._send({ t: 'renewed', n });
+    this.peer.nudge?.();
+    this.sendStatus();
+    if (!this.away) { this.needKey = true; this.media?.askKeyframe('new path'); }
+  }
+
   _checkSilent() {
     if (this.state !== 'ready') return;
     this.silent = this.heard || !this.pinged ? 0 : this.silent + 1;
@@ -705,12 +749,13 @@ export class Session {
     if (quiet) { this.peer.nudge?.(); this._timer(() => this.sendStatus(), 50); }
     if (msg.t === 'ping') this.pinged = true;
     // A guest may only keep the connection alive and ask for a fresh picture; everything else is the owner's.
-    if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe' && msg.t !== 'away') return;
+    if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe' && msg.t !== 'away' && msg.t !== 'renews') return;
     switch (msg.t) {
       case 'ping':
         if (Number.isFinite(msg.n) && Number.isFinite(msg.ts)) this._send({ t: 'pong', n: msg.n, ts: msg.ts });
         return;
       case 'echo': this.media.noteEcho?.(msg.n); return;
+      case 'renews': if (this.renewKey) this.peer.waitMs = RENEW_WITHIN_MS; return;
       case 'quality':
         if (typeof msg.preset !== 'string' || !Object.hasOwn(QUALITY, msg.preset) || msg.preset === this.quality) return;
         this.quality = msg.preset;

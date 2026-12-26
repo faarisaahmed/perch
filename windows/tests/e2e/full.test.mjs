@@ -344,6 +344,23 @@ test('a dropped connection reconnects by itself (a guest link: no sign-in to wai
   assert.deepEqual(page.problems(), []);
 });
 
+test('the path dies: a new one in moments, still signed in; with the session over on the PC, connected afresh at once', async () => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'renew' });
+  await assertPlaying(page);
+  await page.eval(`(() => { window.__conn = window.__roost.conn; window.__endedShown = false; const v = window.__roost.viewer, was = v.ended.bind(v);
+    v.ended = (...a) => { window.__endedShown = true; return was(...a); }; window.__conn._linkState('failed'); })()`);
+  await page.waitFor('window.__conn.renewMs > 0', { what: 'a new path', timeoutMs: 6000 });
+  await assertPlaying(page);
+  assert.deepEqual(await page.eval(`[window.__conn === window.__roost.conn, window.__conn.closed, window.__endedShown]`), [true, false, false], 'the same connection');
+  console.log(`# a new path after ${await page.eval('window.__conn.renewMs')} ms`);
+  // The PC knows no such session (it ended there meanwhile).
+  await page.eval(`(() => { window.__at = performance.now(); window.__conn.sid = 'B'.repeat(22); window.__conn._linkState('failed'); })()`);
+  await page.waitFor(`window.__conn.closed && window.__roost.conn !== window.__conn && window.__roost.conn?.live`, { what: 'connected afresh', timeoutMs: 15000 });
+  await assertPlaying(page);
+  await app.call('guestStop');
+});
+
 test('a guest link: the page watches with no sign-in, shows it is view only, and can control nothing', async () => {
   const { link } = await app.call('guestStart', 30);
   assert.match(link, /connect\.html#guest=[A-Za-z0-9_-]+$/);

@@ -14,6 +14,7 @@
 // step 2 answers that instead: the same channels, then run over an encrypted WebSocket through the owner's Worker,
 // and the binding is made over the relay offer and answer texts. Video and sound arrive as whole frames and are
 // turned into a MediaStream (ui/relaymedia.js), so the viewer can't tell the difference.
+import { renewProof, renewProofFits } from '../shared/renew.js';
 import { cleanIceServers, hasRelay } from '../shared/relay.js';
 import { readOffer, makeAnswer, newEcdh, sessionKeys, roomUrl, Channel as RelayCipher, T as RELAY_T, readVideo, readAudio,
   fromUtf8, ackPayload } from '../shared/wsrelay.js';
@@ -31,6 +32,12 @@ import { bindingHash } from '../shared/bind.js';
 import { toB64url, fromB64url, randomBytes } from '../shared/bytes.js';
 import { PROTO, MIN_PEER_PROTO, CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../shared/proto.js';
 
+// A signed-in connection whose path died gets a new one instead of a new sign-in (shared/renew.js): asked for this long after
+// the browser first says "disconnected" (it often comes back by itself), and given up after RENEW_MS.
+export const RENEW_AFTER_MS = 3000;
+export const RENEW_MS = 8000;
+const RENEW_OFFER_MS = 4000; // the computer's side of it comes in well under a second when it is there
+const RENEW_GATHER_MS = 1000;
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
 // ...but no sooner than this when no public address has turned up and the PC has a Worker relay to fall back on. Where
@@ -198,6 +205,7 @@ export class Connection {
     const key = route === 'backup' ? await nameEnvelopeKey(this.macName) : route === 'guest' ? await guestEnvelopeKey(this.guestSecret)
       : await hostEnvelopeKey(this.sigKey);
     this._check();
+    this._meeting = { topic, key };
     this.rdv = this.rendezvous ?? new Rendezvous({ brokers: this.brokers, log: this.log });
     this.rendezvous = null;
     try {
@@ -348,6 +356,7 @@ export class Connection {
   // Signed in: from now on every control message goes to onmessage.
   goLive() {
     this.live = true;
+    if (this.canRenew()) this.send({ t: 'renews' });
     for (const m of this.mailbox.splice(0)) this._dispatch(m);
   }
 
@@ -705,6 +714,8 @@ export class Connection {
   }
 
   _dispatch(msg) {
+    if (msg.t === 'renewed') { this._renewed?.(msg.n); return; }
+    if (msg.t === 'ready' && typeof msg.renew === 'string') this.renewKey = msg.renew;
     // Sent right behind a picture: sent straight back, it tells the PC how fast the picture got through.
     if (msg.t === 'echo') { this.send(msg); return; }
     const w = this.waiters.find(x => x.types.includes(msg.t));
@@ -733,6 +744,12 @@ export class Connection {
   // The page found the connection dead before the browser did (no answer after coming back to it: viewer _probe).
   // `why`: told to the computer for its log, should it still hear this page.
   lost(why = '') {
+    if (this.closed || this._renewing) return;
+    if (this.canRenew()) { this._renew(why); return; }
+    this._end(why);
+  }
+
+  _end(why = '') {
     if (this.closed) return;
     const end = () => { if (!this.closed) this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc')); };
     const ctl = this.channels[CONTROL_CHANNEL];
@@ -773,8 +790,60 @@ export class Connection {
     if (!this.near) look(this.deadBefore ? NO_REPLY_AGAIN_MS : NO_REPLY_MS, stats => noReplyYet(stats) === true);
   }
 
+  canRenew() { return this.live && !!this.renewKey && !!this.pc && this.via !== 'relay'; }
+
+  // A new path for this connection. Done when the computer says so over it; without one in RENEW_MS the connection is lost.
+  async _renew(why = '') {
+    if (this._renewing || this.closed) return;
+    this._renewing = true;
+    clearTimeout(this._lostTimer);
+    this._lostTimer = null;
+    this.onlink('disconnected');
+    const from = performance.now(), { pc, sid, renewKey } = this, { topic, key } = this._meeting, n = this._renewN = (this._renewN ?? 0) + 1;
+    const rdv = new Rendezvous({ brokers: this.brokers, log: this.log });
+    let giveUp;
+    const late = new Promise((_, reject) => { giveUp = setTimeout(() => reject(new Error('no answer')), RENEW_MS); });
+    late.catch(() => {});
+    const step = p => Promise.race([p, late, this.failed]);
+    try {
+      const heard = new Promise(resolve => { this._renewed = m => { if (m === n) resolve(); }; });
+      await step(rdv.start(RENEW_MS));
+      const offer = new Promise((resolve, reject) => {
+        setTimeout(() => reject(new Error('no offer')), Math.max(0, RENEW_OFFER_MS - (performance.now() - from)));
+        rdv.listen(replyTopic(topic, sid), key, async m => {
+          if (m.t === 'renew-no' && m.sid === sid) reject(new Error('the session is over'));
+          if (m.t === 'renew-offer' && m.sid === sid && m.n === n && typeof m.sdp === 'string'
+            && await renewProofFits(m.proof, renewKey, 'offer', sid, n, m.sdp)) resolve(m.sdp);
+        }).catch(() => {});
+      });
+      offer.catch(() => {});
+      await step(rdv.send(topic, key, { t: 'renew', sid, n, proof: await renewProof(renewKey, 'ask', sid, n) }, { lateMs: RENEW_MS }));
+      await step(pc.setRemoteDescription({ type: 'offer', sdp: await step(offer) }));
+      const gathered = new Promise(resolve => {
+        setTimeout(resolve, RENEW_GATHER_MS);
+        pc.addEventListener('icecandidate', ev => { if (!ev.candidate) resolve(); else if (/ typ (srflx|relay)/.test(ev.candidate.candidate)) setTimeout(resolve, GATHER_ENOUGH_GRACE_MS); });
+      });
+      await step(pc.setLocalDescription(await pc.createAnswer()));
+      await step(gathered);
+      const sdp = pc.localDescription.sdp;
+      await step(rdv.send(topic, key, { t: 'renew-answer', sid, n, sdp, proof: await renewProof(renewKey, 'answer', sid, n, sdp) }));
+      await step(heard);
+      this.renewMs = Math.round(performance.now() - from);
+      this.log(`a new path after ${this.renewMs} ms`);
+      this.onlink('connected');
+    } catch (e) {
+      this.log(`no new path: ${e.message}`);
+      this._end(why || 'no new path');
+    } finally {
+      clearTimeout(giveUp);
+      this._renewed = null;
+      this._renewing = false;
+      try { rdv.close(); } catch {}
+    }
+  }
+
   _linkState(state) {
-    if (this.closed) return;
+    if (this.closed || this._renewing) return;
     if (state === 'connected') {
       // How long a direct path that works took to come up after the answer (tests: NO_REPLY_AGAIN_MS's margin).
       if (this.linkMs == null && this._answeredAt) this.linkMs = Date.now() - this._answeredAt;
@@ -784,14 +853,17 @@ export class Connection {
     } else if (state === 'disconnected') {
       this.onlink('disconnected');
       // (Frozen meanwhile, a phone's page finds the time long up when it wakes, before it could hear anything: again, then.)
+      const renew = this.canRenew();
       const wait = () => {
-        const from = Date.now();
+        const from = Date.now(), most = renew ? RENEW_AFTER_MS : LOST_AFTER_MS;
         this._lostTimer = setTimeout(() => {
-          if (Date.now() - from > LOST_AFTER_MS * 1.5) wait(); else this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc'));
-        }, LOST_AFTER_MS);
+          if (renew) this._renew();
+          else if (Date.now() - from > most * 1.5) wait(); else this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc'));
+        }, most);
       };
       if (!this._lostTimer) wait();
     } else if (state === 'failed') {
+      if (this.canRenew()) { this._renew(); return; }
       this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc'));
     }
   }
