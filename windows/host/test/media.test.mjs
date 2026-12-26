@@ -1068,6 +1068,7 @@ test('sender: the first picture, its small first packet twice and the one that n
     const give = (bytes, keyframe) => {
       const n = video.sent.length;
       m.pushVideo({ keyframe, ptsUs: t * 1000, data: Buffer.concat(keyframe ? [nal(7, 20), nal(8, 4), nal(5, bytes)] : [nal(1, bytes)]) });
+      clearInterval(m.pacer.timer); // (its own: the clock here is this test's, and a timer left running keeps the tests from ending)
       for (const end = t + 500; t < end;) { t += 5; if (m.pacer.queue.length) { m.pacer.timer = 1; m.pacer._tick(); } }
       return video.sent.slice(n);
     };
