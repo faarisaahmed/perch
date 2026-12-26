@@ -13,15 +13,18 @@ import { build, withStamp, serviceWorker } from '../../../core/preload.mjs';
 const site = mkdtempSync(path.join(tmpdir(), 'perch-sw-site-'));
 cpSync(SITE, site, { recursive: true });
 let stack;
-test.before(async () => { stack = await startStack({ broker: false, site }); });
+test.before(async () => { stack = await startStack({ site }); });
 test.after(async () => { await stack?.close(); rmSync(site, { recursive: true, force: true }); });
+
+// This computer's own message service: the public ones may refuse a connection, and tests have no business there.
+const local = () => `&brokers=${encodeURIComponent(stack.broker.url)}`;
 
 const HOME = `(() => { const h = document.getElementById('s-home'); return !!h && !h.hidden && !!document.querySelector('#s-home button'); })()`;
 
 // Opens the connect page; resolves to the website requests it made (not counting those the copy answered).
 async function visit(page) {
   const from = stack.server.requests.length;
-  await page.goto(`${stack.base}connect.html?sw=1`);
+  await page.goto(`${stack.base}connect.html?sw=1${local()}`);
   await page.waitFor(HOME, { what: 'the home screen' });
   await sleep(1500); // the worker settles: a new one installs, fills its copy
   return stack.server.requests.slice(from).filter(r => r.startsWith('GET '));
@@ -63,7 +66,7 @@ test('later visits come from the copy; a new version of the website is used at o
 // A tab left open on the sign-in screens while the website changes (js/ui/fresh.js); ?fresh=0: at every look.
 test('a page left open on a sign-in screen takes up a new version, on the same screen, but not under a half-typed password', async () => {
   const page = await openPage(stack, null, { name: 'fresh' });
-  await page.goto(`${stack.base}connect.html?test=1&sw=1&fresh=1`);
+  await page.goto(`${stack.base}connect.html?test=1&sw=1&fresh=1${local()}`);
   await page.waitFor(HOME, { what: 'the home screen' });
   await page.click('#btnBackup');
   await page.waitScreen('backup');
