@@ -303,6 +303,38 @@ export function openAtOnce(transport, channels) {
   });
 }
 
+// And per connection: a message that arrived before an earlier one (which was lost and came again, or was only overtaken) was
+// kept back by werift even once everything before it was there, whenever anything of another channel lay between the two: until
+// the next message on that channel, and then that one was kept back. A sign-in stood still for good, a key or a click
+// came with the next one (December 2026: with the way to this side uneven, most sign-ins hung). So what is ready is
+// asked for until there is no more. And its record of what has arrived was put in order as text, so that 1000000000 came before
+// 999999999 and nothing after counted as received.
+const TSN_MOST = 2 ** 32;
+export function deliverAll(sctp) {
+  for (const f of ['getInboundStream', 'markReceived']) if (typeof sctp?.[f] !== 'function') throw new Error(`werift changed: ${f} is missing`);
+  const { getInboundStream, markReceived } = sctp, seen = new WeakSet();
+  sctp.getInboundStream = function (id) {
+    const stream = getInboundStream.call(this, id);
+    if (!seen.has(stream)) {
+      seen.add(stream);
+      const { popMessages } = stream;
+      if (typeof popMessages !== 'function') throw new Error('werift changed: popMessages is missing');
+      stream.popMessages = function* () {
+        for (let more = true; more;) {
+          more = false;
+          for (const message of popMessages.call(this)) { more = true; yield message; }
+        }
+      };
+    }
+    return stream;
+  };
+  sctp.markReceived = function (tsn) {
+    const again = markReceived.call(this, tsn);
+    for (let next; this.sackMisOrdered.has(next = (this.lastReceivedTsn + 1) % TSN_MOST);) { this.sackMisOrdered.delete(next); this.lastReceivedTsn = next; }
+    return again;
+  };
+}
+
 // And per connection: setting up the data channels takes werift three trips (INIT, COOKIE ECHO, and only then the first data).
 // The data may go along with the second (RFC 9260, 5.1 C), as browsers do themselves: the channels' openings and "hi" arrive a
 // round trip sooner. In the same packet and behind the cookie, or the browser wouldn't know whose they are; nothing else until it
@@ -467,6 +499,7 @@ export class HostPeer {
     retrySooner(this.pc.sctpTransport?.sctp, () => this.pc.iceTransports?.[0]?.connection?.nominated?.rtt);
     openAtOnce(this.pc.sctpTransport, Object.values(this.channels));
     sendWithCookie(this.pc.sctpTransport.sctp);
+    deliverAll(this.pc.sctpTransport.sctp);
     this.offerSdp = null;
     this.answerSdp = null;
     this.closed = false;

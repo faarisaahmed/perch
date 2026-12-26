@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
-import { HostPeer, retrySooner, peerConfig, applyWeriftPatches, fixFeedbackRouting, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
+import { HostPeer, retrySooner, deliverAll, peerConfig, applyWeriftPatches, fixFeedbackRouting, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
 import { ICE_SERVERS } from '../../../site/js/shared/proto.js';
 
@@ -339,6 +339,50 @@ test('setting up the channels: whichever of its messages is lost, no second of s
   const times = await Promise.all([0, 1, 2].map(time));
   for (const nth of [0, 1, 2]) for (let i = 0; i < 2 && times[nth] >= 800; i++) times[nth] = Math.min(times[nth], await time(nth));
   assert.ok(times.every(ms => ms > 0 && ms < 800), times.map(Math.round).join(' '));
+});
+
+test('messages that arrive in any order are all handed on, in order on each channel, without waiting for another', async () => {
+  const { host, viewer, pc } = await connect();
+  try {
+    assert.equal(await waitConnected(host), 'connected');
+    for (let i = 0; i < 100 && Object.keys(viewer.channels ?? {}).length < 3; i++) await sleep(20);
+    const got = { control: [], input: [] };
+    for (const name of ['control', 'input']) host.channels[name].onMessage.subscribe(d => got[name].push(String(d)));
+    await sleep(100);
+    // What the viewer sends is held, then sent in another order; its answers to this side go as they come.
+    const theirs = pc.sctpTransport.sctp, sendChunk = theirs.sendChunk, DATA = 0;
+    let held = [];
+    theirs.sendChunk = async function (chunk) { if (chunk.type !== DATA) await sendChunk.call(this, chunk); else if (chunk.sentCount < 2) held.push(chunk); }; // (it repeats what seems lost)
+    const orders = [a => a.reverse(), a => [...a.slice(1), a[0]], a => [a.at(-1), ...a.slice(0, -1)], a => a.sort(() => Math.random() - 0.5), a => a.sort(() => Math.random() - 0.5)];
+    const want = { control: [], input: [] };
+    for (const [round, order] of orders.entries()) {
+      for (let i = 0; i < 4; i++) for (const name of ['control', 'input']) { want[name].push(`${round}.${i}`); viewer.channels[name].send(`${round}.${i}`); }
+      await sleep(20);
+      const now = held;
+      held = [];
+      assert.equal(now.length, 8);
+      for (const chunk of order(now)) await sendChunk.call(theirs, chunk);
+      for (let i = 0; i < 100 && got.control.length + got.input.length < want.control.length + want.input.length; i++) await sleep(5);
+      assert.deepEqual(got, want, `round ${round}`);
+    }
+  } finally {
+    await host.close();
+    await pc.close();
+  }
+});
+
+test('what has arrived is counted in order also where its numbers get longer, or start over', async () => {
+  const peer = new HostPeer({ iceServers: [], iceLoopback: true }), proto = Object.getPrototypeOf(peer.pc.sctpTransport.sctp);
+  await peer.close();
+  for (const first of [999_999_997, 2 ** 32 - 3]) {
+    const numbers = Array.from({ length: 6 }, (_, i) => (first + i) % 2 ** 32);
+    const sctp = Object.assign(Object.create(proto), { lastReceivedTsn: first - 1, sackMisOrdered: new Set(), sackDuplicates: [] });
+    deliverAll(sctp);
+    for (const n of [1, 2, 3, 4, 5, 0].map(i => numbers[i])) assert.equal(sctp.markReceived(n), false);
+    assert.equal(sctp.lastReceivedTsn, numbers.at(-1), `from ${first}`);
+    assert.equal(sctp.sackMisOrdered.size, 0);
+    assert.equal(sctp.markReceived(numbers[2]), true, 'come twice');
+  }
 });
 
 test('a message lost on the way goes again in well under a second, and more slowly while no answer comes', async () => {
