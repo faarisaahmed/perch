@@ -188,7 +188,7 @@ function macItem(app, mac) {
   text.append(n, when);
   go.append(icon('mac', { size: 26 }), text, icon('chevron'));
   go.setAttribute('aria-label', `Connect to ${name}, ${when.textContent.toLowerCase()}`);
-  go.addEventListener('click', () => runSession(app, { route: 'passkey', mac }));
+  go.addEventListener('click', () => connectTo(app, mac));
 
   const forget = document.createElement('button');
   forget.type = 'button';
@@ -294,6 +294,26 @@ async function signInBrokers(app) {
   return [...new Set([own, ...named.map(relay), ...env.brokers].filter(Boolean))];
 }
 
+// A tap on a Mac this browser knows. The passkey is asked for at once and the connection made behind it, as in one-tap
+// sign-in (quick.js): asked for once connected, it came 0.3-0.5 s after the tap at home and 0.9 on a phone's network, and a
+// browser that no longer counted the tap by then wanted another one. Only with a Mac the last sign-in went straight to: over
+// a relay one-tap sign-in can't be used, and the passkey would be asked for twice.
+async function connectTo(app, mac) {
+  const target = { route: 'passkey', mac }, { env, prefs } = app;
+  const likely = mac.direct && !mac.late && mac.pin && mac.credentialId && env.transport !== 'relay' && env.params.get('tap') !== '1'
+    && Date.now() - prefs.get('netBlocked') >= NET_BLOCKED_MS && Date.now() - prefs.get('directDead') >= DIRECT_DEAD_MS;
+  const q = likely && webauthnAvailable() ? await prepareQuick() : null; // (made with the home screen: at once, still inside the tap)
+  if (!q) return runSession(app, target);
+  const request = await quickRequest(q), ac = new AbortController(), stop = () => ac.abort();
+  app.asking = true;
+  const asked = getAssertion({ challenge: request.challenge, rpId: env.rpId, credentialIds: [mac.credentialId], signal: ac.signal })
+    .finally(() => { app.asking = false; });
+  asked.catch(() => {}); // (signin.js hears of it)
+  const done = runSession(app, { ...target, quick: { cert: q.cert, proof: request.proof, asked, stop } });
+  app.stopAsking = stop;
+  return done;
+}
+
 async function runSession(app, { spare: ready = null, ...target }) {
   // ready: the connection by the relay made beside a direct attempt that heard nothing (connection.js _raceRelay).
   closeCurrent(app);
@@ -387,7 +407,7 @@ async function runSession(app, { spare: ready = null, ...target }) {
     // through it even where the public brokers are blocked. A Mac without one any more clears it.
     const relay = typeof ready.relay === 'string' && relayBase(ready.relay, { allowLocal: env.allowLocalRelay }) === ready.relay
       ? ready.relay : undefined;
-    if (saved) saved = app.macs.update(saved.hostId, { name, lastUsed: Date.now(), relay }) || saved;
+    if (saved) saved = app.macs.update(saved.hostId, { name, lastUsed: Date.now(), relay, direct: conn.via !== 'relay' }) || saved;
     if (route === 'backup') app.prefs.set('backupRelay', relay ? { name: target.macName, relay } : null);
     // What "Reconnect" does later: a paired or known Mac signs in with its passkey; backup asks for the password again.
     const again = route === 'guest' ? { route: 'guest', guest: target.guest }
@@ -397,6 +417,7 @@ async function runSession(app, { spare: ready = null, ...target }) {
     startViewer(app, conn, hi, ready, again, Viewer);
   } catch (e) {
     const spare = conn.takeSpare();
+    target.quick?.stop?.();
     if (app.conn !== conn) { spare?.close(); return; }
     app.conn = null;
     conn.close({ bye: true });
@@ -410,6 +431,11 @@ async function runSession(app, { spare: ready = null, ...target }) {
     if (e.kind === 'webrtc' && conn.relayOffer && conn.via !== 'relay' && target.transport !== 'relay') {
       app.log('the direct connection failed: trying the Mac’s Worker relay');
       return runSession(app, { ...target, transport: 'relay', quick: null, spare });
+    }
+    // Signed over a time the Mac doesn't agree with: the usual way then, over its own challenge, and so from now on.
+    if (e.kind === 'denied' && e.reason === 'bad-proof' && target.quick?.asked) {
+      app.log('the passkey asked for first was refused: asking again, connected');
+      return runSession(app, { route, mac: app.macs.update(mac.hostId, { late: true }) || mac });
     }
     // Nothing to fall back on: say so, and that a relay serving this page isn't this computer's for it (messages.js).
     if (e.kind === 'webrtc' && conn.noRelay && route !== 'guest') { e.noRelay = true; e.othersRelay = !!own; }
@@ -463,6 +489,8 @@ function unprimeVideo() {
 }
 
 function cancel(app) {
+  app.stopAsking?.();
+  app.stopAsking = null;
   unprimeVideo();
   const conn = app.conn;
   app.conn = null;
@@ -471,6 +499,8 @@ function cancel(app) {
 }
 
 function closeCurrent(app) {
+  app.stopAsking?.();
+  app.stopAsking = null;
   app.run = null;
   if (app.viewer) { app.viewer.destroy(); app.viewer = null; }
   if (app.conn) { const c = app.conn; app.conn = null; c.close({ bye: true }); }
@@ -590,7 +620,8 @@ function retry(app, target) {
   if (target.route === 'passkey') {
     // Use the freshest copy (the name may have arrived since).
     const mac = app.macs.get(target.mac.hostId) || target.mac;
-    return runSession(app, { ...target, mac });
+    // (A passkey asked for at a tap is used up, or was for that connection alone.)
+    return runSession(app, { ...target, mac, quick: target.quick?.asked ? null : target.quick });
   }
   runSession(app, target);
 }
@@ -616,7 +647,7 @@ function startViewer(app, conn, hi, ready, again, Viewer) {
       viewer.destroy();
       cancel(app);
     },
-    onReconnect: () => retry(app, again),
+    onReconnect: () => (again.route === 'passkey' ? connectTo(app, app.macs.get(again.mac.hostId) || again.mac) : retry(app, again)),
     onHome: () => showHome(app),
   });
   app.viewer = viewer;

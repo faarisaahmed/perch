@@ -313,6 +313,52 @@ test('"Sign in with a passkey" on a browser that doesn\'t remember the PC asks f
   }
 });
 
+test('a tap on a known computer asks for the passkey at once and connects behind it; a wrong clock or a closed request goes the usual way', async () => {
+  const page = await openPage(stack, `${stack.base}connect.html?${testParams()}`, { name: 'tap-first' });
+  // A person takes a while over it: 1.2 s here. `how`: what is different this time.
+  const go = async ({ how = '', forget = false } = {}) => {
+    await page.goto(`${stack.base}connect.html?${testParams()}`);
+    if (forget) {
+      await page.eval(`localStorage.setItem('roost.pcs.v1', JSON.stringify(JSON.parse(localStorage.getItem('roost.pcs.v1')).map(m => ({ ...m, direct: undefined }))))`);
+      await page.goto(`${stack.base}connect.html?${testParams()}`);
+    }
+    await page.waitFor(`document.querySelectorAll('#macList button').length > 0`, { what: 'the remembered computer' });
+    await page.eval(`(() => {
+      const c = navigator.credentials, get = c.get.bind(c); window.__asks = []; window.__codeAt = 0;
+      c.get = async o => { const n = window.__asks.push(Math.round(performance.now() - window.__tap)); ${how}; await new Promise(r => setTimeout(r, 1200)); return get(o); };
+      addEventListener('click', () => { window.__tap ??= performance.now(); }, true);
+      new MutationObserver(() => { if (!window.__codeAt && document.getElementById('codeForm')?.closest('.screen')?.hidden === false) window.__codeAt = Math.round(performance.now() - window.__tap); }).observe(document.body, { subtree: true, attributes: true });
+    })()`);
+    // Each fresh code moved the helper's clock on 30 s, and a passkey asked for first is good for 3 minutes: its time (quick.js)
+    // follows, and only that, as messages at the meeting point go by the real one.
+    await page.eval(`(() => { const now = Date.now; Date.now = () => now() + (/quick\\.js/.test(new Error().stack) ? ${app.clockOffset} : 0); })()`);
+    await page.click('#macList button');
+    await page.waitScreen(['code', 'passkey'], { timeoutMs: 20000 });
+    const again = (await page.screen()) === 'passkey';
+    if (again) await page.click('#btnPasskeyGo');
+    await enterCode(page);
+    await assertPlaying(page);
+    const r = { again, asks: await page.eval('window.__asks'), code: await page.eval('window.__codeAt'), mac: JSON.parse(await page.eval(`localStorage.getItem('roost.pcs.v1')`))[0] };
+    await page.click('#dkBye');
+    await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
+    return r;
+  };
+  const usual = await go({ forget: true }), first = await go();
+  console.log(`# tap to the passkey ${usual.asks[0]} -> ${first.asks[0]} ms, to the code screen (passkey taking 1200 ms) ${usual.code} -> ${first.code} ms`);
+  assert.equal(usual.mac.direct, true, 'a direct sign-in is remembered');
+  assert.deepEqual([usual.asks.length, first.asks.length, first.again], [1, 1, false]);
+  assert.ok(first.asks[0] < 100 && first.asks[0] < usual.asks[0], `asked for after ${first.asks[0]} ms`);
+  const closed = await go({ how: "if (n === 1) throw new DOMException('closed', 'NotAllowedError')" });
+  assert.deepEqual([closed.again, closed.asks.length], [true, 2], 'closed: the button asks again');
+  const clock = await go({ how: "if (n === 1) { await new Promise(r => setTimeout(r, 1000)); const k = window.__roost.conn, send = k.send; k.send = m => send.call(k, m.quick ? { ...m, quick: { ...m.quick, ts: m.quick.ts - 600000 } } : m); }" });
+  assert.deepEqual([clock.asks.length, clock.mac.late], [2, true], 'refused, asked again over the connection, and remembered');
+  assert.match(app.log, /one-tap sign-in: too old/);
+  const later = await go();
+  assert.equal(later.asks.length, 1, 'from then on once, when connected');
+  assert.match(app.log, /signed in \(passkey\), proven \d+\.\d s after the hi, the code \d+\.\d s later/);
+  await page.eval(`localStorage.setItem('roost.pcs.v1', JSON.stringify(JSON.parse(localStorage.getItem('roost.pcs.v1')).map(m => ({ ...m, late: undefined }))))`);
+});
+
 // Roost had no reconnecting by itself: a drop left the Disconnected card and its button. Now, as Perch has since
 // December 2026, a dropped connection comes back by itself after a 3-second countdown (which "Don't" stops).
 test('a dropped connection reconnects by itself (a guest link: no sign-in to wait on)', async (t) => {

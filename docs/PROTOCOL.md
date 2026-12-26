@@ -297,6 +297,9 @@ pin; the browser connects with that certificate, refuses offers that don't match
 `{t:"assert", response, quick: {r, ts}}`. The Mac requires that the answer SDP announces exactly one sha-256
 fingerprint, recomputes the challenge with it, and accepts each `r` once and `ts` within 3 minutes. Then the code, as
 usual.
+A browser that does know the Mac does the same when its last sign-in went straight to it: the passkey is asked for at
+the tap, for that Mac's credential only, and the connection is made meanwhile. Over a relay, with no pin, or after a
+Mac refused such a proof (`bad-proof`: clocks minutes apart), the passkey signs the connection's binding, as usual.
 
 **Guest link** (`route:"guest"`). The owner can make a link that lets someone watch, never control:
 `connect.html#guest=<b64url(guestId ‖ guestSecret ‖ pin)>`, valid for a chosen time (1 minute to 24 hours), one at a

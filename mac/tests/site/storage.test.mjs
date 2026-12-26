@@ -71,6 +71,10 @@ test('MacStore: save, list newest first, update, forget', () => {
   assert.equal(s.list()[0].name, 'renamed');
   s.forget(mac(3).hostId);
   assert.deepEqual(s.list().map(m => m.name), ['renamed', 'mac-2']);
+  assert.equal('direct' in u || 'late' in u, false);
+  assert.equal(s.update(mac(1).hostId, { direct: true, late: true }).direct, true, 'how the last sign-in went is kept');
+  assert.equal(s.update(mac(1).hostId, { direct: false }).direct, undefined);
+  assert.equal(s.get(mac(1).hostId).late, true);
   assert.equal(s.update('nope', { name: 'x' }), null);
   assert.equal(s.persistent, true);
 });

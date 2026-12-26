@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'd20fb3d19fbdd704',
+    'version': '4446fb3977a511e7',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -23,15 +23,15 @@ const PAGES = {
       'img/touch-v5-152.png': '217991f253ad4310',
       'img/touch-v5-120.png': '90b5318f37b8dae4',
       'js/connect.js': 'b53b04c02fef0253',
-      'js/ui/app.js': 'fd1f57cabbf18114',
+      'js/ui/app.js': '055015330999b08b',
       'js/ui/env.js': '37da3d0532bac448',
-      'js/ui/macs.js': 'f72a3ad2a4dbbcc9',
+      'js/ui/macs.js': '5ff595a68454730b',
       'js/ui/prefs.js': 'ccc5779a07b4d28e',
       'js/ui/device.js': 'a12f18f9118a8f74',
       'js/ui/pairlink.js': '088cb3159ff28633',
       'js/ui/connection.js': 'bef3a3e253eedb64',
       'js/ui/nearby.js': '5fe2dd63d3a473e1',
-      'js/ui/signin.js': '8cf3e8226bb9898b',
+      'js/ui/signin.js': 'd2a9c3415273eaee',
       'js/ui/screens.js': '72df2b93f63866f8',
       'js/ui/passkey.js': '542a1e96312b18e7',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
@@ -91,21 +91,21 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '1280756e821961fa',
+    'version': '4a442c575fcbbf34',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
       'windows/js/connect.js': '6eb45117cf16950d',
-      'windows/js/ui/app.js': '486ceb04e13dd7fe',
+      'windows/js/ui/app.js': '1b9425b56e2f9197',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
-      'windows/js/ui/macs.js': 'e71731168e9c2759',
+      'windows/js/ui/macs.js': '3ab1ed88509ae0f0',
       'windows/js/ui/prefs.js': '747ceada83286471',
       'windows/js/ui/device.js': 'a12f18f9118a8f74',
       'windows/js/ui/pairlink.js': '3e8827b03eb58e51',
       'windows/js/ui/connection.js': 'b533f676f726376e',
       'windows/js/ui/nearby.js': '5fe2dd63d3a473e1',
-      'windows/js/ui/signin.js': 'c85614cb7d36ff41',
+      'windows/js/ui/signin.js': 'fdeff1a44a5668a1',
       'windows/js/ui/screens.js': 'a9d5043b1d9b393c',
       'windows/js/ui/passkey.js': 'd9f5eb50957f1069',
       'windows/js/ui/quick.js': 'f3b3088c8bcfca8f',
