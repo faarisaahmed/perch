@@ -169,10 +169,68 @@ export function numberOnce(dtls) {
     if (state !== 'connected') return;
     const context = dtls.dtls?.dtls;
     if (!Number.isInteger(context?.recordSequenceNumber)) throw new Error('werift changed: no record numbers');
-    const last = context.lastMessage?.at?.(-1); // type 22, a handshake message; version; epoch 1; number
-    if (!Buffer.isBuffer(last) || last[0] !== 22 || last.readUInt16BE(3) !== 1) throw new Error('werift changed: the last handshake message is not where it was');
-    context.recordSequenceNumber = Math.max(context.recordSequenceNumber, last.readUIntBE(5, 6));
+    const last = context.lastMessage?.flatMap?.(dtlsRecords).find(r => r.type === 22 && r.epoch === 1);
+    if (!last) throw new Error('werift changed: the last handshake message is not where it was');
+    context.recordSequenceNumber = Math.max(context.recordSequenceNumber, last.number);
   });
+}
+
+// The records in a datagram: type (22: a handshake message), version, epoch, number, length.
+function dtlsRecords(d) {
+  const out = [];
+  for (let at = 0; at + 13 <= d.length; at += 13 + d.readUInt16BE(at + 11)) out.push({ type: d[at], epoch: d.readUInt16BE(at + 3), number: d.readUIntBE(at + 5, 6) });
+  return out;
+}
+
+// And per connection: werift answers the browser's first message of the encryption handshake (ClientHello) by asking for it
+// again with a cookie, a whole round trip on every connection. That is a server's guard against made-up addresses (RFC 6347,
+// 4.2.1, "SHOULD"); here ICE has just had answers from this very address, and browsers don't ask for it either. So it is
+// answered at once. The same message once more means that the answer was lost, or is still on its way: it goes again (werift
+// would start over with new keys, or, once connected, drop the connection's). And each answer goes in one datagram, not
+// in five and two: with all of them needed, a link that loses one in twenty lost a part of one answer in four.
+// Anything else than expected here: as werift does it, a round trip later.
+const HELLO = 1, HELLO_COOKIE = 34, DATAGRAM_MOST = 1200;
+export function answerAtOnce(transport) {
+  if (typeof transport?.onStateChange?.subscribe !== 'function') throw new Error('werift changed: no word of the encryption starting');
+  transport.onStateChange.subscribe(state => {
+    // (Its handshake is made right behind this announcement, and nothing can have arrived before the next turn.)
+    if (state === 'connecting') queueMicrotask(() => answerDtlsAtOnce(transport.dtls));
+  });
+}
+function answerDtlsAtOnce(dtls) {
+  const context = dtls?.dtls, handle = dtls?.onHandleHandshakes, keep = context?.bufferHandshakeCache;
+  if (typeof dtls?.connect === 'function' || typeof handle !== 'function' || typeof keep !== 'function' || typeof dtls.transport?.send !== 'function') return;
+  let last = context.lastMessage;
+  Object.defineProperty(context, 'lastMessage', { configurable: true, enumerable: true, get: () => last, set(list) {
+    // (The very list werift is about to send, and sends again.)
+    if (Array.isArray(list) && list.length > 1 && list.every(Buffer.isBuffer) && list.reduce((n, b) => n + b.length, 0) <= DATAGRAM_MOST) list.splice(0, list.length, Buffer.concat(list));
+    last = list;
+  } });
+  let first = null, asked = null; // the browser's message, and the same with the cookie werift wants to see
+  context.bufferHandshakeCache = function (list, isLocal, flight) {
+    if (!asked || list[0] !== asked) return keep.call(this, list, isLocal, flight);
+    this.sequenceNumber = 0; // the answer is this side's first message, not its second
+    return keep.call(this, [first], isLocal, flight); // both sides sign what was really sent
+  };
+  dtls.onHandleHandshakes = async list => {
+    const hello = list.length === 1 && list[0].msg_type === HELLO ? list[0] : null, at = hello ? HELLO_COOKIE + 1 + hello.fragment[HELLO_COOKIE] : 0;
+    if (!hello || hello.fragment[at] !== 0) return handle(list);
+    if (first) {
+      if (!hello.fragment.subarray(2, 34).equals(first.fragment.subarray(2, 34))) return handle(list);
+      return !dtls.connected && context.flight === 4 ? handle([asked]) : undefined;
+    }
+    // werift reads the message, and its question goes nowhere.
+    const { transport } = dtls, { send } = transport;
+    transport.send = async () => {};
+    let read;
+    try { read = handle(list); } finally { transport.send = send; }
+    await read;
+    if (!Buffer.isBuffer(context.cookie)) return;
+    first = hello;
+    const f = hello.fragment;
+    asked = Object.assign(Object.create(Object.getPrototypeOf(hello)), hello, { fragment: Buffer.concat([f.subarray(0, at), Buffer.from([context.cookie.length]), context.cookie, f.subarray(at + 1)]) });
+    return handle([asked]);
+  };
 }
 
 // And per connection: a message lost on the way goes again after 1 s at the earliest in werift (3 s for the first ones), and
@@ -325,7 +383,8 @@ export class HostPeer {
       // Pointer moves only: a late move is worthless, so never retransmit and never hold others up.
       pointer: this.pc.createDataChannel(POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 }),
     };
-    numberOnce(this.pc.dtlsTransports?.[0]);
+    answerAtOnce(this.pc.dtlsTransports?.[0]);
+    numberOnce(this.pc.dtlsTransports[0]);
     retrySooner(this.pc.sctpTransport?.sctp, () => this.pc.iceTransports?.[0]?.connection?.nominated?.rtt);
     openAtOnce(this.pc.sctpTransport, Object.values(this.channels));
     this.offerSdp = null;

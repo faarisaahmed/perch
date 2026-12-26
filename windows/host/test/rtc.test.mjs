@@ -133,6 +133,66 @@ test('the first message goes right behind the opening of its channel, not a roun
   }
 });
 
+// The handshake messages in a datagram that isn't encrypted yet: [type, its number].
+const handshakes = d => {
+  const out = [];
+  for (let at = 0; d[0] >= 20 && d[0] <= 63 && at + 13 <= d.length; at += 13 + d.readUInt16BE(at + 11)) if (d[at] === 22 && d.readUInt16BE(at + 3) === 0) out.push([d[at + 13], d.readUInt16BE(at + 17)]);
+  return out;
+};
+
+test('encryption: the first message is answered at once and in one datagram; come again, it gets the same answer; late, it changes nothing', async () => {
+  const HELLO = 1, ASK_AGAIN = 3;
+  const { host, viewer, pc } = await connect();
+  try {
+    const mine = host.pc.iceTransports[0].connection, theirs = pc.iceTransports[0].connection, send = mine.send, ask = theirs.send;
+    const answers = [];
+    let hello = null, hellos = 0;
+    mine.send = d => { const h = handshakes(d); if (h.length) answers.push([h, d]); return send(d); };
+    theirs.send = async d => {
+      if (!handshakes(d).some(([type]) => type === HELLO)) return ask(d);
+      hellos++;
+      hello = d;
+      await ask(d);
+      await ask(d); // the browser was in doubt whether it arrived
+    };
+    assert.equal(await waitConnected(host), 'connected');
+    assert.equal(hellos, 1, 'asked once');
+    assert.ok(!answers.some(([h]) => h.some(([type]) => type === ASK_AGAIN)), 'never told to ask again');
+    assert.deepEqual(answers[0][0].map(([type]) => type), [2, 11, 12, 13, 14], 'the whole answer in one datagram');
+    assert.deepEqual(answers[0][0].map(([, n]) => n), [0, 1, 2, 3, 4], 'numbered from the first');
+    assert.equal(answers.length, 2);
+    assert.deepEqual(answers[1][1], answers[0][1], 'the same answer, not one with new keys');
+    for (let i = 0; i < 100 && !viewer.channels?.control; i++) await sleep(20);
+    const got = [];
+    viewer.channels.control.onMessage.subscribe(d => got.push(String(d)));
+    await ask(hello); // held up on the way until now
+    await sleep(100);
+    host.channels.control.send('still here');
+    for (let i = 0; i < 200 && !got.length; i++) await sleep(5);
+    assert.deepEqual(got, ['still here']);
+    assert.equal(answers.length, 2);
+  } finally {
+    await host.close();
+    await pc.close();
+  }
+});
+
+test('encryption: its answer or its end lost once, it still comes up', async () => {
+  for (const nth of [0, 1]) {
+    const { host, pc } = await connect();
+    try {
+      const ice = host.pc.iceTransports[0].connection, send = ice.send;
+      let n = 0;
+      ice.send = async d => { if (d[0] >= 20 && d[0] <= 22 && n++ === nth) return; return send(d); };
+      assert.equal(await waitConnected(host), 'connected');
+      assert.ok(n > nth);
+    } finally {
+      await host.close();
+      await pc.close();
+    }
+  }
+});
+
 test('no number is used twice under the same keys, from the handshake on: the browser would throw the second away', async () => {
   // Both ways round: this side answers the handshake with a browser; the other end here is werift too, and starts it.
   const { host, viewer, pc } = await connect();
