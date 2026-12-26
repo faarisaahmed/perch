@@ -101,6 +101,36 @@ test('a werift viewer connects; channels have the right labels and reliability; 
   }
 });
 
+test('the first message goes right behind the opening of its channel, not a round trip later, and arrives after it', async () => {
+  const LATE = 150;
+  const { host, viewer, pc } = await connect();
+  try {
+    const order = [];
+    pc.onDataChannel.subscribe(ch => { order.push(ch.label); ch.onMessage.subscribe(d => order.push(String(d))); });
+    // What the viewer sends takes this much longer, from the moment the data channels' connection is up.
+    let up = 0, sent = 0;
+    host.pc.sctpTransport.sctp.stateChanged.connected.subscribe(() => {
+      up = performance.now();
+      const ice = pc.iceTransports[0].connection, send = ice.send;
+      ice.send = d => { if (d[0] === 23) { setTimeout(() => send(d), LATE); return Promise.resolve(); } return send(d); };
+    });
+    host.channels.control.stateChanged.subscribe(s => { if (s === 'open') { sent = performance.now(); host.channels.control.send('hi'); } });
+    assert.equal(await waitConnected(host), 'connected');
+    for (let i = 0; i < 200 && !order.includes('hi'); i++) await sleep(5);
+    const ms = performance.now() - up;
+    assert.ok(up > 0 && sent - up < LATE / 2, `sent ${(sent - up).toFixed(0)} ms after the connection was up`);
+    assert.ok(ms < LATE, `there after ${ms.toFixed(0)} ms`);
+    assert.ok(order.indexOf('control') >= 0 && order.indexOf('control') < order.indexOf('hi'), order.join(' '));
+    // The browser's answer to the opening comes later, and changes nothing: "hi" went once.
+    await sleep(LATE * 2);
+    assert.equal(order.filter(x => x === 'hi').length, 1);
+    assert.deepEqual(Object.values(host.channels).map(c => c.readyState), ['open', 'open', 'open']);
+  } finally {
+    await host.close();
+    await pc.close();
+  }
+});
+
 test('a message lost on the way goes again in well under a second, and more slowly while no answer comes', async () => {
   const { host, viewer, pc } = await connect();
   try {

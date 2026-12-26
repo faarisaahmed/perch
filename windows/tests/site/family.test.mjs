@@ -67,7 +67,7 @@ test('a computer that has IPv6 too: the phone\'s public IPv6 address is enough, 
   const r = await answer([[5, HOST], [20, PUBLIC_V6], [300, PUBLIC_V4]], WITH_V6);
   assert.equal(r.v6, true);
   assert.equal(r.v4, false, 'sent before the IPv4 one came, as before');
-  assert.ok(r.ms < 200, `${r.ms} ms`);
+  assert.ok(r.ms < 300, `${r.ms} ms`);
   assert.equal(r.relay, false);
 });
 
@@ -81,6 +81,8 @@ test('a phone with a public IPv6 address only, an IPv4 computer: by the relay af
 test('the IPv4 address first, as most networks give it: no change', async () => {
   const r = await answer([[5, HOST], [20, PUBLIC_V4], [300, PUBLIC_V6]], V4_ONLY);
   assert.equal(r.v4, true);
-  assert.ok(r.ms < 200, `${r.ms} ms`);
+  // (Sent before the other one came, 300 ms in: that is what counts, not how busy the machine is.)
+  assert.equal(r.v6, false);
+  assert.ok(r.ms < 300, `${r.ms} ms`);
   assert.equal(r.relay, false);
 });

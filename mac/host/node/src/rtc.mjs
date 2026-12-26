@@ -177,6 +177,18 @@ export function retrySooner(sctp) {
   sctp.__perchRetry = true;
 }
 
+// And per connection: werift calls a channel open once the browser has answered its opening message, so the "hi" everything waits
+// for left a whole round trip after it could have. RFC 8832 (section 6) lets the side that opens a channel send at once; on an
+// ordered channel the browser gets the opening message first, whatever happens on the way.
+export function openAtOnce(transport, channels) {
+  const connected = transport?.sctp?.stateChanged?.connected;
+  if (typeof connected?.subscribe !== 'function' || typeof transport.dataChannelFlush !== 'function') throw new Error('werift changed: no word of the data channels\' connection');
+  // (werift's own subscriber came first: the opening messages of all channels are queued, and go before anything sent now.)
+  connected.subscribe(() => {
+    for (const ch of channels) if (ch.readyState === 'connecting') ch.setReadyState('open');
+  });
+}
+
 const DATA_CHANNEL_OPEN = 3;
 const WEBRTC_DCEP = 50;
 
@@ -282,6 +294,7 @@ export class HostPeer {
       pointer: this.pc.createDataChannel(POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 }),
     };
     retrySooner(this.pc.sctpTransport?.sctp);
+    openAtOnce(this.pc.sctpTransport, Object.values(this.channels));
     this.offerSdp = null;
     this.answerSdp = null;
     this.closed = false;
