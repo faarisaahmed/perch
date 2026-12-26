@@ -382,6 +382,7 @@ async function runSession(app, { spare: ready = null, ...target }) {
   let saved = mac || null;
   const ctx = {
     route, rpId: env.rpId, label: app.label, credentialId: mac?.credentialId, password: target.password, pair, early: conn.early, prefs: app.prefs,
+    touchFirst: app.touchFirst,
     guest: target.guest ?? null,
     quick: target.quick ?? null,
     alwaysTap: env.params.get('tap') === '1',

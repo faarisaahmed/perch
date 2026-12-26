@@ -7,6 +7,7 @@
 
 import { QUALITY, EDGE_LADDER } from '../shared/proto.js';
 import { shownScale } from './coords.js';
+import { touchpadOn } from './touchpad.js';
 
 export const LINK_HINT_MS = 12 * 3600 * 1000; // a link remembered from longer ago than this says little about today's
 
@@ -50,9 +51,13 @@ export function linkHint(prefs, via) {
 // What a sign-in message to the computer named `name` says: the size and link as last time, if known (earlyView), and
 // the quality chosen in this browser. Said only after the sign-in, a quality other than the computer's own had the first
 // picture made twice, the first time often in the wrong size (host.log, December 2026: a Chromebook on Smooth).
-export function signInView(prefs, name, via) {
-  const q = prefs.get('quality');
-  return { ...earlyView(prefs, name, via), ...(q in QUALITY ? { quality: q === 'fast' ? 'smooth' : q } : {}) };
+// `ownPointer` (touchFirst, for a computer that can leave its pointer out of the picture): whether this page draws the pointer
+// itself (viewer.js _drawsPointer). Said only after the sign-in, the capture was started, stopped and started again at every
+// sign-in from a phone, and the picture stood still for 0.12 s (host.log, 26 December 2026).
+export function signInView(prefs, name, via, ownPointer = null) {
+  const q = prefs.get('quality'), early = earlyView(prefs, name, via);
+  const own = !!early && !!ownPointer && touchpadOn({ pref: prefs.get('touchpad'), touchFirst: ownPointer.touchFirst });
+  return { ...early, ...(own ? { pointer: false } : {}), ...(q in QUALITY ? { quality: q === 'fast' ? 'smooth' : q } : {}) };
 }
 
 // {edge, kbps?} for a sign-in message to the computer named `name`, or null when this window isn't the one it was

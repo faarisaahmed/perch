@@ -45,6 +45,23 @@ test('the quality chosen here goes with the sign-in, with or without a size', ()
   assert.deepEqual(signInView(prefs, 'studio', 'relay'), { edge: 1200, quality: 'smooth' });
 });
 
+test('a page that draws the pointer itself says so with the sign-in, as the viewer does right after', () => {
+  Object.assign(globalThis, { innerWidth: 390, innerHeight: 700, devicePixelRatio: 3, screen: { width: 390, height: 844 } });
+  const prefs = new Prefs({ storage: memStorage() }), touch = { touchFirst: true };
+  try {
+    assert.deepEqual(signInView(prefs, 'studio', 'relay', touch), { quality: 'balanced' }, 'without a size the computer waits for the viewer');
+    rememberView(prefs, 'studio', 1170);
+    assert.deepEqual(signInView(prefs, 'studio', 'relay', touch), { edge: 1170, pointer: false, quality: 'balanced' }, 'a phone');
+    assert.deepEqual(signInView(prefs, 'studio', 'relay', { touchFirst: false }), { edge: 1170, quality: 'balanced' }, 'a mouse');
+    assert.deepEqual(signInView(prefs, 'studio', 'relay'), { edge: 1170, quality: 'balanced' }, 'a computer that can\'t leave it out');
+    prefs.set('touchpad', false);
+    assert.deepEqual(signInView(prefs, 'studio', 'relay', touch), { edge: 1170, quality: 'balanced' }, 'turned off');
+    prefs.set('touchpad', true);
+    globalThis.screen = { width: 1024, height: 1366 };
+    assert.deepEqual(signInView(prefs, 'studio', 'relay', touch), { edge: 1170, pointer: false, quality: 'balanced' }, 'a tablet, turned on');
+  } finally { delete globalThis.screen; }
+});
+
 test('in a window of another size, the size is worked out from the picture and the room it had', () => {
   const window = (w, h, dpr = 1) => Object.assign(globalThis, { innerWidth: w, innerHeight: h, devicePixelRatio: dpr });
   const storage = memStorage();

@@ -1138,6 +1138,19 @@ test('a screen size sent with the sign-in (as last time) starts the picture the 
   assert.equal(ctx2.app.commands.slice(since2).filter(c => c.c === 'capture' && c.on).length, 0, 'still waiting for the real one');
 });
 
+test('a phone that draws the pointer itself and says so with the sign-in: one start, without the pointer', async (t) => {
+  // host.log, 26 December 2026: said only after the sign-in, the capture was stopped and started again 0.12 s in.
+  const starts = (app, since) => app.commands.slice(since).filter(c => c.c === 'capture' && c.on).map(c => c.pointer);
+  for (const [early, want] of [[{ edge: 1170, pointer: false }, [false]], [{ edge: 1170 }, [undefined, false]]]) {
+    const ctx = await pairedHost(t), since = ctx.app.commands.length;
+    const { v, end } = await passkey(t, ctx, { answerExtra: { view: 1 }, codeExtra: { view: early } });
+    assert.equal(end.t, 'ready');
+    v.send({ t: 'view', edge: 1170, pointer: false }); // the viewer's own, right after
+    await sleep(300);
+    assert.deepEqual(starts(ctx.app, since), want, JSON.stringify(early));
+  }
+});
+
 test('a viewer with a quality of its own: one start, at its size and quality, however the two arrive', async (t) => {
   // host.log, December 2026: a Chromebook on Smooth. Its quality came right after the sign-in, just before its screen
   // size: the picture started 1920 pixels wide, and again at 1280 some 30 ms later, both full pictures on their way.

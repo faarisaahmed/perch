@@ -31,7 +31,8 @@ export async function signIn(conn, ctx, ui) {
   const hi = await conn.open();
   // A message that may complete the sign-in also says how big the picture will be on this screen, as last time
   // and at what quality (lastview.js): the picture then starts at once. A Mac without 'view' would refuse nothing, but has no use for it.
-  const view = ctx.route !== 'guest' && conn.caps?.includes('view') ? signInView(ctx.prefs, hi.name, conn.via) : null;
+  const view = ctx.route !== 'guest' && conn.caps?.includes('view') ? signInView(ctx.prefs, hi.name, conn.via,
+    conn.caps.includes('pointer') ? { touchFirst: ctx.touchFirst } : null) : null;
   ctx.withView = msg => (view ? { ...msg, view } : msg);
   if (hi.route && hi.route !== ctx.route) throw new PerchError('protocol', { message: `Mac answered for ${hi.route}` });
   ctx.onHi?.(hi);
