@@ -1029,8 +1029,8 @@ test('phone: taps, double taps, long press, two-finger scroll, pinch zoom, the p
 
   // Pinch out → local zoom only (nothing sent), and taps then map through the zoom.
   await sleep(400);
+  await page.touch('touchStart', [{ x: 160, y: 420, id: 0 }, { x: 230, y: 420, id: 1 }]); // (stops the scroll's glide)
   n = await count(page);
-  await page.touch('touchStart', [{ x: 160, y: 420, id: 0 }, { x: 230, y: 420, id: 1 }]);
   for (let i = 1; i <= 6; i++) {
     await page.touch('touchMove', [{ x: 160 - 10 * i, y: 420, id: 0 }, { x: 230 + 10 * i, y: 420, id: 1 }]);
     await sleep(20);
@@ -1812,4 +1812,33 @@ test('the bar glides along its edge under the pointer, and shrinks to the bird a
   await page.shot('viewer-bar-back');
   assert.deepEqual(page.problems(), []);
   await page.close();
+});
+
+test('phone held sideways: two fingers scroll, a flick glides on, and a touch stops it without a click', { timeout: 60_000 }, async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE_LANDSCAPE, ua: UA.iphone, name: 'flick' });
+  await ready(page);
+  const flick = async () => {
+    const at = y => [{ id: 1, x: 340, y }, { id: 2, x: 500, y }];
+    await page.touch('touchStart', at(260));
+    for (let y = 245; y >= 110; y -= 15) { await page.touch('touchMove', at(y)); await sleep(12); }
+    const lifted = await count(page);
+    await page.touch('touchEnd', []);
+    return lifted;
+  };
+  const way = list => list.filter(m => m.t === 'w').reduce((a, m) => a + m.dy, 0);
+  await flick(); // slides the picture to its lower edge, if it has any to slide
+  await sleep(1500);
+  const from = await count(page), lifted = await flick();
+  await sleep(1500);
+  const under = way((await messages(page, from)).slice(0, lifted - from)), after = way(await messages(page, lifted));
+  assert.ok(under > 80, `${under} px under the fingers`);
+  assert.ok(after > 60, `${after} px after they lifted`);
+  await flick();
+  await sleep(60);
+  const n = await count(page);
+  await page.tap(420, 200);
+  await sleep(400);
+  const then = await messages(page, n);
+  assert.ok(!then.some(m => m.t === 'b'), 'no click: ' + JSON.stringify(then.filter(m => m.t !== 'w')));
+  assert.ok(then.filter(m => m.t === 'w').length < 8, `${then.length} messages after the touch`);
 });

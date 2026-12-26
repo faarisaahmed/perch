@@ -5,6 +5,7 @@
 //   short hold, then drag    → drag with the left button held (moving files, selecting text)
 //   one finger moved at once → just moves the Mac's pointer (for menus and tooltips)
 //   two fingers moved        → scroll (or, when zoomed in, move around the zoomed picture)
+//   two fingers flicked      → scroll that glides on after they lift ({a: 'fling'}); the next touch stops it
 //   pinch                    → zoom this view in or out (nothing changes on the Mac)
 //   two-finger double tap    → back to the whole screen
 //   three fingers sideways   → swipe: next (fingers move left) or previous, like a Mac trackpad; up or down too
@@ -26,7 +27,18 @@ export const TOUCH = Object.freeze({
   TWO_TAP_MS: 300,     // two fingers down and up within this is a two-finger tap
   PINCH_PX: 24,        // fingers this much closer or further apart (and more than they moved together) is a pinch
   SWIPE_PX: 60,        // three fingers moving this far together is a swipe
+  FLICK_MS: 100,       // a flick's speed is that of its last this many ms, and both fingers lift within as long
+  FLICK_STILL_MS: 50,  // fingers at rest this long before they lift: not a flick
+  FLICK_MIN: 0.25,     // nor one slower than this (px per ms)
+  FLICK_MOST: 6,
 });
+
+// How a flicked page glides on: its speed falls to a third every GLIDE_MS, about as in a phone's own lists, until it is
+// slower than GLIDE_END px per ms. Without it a page stopped dead under a lifted finger, as nothing else on a phone does.
+export const GLIDE_MS = 325, GLIDE_END = 0.05;
+// How much of the way (speed × GLIDE_MS in all) is done after `ms`, and the speed left, as a share of the first.
+export const glideDone = ms => 1 - Math.exp(-ms / GLIDE_MS);
+export const glideSpeed = ms => Math.exp(-ms / GLIDE_MS);
 
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 
@@ -41,17 +53,20 @@ export class TouchGestures {
     this.timerAt = null;
     this.lastTap = null;      // {x, y, t, n}
     this.lastTwoTap = null;   // time
+    this.flick = null;        // a scroll one finger has lifted from: {vx, vy, x, y, t}
   }
 
   nextTimer() { return this.timerAt; }
 
-  down(id, x, y, t) {
+  // quiet: this touch stopped a glide, and is not a tap.
+  down(id, x, y, t, quiet = false) {
     const out = [];
+    this.flick = null;
     this.touches.set(id, { x, y });
     if (this.state === 'idle') {
       this.state = 'one';
-      this.one = { id, sx: x, sy: y, x, y, st: t, mode: 'pending' };
-      this.timerAt = t + this.o.LONG_PRESS_MS;
+      this.one = { id, sx: x, sy: y, x, y, st: t, mode: 'pending', quiet };
+      this.timerAt = quiet ? null : t + this.o.LONG_PRESS_MS;
     } else if (this.state === 'one') {
       // A second finger: whatever the first one was doing becomes a two-finger gesture.
       if (this.one.mode === 'drag') out.push({ a: 'up', b: 0, x: this.one.x, y: this.one.y });
@@ -98,7 +113,7 @@ export class TouchGestures {
       if (g.mode === 'hover') out.push({ a: 'move', x, y });
       else if (g.mode === 'drag') out.push({ a: 'drag', x, y });
     } else if (this.state === 'two' && this.two.ids.includes(id)) {
-      out.push(...this._moveTwo());
+      out.push(...this._moveTwo(t));
     } else if (this.state === 'three' && !this.three.fired) {
       const c = this._centroid(), dx = c.x - this.three.c0.x, dy = c.y - this.three.c0.y;
       if (Math.hypot(dx, dy) >= this.o.SWIPE_PX) {
@@ -117,7 +132,7 @@ export class TouchGestures {
     this.touches.delete(id);
     if (this.state === 'one' && this.one.id === id) {
       const g = this.one;
-      if (g.mode === 'pending') out.push(this._tap(g, t));
+      if (g.mode === 'pending') { if (!g.quiet) out.push(this._tap(g, t)); }
       else if (g.mode === 'drag') out.push({ a: 'up', b: 0, x, y });
       this._reset();
     } else if (this.state === 'two') {
@@ -131,6 +146,7 @@ export class TouchGestures {
           this.lastTwoTap = t;
         }
       }
+      if (this.two.mode === 'scroll') this.flick = this._flick(t);
       this.two = null;
       this.state = this.touches.size ? 'rest' : 'idle';
     } else if (this.state === 'three') {
@@ -140,6 +156,9 @@ export class TouchGestures {
       this.state = this.touches.size ? 'rest' : 'idle';
     } else if (this.state === 'rest' && this.touches.size === 0) {
       this.state = 'idle';
+      const f = this.flick;
+      this.flick = null;
+      if (f && t - f.t <= this.o.FLICK_MS) out.push({ a: 'fling', vx: f.vx, vy: f.vy, x: f.x, y: f.y });
     }
     return out;
   }
@@ -149,6 +168,7 @@ export class TouchGestures {
     const out = [];
     if (this.state === 'one' && this.one.mode === 'drag') out.push({ a: 'up', b: 0, x: this.one.x, y: this.one.y });
     this.touches.clear();
+    this.flick = null;
     this._reset();
     return out;
   }
@@ -182,10 +202,23 @@ export class TouchGestures {
     const c = { x: (a[1].x + b[1].x) / 2, y: (a[1].y + b[1].y) / 2 };
     const d = Math.max(1, dist(a[1].x, a[1].y, b[1].x, b[1].y));
     this.state = 'two';
-    this.two = { ids: [a[0], b[0]], st: t, mode: 'pending', c0: c, d0: d, c, d, half: false };
+    this.two = { ids: [a[0], b[0]], st: t, mode: 'pending', c0: c, d0: d, c, d, half: false, trail: [] };
   }
 
-  _moveTwo() {
+  // The speed the page was scrolling at when the first finger lifted, or null when that was no flick.
+  _flick(t) {
+    const g = this.two, last = g.trail.at(-1);
+    if (!last || t - last.t > this.o.FLICK_STILL_MS) return null;
+    const first = g.trail.find(p => last.t - p.t <= this.o.FLICK_MS), ms = last.t - first.t;
+    if (ms < 8) return null;
+    const vx = -(last.x - first.x) / ms, vy = -(last.y - first.y) / ms;
+    const v = Math.hypot(vx, vy);
+    if (v < this.o.FLICK_MIN) return null;
+    const k = Math.min(1, this.o.FLICK_MOST / v);
+    return { vx: vx * k, vy: vy * k, x: last.x, y: last.y, t };
+  }
+
+  _moveTwo(t) {
     const g = this.two;
     const [a, b] = g.ids.map(id => this.touches.get(id));
     const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -210,6 +243,8 @@ export class TouchGestures {
     } else if (g.mode === 'scroll') {
       // Fingers moving up push the page up, like scrolling on a phone; for the Mac that's a positive wheel delta.
       out.push({ a: 'scroll', dx: -dx, dy: -dy, x: c.x, y: c.y });
+      g.trail.push({ t, x: c.x, y: c.y });
+      if (g.trail.length > 60) g.trail.shift();
     }
     if (g.mode !== 'pending') {
       g.c = c;

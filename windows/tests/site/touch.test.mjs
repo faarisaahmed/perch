@@ -198,3 +198,90 @@ test('a pinch with the thumb kept still is a pinch', () => {
   assert.ok(zooms.length >= 1 && !out.some(a => a.a === 'scroll'), JSON.stringify(out));
   assert.ok(Math.abs(zooms.reduce((f, a) => f * a.factor, 1) - 2) < 1e-9, 'gap 60 → 120 px');
 });
+
+// --- flicks ---
+
+// Two fingers up the screen, a report from each every 8 ms: `speed` px per ms, then `rest` ms still before they lift.
+function flick(speed, { rest = 0, ms = 160, apart = 10 } = {}) {
+  const g = new TouchGestures(), out = [];
+  let t = 1000;
+  g.down(1, 100, 500, t); g.down(2, 200, 500, t + 5);
+  for (let i = 8; i <= ms; i += 8) for (const [id, x] of [[1, 100], [2, 200]]) out.push(...g.move(id, x, 500 - speed * i, t + 5 + i));
+  t += 5 + ms + rest;
+  out.push(...g.up(1, 100, 500 - speed * ms, t), ...g.up(2, 200, 500 - speed * ms, t + apart));
+  return { g, out, fling: out.find(a => a.a === 'fling'), t: t + apart };
+}
+
+test('two fingers flicked: the scroll goes on at their speed; slow, rested or put down one by one: it does not', () => {
+  const { fling, out } = flick(2);
+  assert.ok(fling && Math.abs(fling.vy - 2) < 0.2 && Math.abs(fling.vx) < 0.01, JSON.stringify(fling));
+  assert.equal(out.filter(a => a.a === 'fling').length, 1);
+  assert.ok(!out.some(a => a.a === 'click'));
+  assert.equal(flick(0.1).fling, undefined, 'slow');
+  assert.equal(flick(2, { rest: 80 }).fling, undefined, 'at rest before lifting');
+  assert.equal(flick(2, { apart: 300 }).fling, undefined, 'one finger stayed');
+  assert.ok(flick(40).fling.vy <= 6.001, 'no faster than FLICK_MOST');
+});
+
+test('a touch that stops a glide is not a tap, nor a long press; the next one is', () => {
+  const g = new TouchGestures();
+  g.down(1, 50, 50, 1000, true);
+  assert.equal(g.nextTimer(), null);
+  assert.deepEqual(g.up(1, 50, 50, 1080), []);
+  g.down(1, 50, 50, 1300);
+  assert.deepEqual(g.up(1, 50, 50, 1360).map(a => [a.a, a.n]), [['click', 1]]);
+});
+
+test('a glide covers its whole way however late its timer comes, slows down, and stops when touched', async t => {
+  const { PointerInput } = await import('../../site/js/viewer/pointer.js');
+  globalThis.document ??= { hidden: false };
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  // Timers `every` ms apart, until `until`: how far the page went, by when.
+  const run = (every, until) => {
+    const sent = [];
+    const p = new PointerInput({ surface: {}, video: {}, view: { get: () => ({ scale: 1, x: 0, y: 0 }) }, size: () => [1280, 800],
+      session: { sendInput: m => sent.push(m), sendPointer() {} } });
+    p.map = () => ({ x: 0.5, y: 0.5 });
+    p._glide(0, 2, { x: 100, y: 100 });
+    const from = now;
+    while (now - from < until) { now += every; t.mock.timers.tick(every); }
+    const way = sent.reduce((a, m) => a + m.dy, 0), n = sent.length, seen = p._stopGlide();
+    now += 100;
+    t.mock.timers.tick(100);
+    return { way, seen, after: sent.length - n };
+  };
+  const smooth = run(16, 1600), late = run(48, 1600);
+  assert.ok(smooth.way > 620 && smooth.way <= 650, `${smooth.way} px of 650`);
+  assert.ok(Math.abs(late.way - smooth.way) < 10, `timers three times as far apart: ${late.way}`);
+  assert.equal(smooth.seen, false, 'over by itself');
+  assert.ok(run(16, 320).way > smooth.way * 0.6, 'most of it first');
+  const cut = run(16, 160);
+  assert.ok(cut.seen && cut.after === 0 && cut.way < smooth.way * 0.45, JSON.stringify(cut));
+});
+
+test('a picture that fills a phone held sideways: two fingers slide it to its edge, then scroll', async () => {
+  const { PointerInput } = await import('../../site/js/viewer/pointer.js');
+  let pan = { x: 0.5, y: 0.5 };
+  const sent = [];
+  // 1280 x 832 on 844 x 390: 548.6 tall, so 158.6 px of it are out of view.
+  const p = new PointerInput({ surface: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 844, height: 390 }) },
+    video: { videoWidth: 1280, videoHeight: 832 }, view: { get: () => ({ scale: 1, x: 0, y: 0 }) }, size: () => [1280, 832],
+    layout: { get: () => ({ shape: 'fill', pan }), pan: q => { pan = q; } }, session: { sendInput: m => sent.push(m), sendPointer() {} } });
+  p._schedule = () => { const m = p.wheel.take(); if (m) sent.push(m); };
+  assert.equal(p.gestures.isZoomed(), false, 'its two fingers scroll');
+  p.slid = 0;
+  p._scrollTouch(0, 60, { x: 400, y: 200 });
+  assert.equal(sent.length, 0, 'the picture slides first');
+  assert.ok(Math.abs(pan.y - (0.5 + 60 / 158.6)) < 0.01, JSON.stringify(pan));
+  p._scrollTouch(0, 60, { x: 400, y: 200 });
+  assert.equal(pan.y, 1);
+  assert.ok(Math.abs(sent[0].dy - (120 - 79.3)) < 0.5, 'the rest scrolls: ' + JSON.stringify(sent));
+  p._scrollTouch(0, 50, { x: 400, y: 200 }, true);
+  assert.equal(sent.length, 1, 'that gesture slid the picture: gliding on, it scrolls nothing');
+  p.slid = 0;
+  p._scrollTouch(0, 50, { x: 400, y: 200 });
+  p._scrollTouch(0, 50, { x: 400, y: 200 }, true);
+  assert.deepEqual(sent.slice(1).map(m => m.dy), [50, 50], 'from the edge on, all of it scrolls, the glide too');
+});

@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '116d244d77b8702c',
+    'version': '0c4633bd78829249',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -63,7 +63,7 @@ const PAGES = {
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': '0c5a35b6260841e4',
       'js/viewer/viewer.js': '9813c306aec9b641',
-      'js/viewer/pointer.js': 'ea620ba7414ba68c',
+      'js/viewer/pointer.js': '362c797f6947adf2',
       'js/viewer/keyboard.js': '28d97bd1498be461',
       'js/viewer/banners.js': '42f614e439e7d757',
       'js/viewer/actions.js': '0c61287ec64bbae3',
@@ -82,14 +82,14 @@ const PAGES = {
       'js/viewer/keys.js': '9cbad713c2cfcc0d',
       'js/viewer/shortcuts.js': '923f8413f0b06210',
       'js/viewer/wheel.js': 'f07de8581b23a5d1',
-      'js/viewer/touch.js': 'd67ae578199cd091',
+      'js/viewer/touch.js': 'b7e190fec778fbed',
       'js/viewer/clicks.js': 'fd48e60b52579f9b',
       'js/viewer/gamepad.js': 'ee8b3b8f5ec858cf',
       'js/viewer/help.js': '1304e1bb494b9d6c'
     }
   },
   'windows/connect.html': {
-    'version': 'bacebd273272b9f1',
+    'version': 'de7e8bd226a4f17a',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -136,7 +136,7 @@ const PAGES = {
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
       'windows/js/viewer/viewer.js': '33a54a6e607942f3',
-      'windows/js/viewer/pointer.js': '935f7eaa3c655570',
+      'windows/js/viewer/pointer.js': '38da7b2eefc4eeb0',
       'windows/js/viewer/keyboard.js': 'ce9f72d89720e5f5',
       'windows/js/viewer/banners.js': 'df730be026f13468',
       'windows/js/viewer/palette.js': 'd9cf1982da2bfa6b',
@@ -148,7 +148,7 @@ const PAGES = {
       'windows/js/viewer/keys.js': 'ea5f8678c6232363',
       'windows/js/viewer/shortcuts.js': 'cc7651ed61986c91',
       'windows/js/viewer/wheel.js': '88df93ff33de3a40',
-      'windows/js/viewer/touch.js': 'a3a46146da3be524',
+      'windows/js/viewer/touch.js': '62c75424baa870e6',
       'windows/js/viewer/clicks.js': '3b221945700ec628'
     }
   }

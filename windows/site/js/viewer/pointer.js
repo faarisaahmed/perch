@@ -3,12 +3,15 @@
 // to the page and sends.
 import { toDisplay, zoomAround, panView, isZoomed, IDENTITY, FIT, followPan, shownScale } from './coords.js';
 import { wheelPixels, WheelAccumulator } from './wheel.js';
-import { TouchGestures } from './touch.js';
+import { TouchGestures, GLIDE_MS, GLIDE_END, glideDone, glideSpeed } from './touch.js';
 import { ClickCounter } from './clicks.js';
 import { SwipeDetector } from './shortcuts.js';
 
 // Moves closer together than this are batched to one per screen refresh (a 1000 Hz mouse would send 1000 a second).
 const MOVE_GAP_MS = 8;
+// A glide after a flick (touch.js): scrolled on this often; px per ms above which a touch that stops it is no tap.
+const GLIDE_EVERY_MS = 16, GLIDE_SEEN = 0.15;
+const SLID_PX = 10; // two fingers that moved a "fill" picture this far were moving it: see _scrollTouch
 
 // A pinch on a touchpad is two fingers on the PC's screen: the page or picture under the pointer zooms smoothly.
 // Browsers make 100 px of wheel of each time it gets e times smaller; no event counts for more than PINCH_MOST of them.
@@ -46,8 +49,10 @@ export class PointerInput {
     this.swipe = new SwipeDetector();
     this.clicks = new ClickCounter();
     this.wheel = new WheelAccumulator();
-    // A "fill" picture is moved around with two fingers on a touch screen, as a zoomed one is.
-    this.gestures = new TouchGestures({ isZoomed: () => isZoomed(this.view.get()) || this._fills() });
+    this.slid = 0;
+    // Two fingers on a "fill" picture slide it first, and scroll with what is left once it is at its edge (_scrollTouch).
+    // Only sliding it, as a zoomed one, meant that a phone held sideways could not scroll at all.
+    this.gestures = new TouchGestures({ isZoomed: () => isZoomed(this.view.get()) });
     this.pendingMove = null;
     this.gestureTimer = null;
     this.buttons = new Set();
@@ -123,6 +128,7 @@ export class PointerInput {
   }
 
   detach() {
+    this._stopGlide();
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
     this.listeners = [];
     clearTimeout(this.wheelTimer);
@@ -215,6 +221,7 @@ export class PointerInput {
   }
 
   _wheel(e) {
+    this._stopGlide();
     if (!this.enabled()) return;
     e.preventDefault();
     this.onActivity(e);
@@ -229,8 +236,7 @@ export class PointerInput {
       if (!r.pass) return;
     }
     const p = this.pos(e);
-    this.wheel.add(dx, dy, p.x, p.y);
-    this._schedule();
+    this._scroll(dx, dy, p);
   }
 
   _pinchBy(dz, at) {
@@ -253,8 +259,7 @@ export class PointerInput {
   // The Key deck's scroll buttons: scroll where the last touch or click was.
   scrollBy(dy) {
     if (!this.enabled()) return;
-    this.wheel.add(0, dy, this.last.x, this.last.y);
-    this._schedule();
+    this._scroll(0, dy, this.last);
   }
 
   // A move goes out at once unless one went out in the last few milliseconds; then the newest position goes when that
@@ -275,6 +280,11 @@ export class PointerInput {
       return;
     }
     if (!this.moveTimer) this.moveTimer = setTimeout(() => { this.moveTimer = 0; this._flushMove(); }, wait);
+  }
+
+  _scroll(dx, dy, p) {
+    this.wheel.add(dx, dy, p.x, p.y);
+    this._schedule();
   }
 
   // Scrolling goes as moves do: at once, or when the gap since the last is up (the turns in between added together).
@@ -314,11 +324,63 @@ export class PointerInput {
     const t = e.timeStamp;
     // Touchpad mode: each new gesture starts from where this finger lands.
     if (kind === 'down' && g.state === 'idle') this.finger = { x: e.clientX, y: e.clientY };
-    const actions = kind === 'down' ? g.down(e.pointerId, e.clientX, e.clientY, t)
+    // (A finger that lands stops a glide there and then: what of it still waits to go is dropped.)
+    if (kind === 'down' && this.gliding) { clearTimeout(this.wheelTimer); this.wheelTimer = 0; this.wheel.reset(); }
+    const quiet = kind === 'down' && this._stopGlide();
+    if (kind === 'down' && g.state === 'idle') this.slid = 0;
+    const actions = kind === 'down' ? g.down(e.pointerId, e.clientX, e.clientY, t, quiet)
       : kind === 'move' ? g.move(e.pointerId, e.clientX, e.clientY, t)
         : g.up(e.pointerId, e.clientX, e.clientY, t);
     this._run(actions);
     this._armTimer();
+  }
+
+  // Slides a "fill" picture by (dx, dy) page pixels, as far as it goes: the hidden part comes into view as the fingers drag
+  // it in. Returns what is left of the way.
+  _slideFill(dx, dy) {
+    const box = this.surface.getBoundingClientRect();
+    const [w, h] = this.pictureSize();
+    const [sx, sy] = shownScale(box.width, box.height, w, h, 'fill');
+    const spareX = w * sx - box.width, spareY = h * sy - box.height;
+    const pan = this.layout.get().pan, clamp = v => Math.min(1, Math.max(0, v));
+    const x = spareX > 0.5 ? clamp(pan.x - dx / spareX) : 0.5, y = spareY > 0.5 ? clamp(pan.y - dy / spareY) : 0.5;
+    this.layout.pan({ x, y });
+    return [spareX > 0.5 ? dx - (pan.x - x) * spareX : dx, spareY > 0.5 ? dy - (pan.y - y) * spareY : dy];
+  }
+
+  // Two fingers' scroll, at page position `at`. A gesture that slid the picture glides on as a slide only: a flick to see
+  // the bottom of the screen shouldn't also scroll what is on it.
+  _scrollTouch(dx, dy, at, gliding = false) {
+    if (this._fills() && !isZoomed(this.view.get()) && (!gliding || this.slid > SLID_PX)) {
+      const [x, y] = this._slideFill(-dx, -dy);
+      this.slid += Math.hypot(dx + x, dy + y);
+      if (gliding) return;
+      dx = -x;
+      dy = -y;
+    }
+    if (dx || dy) this._scroll(dx, dy, this.touchpad() ? this.last : this.map(at.x, at.y));
+  }
+
+  // A flicked page glides on (touch.js GLIDE_MS): what is due by now each time, so a late timer loses nothing of the way.
+  _glide(vx, vy, at) {
+    this._stopGlide();
+    const from = performance.now(), v = Math.hypot(vx, vy);
+    let done = 0;
+    this.gliding = { v, from, timer: setInterval(() => {
+      const ms = performance.now() - from, part = glideDone(ms) - done;
+      if (!this.enabled() || document.hidden || v * glideSpeed(ms) < GLIDE_END) return void this._stopGlide();
+      done += part;
+      this._scrollTouch(vx * GLIDE_MS * part, vy * GLIDE_MS * part, at, true);
+    }, GLIDE_EVERY_MS) };
+  }
+
+  // True when a page was still moving fast enough to see, so that the touch that stopped it isn't a tap as well.
+  _stopGlide() {
+    const g = this.gliding;
+    if (!g) return false;
+    clearInterval(g.timer);
+    this.gliding = null;
+    return g.v * glideSpeed(performance.now() - g.from) > GLIDE_SEEN;
   }
 
   // A long press fires while the finger is still: ask the gesture machine again when its timer is due.
@@ -348,10 +410,7 @@ export class PointerInput {
       return;
     }
     const p = this.last;
-    if (a.a === 'scroll') {
-      this.wheel.add(a.dx, a.dy, p.x, p.y);
-      this._schedule();
-    } else if (a.a === 'click') {
+    if (a.a === 'click') {
       this._flushMove();
       this.session.sendInput({ t: 'b', b: a.b, d: true, x: p.x, y: p.y, n: a.n });
       this.session.sendInput({ t: 'b', b: a.b, d: false, x: p.x, y: p.y, n: a.n });
@@ -366,13 +425,7 @@ export class PointerInput {
     for (const a of actions) {
       if (a.a === 'pan' && !isZoomed(this.view.get()) && this._fills()) {
         // Two fingers move a "fill" picture: the hidden part comes into view as the fingers drag it in.
-        const box = this.surface.getBoundingClientRect();
-        const [w, h] = this.pictureSize();
-        const [sx, sy] = shownScale(box.width, box.height, w, h, 'fill');
-        const spareX = w * sx - box.width, spareY = h * sy - box.height;
-        const pan = this.layout.get().pan;
-        const clamp = v => Math.min(1, Math.max(0, v));
-        this.layout.pan({ x: spareX > 0.5 ? clamp(pan.x - a.dx / spareX) : 0.5, y: spareY > 0.5 ? clamp(pan.y - a.dy / spareY) : 0.5 });
+        this._slideFill(a.dx, a.dy);
         continue;
       }
       if (a.a === 'zoom' || a.a === 'pan' || a.a === 'reset') {
@@ -386,14 +439,10 @@ export class PointerInput {
         this.onSwipe(a.dir);
         continue;
       }
+      if (a.a === 'scroll') { this._scrollTouch(a.dx, a.dy, a); continue; }
+      if (a.a === 'fling') { this._glide(a.vx, a.vy, a); continue; }
       if (this.touchpad()) {
         this._touchpadAction(a);
-        continue;
-      }
-      if (a.a === 'scroll') {
-        const p = this.map(a.x, a.y);
-        this.wheel.add(a.dx, a.dy, p.x, p.y);
-        this._schedule();
         continue;
       }
       const p = this.map(a.x, a.y);
