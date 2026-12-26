@@ -193,6 +193,42 @@ test('encryption: its answer or its end lost once, it still comes up', async () 
   }
 });
 
+test('the openings of the channels and the first message go along with the cookie, also when that packet has to go again', async () => {
+  const COOKIE_ACK = 11;
+  for (const lose of [false, true]) {
+    const { host, pc } = await connect();
+    try {
+      // The browser's "connected" and all it sends after stay with it until the end: nothing may have waited for them.
+      const theirs = pc.sctpTransport.sctp, sendChunk = theirs.sendChunk, held = [];
+      theirs.sendChunk = async function (chunk) { if (held.length || chunk.type === COOKIE_ACK) held.push(chunk); else await sendChunk.call(this, chunk); };
+      const order = [], ice = host.pc.iceTransports[0].connection, send = ice.send;
+      let packets = 0;
+      ice.send = async d => { if (d[0] === 23 && ++packets === 2 && lose) return; return send(d); };
+      pc.onDataChannel.subscribe(ch => { order.push(ch.label); ch.onMessage.subscribe(d => order.push(String(d))); });
+      // (As in a session, the first message isn't ready at once.)
+      host.channels.control.stateChanged.subscribe(s => { if (s === 'open') setTimeout(() => host.channels.control.send('hi'), 2); });
+      assert.equal(await waitConnected(host), 'connected');
+      for (let i = 0; i < 600 && !order.includes('hi'); i++) await sleep(5);
+      assert.deepEqual([...order].sort(), ['control', 'hi', 'input', 'pointer'], order.join(' '));
+      assert.ok(order.indexOf('control') < order.indexOf('hi'), order.join(' '));
+      assert.ok(held.length > 0, 'its answer was held back');
+      await sleep(20);
+      assert.equal(packets, lose ? 3 : 2, 'nothing but INIT and that packet');
+      // Now the answers arrive: what is said next does too, and nothing comes twice.
+      theirs.sendChunk = sendChunk;
+      for (const chunk of held.splice(0)) await theirs.sendChunk(chunk);
+      host.channels.control.send('next');
+      for (let i = 0; i < 600 && !order.includes('next'); i++) await sleep(5);
+      await sleep(50);
+      assert.equal(order.filter(x => x === 'hi').length, 1);
+      assert.equal(order.at(-1), 'next');
+    } finally {
+      await host.close();
+      await pc.close();
+    }
+  }
+});
+
 test('no number is used twice under the same keys, from the handshake on: the browser would throw the second away', async () => {
   // Both ways round: this side answers the handshake with a browser; the other end here is werift too, and starts it.
   const { host, viewer, pc } = await connect();
