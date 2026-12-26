@@ -30,6 +30,7 @@ export function absSendTime(ntp = ntpNow()) {
 }
 export const RTP_MTU = 1200;
 const KEYFRAME_MIN_GAP_MS = 500;
+const RECEIPT_WITH_MS = 5, REFUSED_AGAIN_MS = 1000; // (_refused)
 const ON_ITS_WAY_MS = 250; // a big picture is still on its way to the viewer for this long after its last packet left
 const REMB_FEEDBACK_COUNT = 15;
 const U32 = 2 ** 32;
@@ -1467,6 +1468,7 @@ export class MediaSender {
     this.enabled = false;
     this.waitingForKeyframe = true;
     this.lastKeyframeAsk = -Infinity;
+    this.refusedAt = -Infinity; // when the browser last had a whole picture and couldn't show it (_refused)
     this.stuck = false;      // the next whole picture is for a viewer that can't show what it gets
     this.bigGone = null;     // when the last big picture's last packet left
     this.arrived = 0;        // the echo behind a keyframe with pictures piled up behind it: see PILED_UP
@@ -1500,7 +1502,7 @@ export class MediaSender {
         if (b.earlyVerdict) return this.again?.of === f && this.again.sent < PROBE_BYTES ? 0 : b.ceiling * 0.95;
         return !this.pacer.patient() || this._probing() ? 0 : this.linkKbps ? this.linkKbps * 0.95 : b.room * ROOM_OVER;
       },
-      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe }; this._waitArrived(f); this._measure(f); this._watchBehind(f.bytes); },
+      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe, seq: this.vseq, lost: this.received?.at(-1)?.lost ?? 0 }; this._waitArrived(f); this._measure(f); this._watchBehind(f.bytes); },
       swiftKbps: () => (this.bitrate.unspent ? this.swift.kbps : 0),
       onOverflow: (freshKeyframe) => {
         this.droppedAt = now();
@@ -1878,6 +1880,15 @@ export class MediaSender {
   // wait another 1.1 s, at every start (each picture traced on Windows, 24 December 2026). It asks again if that one didn't help.
   askKeyframe(why, stuck = false) {
     const t = this.now();
+    if (stuck && this._refused(t)) {
+      this.refusedAt = t;
+      this.stuck = true;
+      clearTimeout(this.keyframeTimer);
+      this.keyframeTimer = null;
+      this.log?.info(`${why}: it has all of the last whole picture and can't show it; another one, at once`);
+      this._keyframeNow(why);
+      return true;
+    }
     if (stuck && this._onItsWay(t)) { this.log?.debug(`keyframe: ${why}, but a big picture is on its way`); return false; }
     if (stuck) this.stuck = true;
     const wait = KEYFRAME_MIN_GAP_MS - (t - this.lastKeyframeAsk);
@@ -1891,6 +1902,17 @@ export class MediaSender {
     }
     this._keyframeNow(why);
     return true;
+  }
+
+  // The browser got every packet of the last whole picture and still asks for one: its decoder threw it away. Safari's engine does
+  // that with the first picture of about one session in four (its decoder isn't ready yet; counted in the iPhone simulator, 26 December
+  // 2026: 1 key picture received, 1 dropped, 0 decoded), and takes the next. Its first two calls, 200 ms apart, were
+  // held back as that picture seemed on its way: 0.62 s to the first picture instead of 0.17. Every call comes with a
+  // receipt: the highest number that arrived, and how many are missing. At most once a second, for a browser that can't show any.
+  _refused(t) {
+    const big = this.bigGone, r = this.received?.at(-1);
+    if (!big?.keyframe || !r || t - r.t > RECEIPT_WITH_MS || t - this.refusedAt < REFUSED_AGAIN_MS) return false;
+    return ((r.highest - big.seq) & 0xffff) < 0x8000 && r.lost <= big.lost;
   }
 
   // (A whole picture needs nothing before it. A big change does: with packets missing it may be of no use.)

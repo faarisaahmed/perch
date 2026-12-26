@@ -1028,6 +1028,41 @@ test('a viewer that saw nothing for a while gets no second whole picture while t
   m.stop();
 });
 
+test('a browser that has all of the first picture and asks for one gets it at once; one it is still waiting for, not', () => {
+  const run = ({ short = 0, lost = 0, receipt = true, wait = 45 } = {}) => {
+    let t = 1000;
+    const asked = [], video = fakeSender(1);
+    const m = new MediaSender({ video, quality: 'balanced', now: () => t, onKeyframe: () => asked.push(t) });
+    Object.assign(m.pacer, { now: () => t, last: t });
+    m.vseq = 65530; // (its numbers start over on the way)
+    m.start();
+    const nal = (type, n) => Buffer.concat([Buffer.of(0, 0, 0, 1, 0x60 | type), Buffer.alloc(n, type)]);
+    const give = () => { m.pushVideo({ keyframe: true, ptsUs: t * 1000, data: Buffer.concat([nal(7, 20), nal(8, 4), nal(5, 12_000)]) }); clearInterval(m.pacer.timer); while (m.pacer.queue.length) { t += 5; m.pacer.timer = 1; m.pacer._tick(); } m.pacer.timer = null; };
+    // What a browser sends: the receipt, and right behind it the call.
+    const call = () => { if (receipt) m._noteReceived({ highestSequence: 65536 + m.vseq - short, packetsLost: lost }); video.pli(); };
+    t += 100;
+    give();
+    t += wait;
+    call();
+    return { asked, call, give, go: ms => { t += ms; }, end: () => { clearTimeout(m.keyframeTimer); m.keyframeTimer = null; m.stop(); } };
+  };
+  const all = run();
+  assert.equal(all.asked.length, 2, 'the session\'s own and, though that was a moment ago, another at once');
+  all.give();
+  all.go(45);
+  all.call();
+  assert.equal(all.asked.length, 2, 'not again and again for one that can\'t show any');
+  all.go(1000);
+  all.call();
+  assert.equal(all.asked.length, 3, 'a second later, yes');
+  all.end();
+  for (const [what, o] of Object.entries({ 'its end is still on the way': { short: 1 }, 'a packet of it is missing': { lost: 1 }, 'no receipt with the call': { receipt: false } })) {
+    const r = run(o);
+    assert.equal(r.asked.length, 1, what);
+    r.end();
+  }
+});
+
 test('sender: the first picture, its small first packet twice and the one that needs it last; the ones after as they are', async () => {
   for (const from of [100, 65530]) { // (also where the numbers start over)
     const video = fakeSender(1111);
