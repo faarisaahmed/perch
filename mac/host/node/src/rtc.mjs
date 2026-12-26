@@ -155,6 +155,28 @@ export function fixFeedbackRouting(router) {
   router.__perchFeedbackRouting = true;
 }
 
+// And per connection: a message lost on the way goes again after 1 s at the earliest in werift 0.25.0 (3 s for the first ones),
+// and everything after it waits. In 10 of about 170 connections on a link with 6 to 9 ms of delay Chrome never took the first message ("hi"),
+// sent within half a millisecond of three other packets, and the sign-in stood still for that second (December 2026,
+// every datagram followed to the socket). So: the usual round trip and the time a browser may hold an answer back (200 ms in
+// Chrome), and a little. No answer again: twice as long, up to the second it was, so a link that got slower than that is
+// not sent everything twice for good (an answer to something sent twice says nothing about the round trip).
+const ANSWER_HELD_S = 0.25, RETRY_FIRST_S = 1, RETRY_MOST_S = 1, SETUP_MOST_S = 3;
+export function retrySooner(sctp) {
+  for (const f of ['updateRto', 'timer1Expired', 'timer3Expired']) if (typeof sctp?.[f] !== 'function') throw new Error(`werift changed: ${f} is missing`);
+  if (sctp.__perchRetry) return;
+  const { updateRto, timer1Expired, timer3Expired } = sctp;
+  sctp.rto = RETRY_FIRST_S;
+  sctp.updateRto = function (r) {
+    updateRto.call(this, r);
+    this.rto = Math.min(60, this.srtt + Math.max(ANSWER_HELD_S, 4 * this.rttvar));
+  };
+  // (Setting up gives up after nine: with the waits growing that is still over 20 s, as it was.)
+  sctp.timer1Expired = () => { sctp.rto = Math.max(sctp.rto, Math.min(SETUP_MOST_S, sctp.rto * 1.5)); timer1Expired(); };
+  sctp.timer3Expired = () => { sctp.rto = Math.max(sctp.rto, Math.min(RETRY_MOST_S, sctp.rto * 2)); timer3Expired(); };
+  sctp.__perchRetry = true;
+}
+
 const DATA_CHANNEL_OPEN = 3;
 const WEBRTC_DCEP = 50;
 
@@ -259,6 +281,7 @@ export class HostPeer {
       // Pointer moves only: a late move is worthless, so never retransmit and never hold others up.
       pointer: this.pc.createDataChannel(POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 }),
     };
+    retrySooner(this.pc.sctpTransport?.sctp);
     this.offerSdp = null;
     this.answerSdp = null;
     this.closed = false;

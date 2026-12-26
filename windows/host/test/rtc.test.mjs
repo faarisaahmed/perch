@@ -101,6 +101,46 @@ test('a werift viewer connects; channels have the right labels and reliability; 
   }
 });
 
+test('a message lost on the way goes again in well under a second, and more slowly while no answer comes', async () => {
+  const { host, viewer, pc } = await connect();
+  try {
+    assert.equal(await waitConnected(host), 'connected');
+    for (let i = 0; i < 100 && !viewer.channels?.control; i++) await sleep(20);
+    const got = [];
+    viewer.channels.control.onMessage.subscribe(d => got.push(String(d)));
+    const until = async n => { for (let i = 0; i < 400 && got.length < n; i++) await sleep(5); };
+    host.channels.control.send('first');
+    await until(1);
+    await sleep(300); // (its answer is in)
+    const ice = host.pc.iceTransports[0].connection, send = ice.send, s = host.pc.sctpTransport.sctp;
+    let lost = 0;
+    ice.send = async d => { if (d[0] === 23 && !lost++) return; return send(d); };
+    const t = performance.now();
+    host.channels.control.send('lost once');
+    await until(2);
+    const ms = performance.now() - t;
+    assert.deepEqual(got, ['first', 'lost once']);
+    assert.ok(lost > 0 && ms > 200 && ms < 800, `again after ${ms.toFixed(0)} ms`);
+
+    // Nothing gets through: each wait is longer than the last, up to a second.
+    await sleep(300);
+    ice.send = async d => { if (d[0] !== 23) return send(d); };
+    host.channels.control.send('nobody there');
+    const waits = [s.rto];
+    for (let i = 0; i < 3; i++) { clearTimeout(s.timer3Handle); s.timer3Expired(); await sleep(5); waits.push(s.rto); }
+    assert.ok(waits[1] > waits[0] && waits.at(-1) === 1, waits.join(' '));
+    // Back: it arrives, once.
+    ice.send = send;
+    host.nudge();
+    await until(3);
+    await sleep(50);
+    assert.deepEqual(got.slice(2), ['nobody there']);
+  } finally {
+    await host.close();
+    await pc.close();
+  }
+});
+
 test('a picture-loss request reaches the video sender it names, even when the browser\'s own SSRC is the microphone\'s', () => {
   const peer = new HostPeer({ iceServers: [], iceLoopback: true });
   try {
