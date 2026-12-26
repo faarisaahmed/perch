@@ -165,8 +165,11 @@ enum SelfTest {
               && got == ["capture-started 30", "capture-started 30", "capture-started 10", "capture-started 60", "capture-started 30", "capture-started 1", "capture-started 60", "capture-stopped"],
               "captures \(afterFewer), \(afterMore), \(afterAll); \(got), second change \(secondWait) s, \(lock.withLock { lines })")
         // (Loosely: a busy Mac gives fewer. The better of the two at 60: one of GitHub's gave 19 for both 60 and 30, then 33.)
+        // (One that can't make 30 of the small picture, 21 on one of GitHub's, says nothing by its 60 being fewer, 17 and 18:
+        // there it only has to be past what 10 allows.)
+        let most = max(at60.rate, atEnd.rate)
         check("a capture that can't be changed gives the size and rate asked for all the same",
-              at10.rate <= 14 && at30.rate <= 36 && max(at60.rate, atEnd.rate) > at30.rate && at1.rate <= 4
+              at10.rate <= 14 && at30.rate <= 36 && (most > at30.rate || (at30.rate < 25 && most > 14)) && at1.rate <= 4
               && at10.width == 640 && at60.width == 640 && at30.width == 320 && at1.width == 320 && atEnd.width == 640,
               "10: \(at10), 60: \(at60), 30 small: \(at30), 1: \(at1), 60 again: \(atEnd)")
     }
