@@ -62,3 +62,19 @@ test('netem: a delay that wanders keeps each value for a while, and the order', 
   assert.ok(Math.min(...late) <= 20 && Math.max(...late) >= 50 && Math.max(...late) <= 100, `${Math.min(...late)} to ${Math.max(...late)} ms`);
   assert.ok(late.filter((l, i) => i && Math.abs(l - late[i - 1]) > 11).length < 12, 'it changes now and then, not with each packet');
 });
+
+test('netem: a dip carries less for its length, every dipEvery ms from dipAt on', () => {
+  let t = 0;
+  const took = [], mocked = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms) => { took.push([t, Math.round(ms)]); };
+  try {
+    // A new link each time, as only the first packet waiting sets the timer.
+    for (const at of [0, 999, 1000, 1400, 1500, 3000, 3499, 3500]) {
+      t = 0;
+      const send = netemSend(() => {}, parseNetem('rate=8000,dip=80,dipAt=1000,dipFor=500,dipEvery=2000'), { now: () => t });
+      send(Buffer.alloc(0)); t = at; took.length = 0;
+      send(Buffer.alloc(1000));
+      assert.equal(took[0]?.[1], at >= 1000 && at % 2000 >= 1000 && at % 2000 < 1500 ? 100 : 1, `${at}`);
+    }
+  } finally { globalThis.setTimeout = mocked; }
+});

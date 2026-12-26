@@ -20,10 +20,15 @@
 //                `blinkEvery` ms again, if that is set): Wi-Fi dropping for a moment, to see how the picture recovers.
 //   blinkAt=10000
 //   blinkEvery=0
+//   dip=0        for `dipFor` ms, every `dipEvery` ms from `dipAt` ms after the first packet on, the link carries only this many kbit/s: a phone
+//                network whose cell got busy. Give `queue` too: such a network holds a second or more, it doesn't drop.
+//   dipFor=4000
+//   dipEvery=15000
+//   dipAt=15000
 //   blinkLoss=1  the share of packets lost during a blink (0..1): 0.2 every few seconds is Wi-Fi's bursts of loss.
 export function parseNetem(spec) {
   if (!spec) return null;
-  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, wander: 0, wanderEvery: 2000, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0, blinkLoss: 1 };
+  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, wander: 0, wanderEvery: 2000, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0, blinkLoss: 1, dip: 0, dipFor: 4000, dipEvery: 15000, dipAt: 15000 };
   for (const part of String(spec).split(',')) {
     const [k, v] = part.split('=').map(s => s.trim());
     if (!k) continue;
@@ -48,6 +53,12 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
     if (since < 0) return false;
     return (o.blinkEvery > 0 ? since % o.blinkEvery : since) < o.blink;
   };
+  const rateAt = t => {
+    if (!o.dip) return o.rate;
+    first ??= t;
+    const since = t - first - o.dipAt;
+    return since >= 0 && since % o.dipEvery < o.dipFor ? o.dip : o.rate;
+  };
   // One timer for the packet at the front, not one each: timers of different lengths fire out of turn within a few ms,
   // and a third of the packets on a jittery link overtook each other, which the browser takes for loss (December 2026).
   const waiting = [];
@@ -65,10 +76,11 @@ export function netemSend(send, o, { random = Math.random, now = () => performan
     if (blinking(t) && (o.blinkLoss >= 1 || random() < o.blinkLoss)) { stats.blinked++; return Promise.resolve(); }
     if (o.loss && random() < o.loss) { stats.lost++; return Promise.resolve(); }
     let leave = t;
-    if (o.rate > 0) {
+    const rate = rateAt(Math.max(free, t));
+    if (rate > 0) {
       const start = Math.max(free, t);
       if (start - t > o.queue) { stats.dropped++; return Promise.resolve(); }
-      free = start + data.length * 8 / o.rate; // kbit/s = bits per ms
+      free = start + data.length * 8 / rate; // kbit/s = bits per ms
       leave = free;
     }
     if (o.stall && t >= nextStall) {

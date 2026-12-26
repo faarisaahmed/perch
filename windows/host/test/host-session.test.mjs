@@ -1568,6 +1568,14 @@ test('the line about what the viewer showed says how many frames were sent in th
   ]);
 });
 
+test('the line about what the viewer showed says the worst round trip too, not only the last', async () => {
+  const { Session } = await import('../src/session.mjs');
+  const lines = [], worst = [587.4, 40];
+  const s = { log: { info: m => lines.push(m) }, media: { takeSlowest: () => worst.shift() } };
+  for (const t of [0, 20000]) Session.prototype._seen.call(Object.assign(s, { now: () => t }), { t: 'seen', s: 20, fps: 50, kbps: 900, ping: 52 });
+  assert.deepEqual(lines.map(l => l.split('kbit/s, ')[1]), ['ping 52 ms, at worst 587', 'ping 52 ms']);
+});
+
 test('the line about what the viewer showed says how long the relay was held up, and how much of it was on this side', async () => {
   const { Session } = await import('../src/session.mjs');
   const lines = [], waits = [{ all: 90, near: 20 }, { all: 1240.4, near: 35.2 }, { all: 900, near: 860 }];

@@ -423,6 +423,17 @@ export class BitrateController {
     return true;
   }
 
+  // The link suddenly carries only `kbps`, with `late` ms waiting in it (MediaSender._watchEcho).
+  noteDip(kbps, late) {
+    if (!(kbps < this.target * 0.8)) return false;
+    const t = this.now(), before = this.target;
+    this._cut(t, kbps * 0.85, `packets queueing ${Math.round(late)} ms, ${Math.round(kbps)} kbit/s getting through`);
+    if (this.target >= before) return false;
+    this.ceiling = Math.min(this.ceiling || Infinity, Math.max(kbps, this.floor));
+    this._full(t);
+    return true;
+  }
+
   // A session that started low with nothing remembered, and its first pictures say the link carries about `kbps`
   // (WsMediaSender._judgeRoom): go on from ROOM_SHARE of that, at most where the preset starts. 0: they
   // don't say, but nothing queues.
@@ -1409,6 +1420,18 @@ export function rttOf(report, ntp = ntpNow()) {
   return s > 0 && s < 10 ? s : null;
 }
 
+// A link that suddenly carries less (a phone's cell gets busy) was noticed when its buffer overflowed: the browser's reports say
+// the round trip once a second, and late, as they wait in the same buffer. 20 Mbit/s falling to 0.7: the picture 1.6 s late,
+// 77% of packets lost, 2 s without a new one (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM dip=700, December 2026). So an echo
+// goes behind a picture every WATCH_EVERY_MS. One WATCH_LATE_MS late already, not yet back (and the
+// time a picture just sent takes at the target's speed): the encoder gives EASE_SHARE of what goes out, at once, and a second
+// echo goes. The time between the two coming back is the link's for what was sent between them: slower than what goes out,
+// that is the cut, and EASE_KBPS until the link is empty (or once the first is WATCH_STILL_MS later still); else it only stood still for a moment, and all goes on as before.
+// (EASE_KBPS from the first: on a steady 3 Mbit/s link, where one big picture takes 200 ms, 1.3 s stood still instead of 0.2.)
+const WATCH_ECHO = 2_000_000, WATCH_EVERY_MS = 150, WATCH_LATE_MS = 250, WATCH_STILL_MS = 150, WATCH_BASE_MS = 20_000, WATCH_KNOWN = 5, WATCH_KNOWN_OVER = 1.25;
+const WATCH_BUSY_KBPS = 400; // sending less than this, a late echo is not our doing
+const EASE_SHARE = 0.35, EASE_KBPS = 150, EASE_MOST_MS = 4000, EASED_MS = 80;
+
 // --- the sender ---
 
 // One per viewer session. Nothing goes out until start() (called once the viewer has signed in).
@@ -1420,7 +1443,9 @@ export class MediaSender {
     this.log = log;
     this.onKeyframe = onKeyframe;
     this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way
-    this.encodeAt = onBitrate;
+    this.encodeAt = kbps => onBitrate(this.watch?.eased ? Math.min(kbps, this.watch.eased.kbps) : kbps);
+    this.watch = { n: 0, sentAt: -Infinity, out: new Map(), rtts: [], worst: 0, eased: null, timer: null }; // see WATCH_ECHO
+    this.sentBytes = 0;  // of video, ever
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
     this.swift = { kbps: 0, notBefore: 0, rest: SWIFT_REST_MS }; // see SWIFT_MS
@@ -1451,7 +1476,7 @@ export class MediaSender {
       onTarget: kbps => {
         // Why the picture got sharper or blurrier, in host.log: without it a collapse can't be told from a slow link.
         this.log?.info(`bitrate ${kbps} kbit/s (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)})`);
-        onBitrate(kbps);
+        this.encodeAt(kbps);
       },
       onHold: why => this.log?.info(`bitrate held at ${this.bitrate.target} kbit/s (${why}; sending ${Math.round(this.sentKbps() ?? 0)})`),
     });
@@ -1470,7 +1495,7 @@ export class MediaSender {
         if (b.earlyVerdict) return this.again?.of === f && this.again.sent < PROBE_BYTES ? 0 : b.ceiling * 0.95;
         return !this.pacer.patient() || this._probing() ? 0 : this.linkKbps ? this.linkKbps * 0.95 : b.room * ROOM_OVER;
       },
-      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe }; this._waitArrived(f); this._measure(f); },
+      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe }; this._waitArrived(f); this._measure(f); this._watchBehind(f.bytes); },
       swiftKbps: () => (this.bitrate.unspent ? this.swift.kbps : 0),
       onOverflow: (freshKeyframe) => {
         this.droppedAt = now();
@@ -1670,10 +1695,84 @@ export class MediaSender {
     else this._askBehind(f.bytes, f.sentFrom);
   }
 
+  // --- a link that suddenly carries less: see WATCH_ECHO ---
+
+  _watchBehind(bytes) {
+    const w = this.watch, t = this.now();
+    if (!this.echo || w.out.size || t - w.sentAt < WATCH_EVERY_MS) return;
+    this._watchAsk(t);
+    if (w.eased || w.rtts.length < WATCH_KNOWN) return;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(() => this._watchLate(), this._watchBase() + this.bitrate.noiseMs + this._watchAllow() + bytes * 8 / this.bitrate.target);
+    w.timer.unref?.();
+  }
+
+  _watchAsk(t) {
+    const w = this.watch;
+    w.sentAt = t;
+    w.out.set(WATCH_ECHO + ++w.n, { at: t, bytes: this.sentBytes });
+    this.echo(WATCH_ECHO + w.n);
+  }
+
+  _watchBase() { return Math.min(...this.watch.rtts.map(r => r[1])); }
+
+  // Sending about what this link is known to run out at, it is its own buffer that fills now and then, as ever: with
+  // WATCH_LATE_MS there too, three false alarms in 72 s on a steady 3 Mbit/s link (real.bench.mjs, 26 December 2026).
+  _watchAllow() { return this.sentKbps() <= this.bitrate.room * WATCH_KNOWN_OVER ? WATCH_LATE_MS * 2 : WATCH_LATE_MS; }
+
+  _watchLate() {
+    const w = this.watch, t = this.now(), sent = this.sentKbps();
+    if (!this.enabled || !w.out.size || w.eased || sent < WATCH_BUSY_KBPS) return;
+    w.eased = { t, first: null, cut: false, sent, allow: this._watchAllow(), kbps: Math.max(EASE_KBPS, Math.round(sent * EASE_SHARE)) };
+    const z = w.eased;
+    const more = setTimeout(() => { if (w.eased === z && !z.first) { z.kbps = EASE_KBPS; this.encodeAt(this.bitrate.target); } }, WATCH_STILL_MS);
+    more.unref?.();
+    w.timer = setTimeout(() => {
+      if (!w.eased.first) w.rtts = []; // nothing came back at all: not again before the page answers as it did
+      w.out.clear();
+      this._watchOver();
+    }, EASE_MOST_MS);
+    w.timer.unref?.();
+    this.encodeAt(this.bitrate.target);
+    this._watchAsk(t);
+  }
+
+  _watchOver() {
+    clearTimeout(this.watch.timer);
+    this.watch.eased = null;
+    this.encodeAt(this.bitrate.target);
+  }
+
+  // The longest an echo took since last asked, ms (0: none came back).
+  takeSlowest() { const ms = this.watch.worst; this.watch.worst = 0; return ms; }
+
+  _watchEcho(n) {
+    const w = this.watch, e = w.out.get(n), t = this.now();
+    if (!e) return;
+    w.out.delete(n);
+    const rtt = t - e.at;
+    w.rtts.push([t, rtt]);
+    w.worst = Math.max(w.worst, rtt);
+    while (w.rtts.length > WATCH_KNOWN && t - w.rtts[0][0] > WATCH_BASE_MS) w.rtts.shift();
+    if (!w.eased) { clearTimeout(w.timer); return; }
+    const z = w.eased, late = rtt - this._watchBase();
+    if (!z.first) { z.first = { t, bytes: e.bytes }; if (!w.out.size) this._watchAsk(t); return; }
+    if (!z.judged) {
+      z.judged = true;
+      const bytes = e.bytes - z.first.bytes, kbps = bytes * 8 / Math.max(1, t - z.first.t);
+      z.cut = bytes >= PROOF_BYTES && late >= WATCH_STILL_MS && kbps < z.sent && this.bitrate.noteDip(kbps, late);
+      if (z.cut) { z.kbps = EASE_KBPS; this.encodeAt(this.bitrate.target); }
+      this.log?.info(`an echo ${Math.round(z.first.t - z.t + z.allow)} ms late: ${z.cut ? `the link carries ${Math.round(kbps)} kbit/s now` : 'a moment without the link'}`);
+    }
+    if (!z.cut || late < EASED_MS) this._watchOver();
+    else if (!w.out.size) this._watchAsk(t);
+  }
+
   noteEcho(n) {
     // (Without a number it answers "still there?", see Session._checkSilent; and `undefined` is also what no measurement waits for.)
     if (!Number.isFinite(n)) return;
     if (n <= 0) { this._judgeFirst(n); return; }
+    if (n > WATCH_ECHO) { this._watchEcho(n); return; }
     if (n === this.arrived) { this.pacer.nextAt = Math.min(this.pacer.nextAt, this.pacer.now() + DECODER_READY_MS); return; }
     if (this._openEcho(n)) return;
     if (n === this.again?.lead) { this.again.leadAt = this.now(); return; }
@@ -1823,6 +1922,7 @@ export class MediaSender {
     this.counters.bytes += p.payload.length;
     this.recent.push([this.now(), p.payload.length]);
     this.recentBytes += p.payload.length;
+    this.sentBytes += p.payload.length;
     this.totals.videoPackets++;
     if (p.marker) { this.counters.frames++; this.totals.videoFrames++; }
     this.video.sendRtp(new RtpPacket(header, p.payload)).catch?.(() => {});
@@ -2023,6 +2123,8 @@ export class MediaSender {
 
   stop() {
     this.enabled = false;
+    clearTimeout(this.watch.timer);
+    this.watch.eased = null;
     clearTimeout(this.keyframeTimer);
     this.keyframeTimer = null;
     this.pacer.stop();

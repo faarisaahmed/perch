@@ -781,7 +781,9 @@ export class Session {
     if (still?.count) parts.push(`the screen itself paused ${still.count} time${still.count === 1 ? '' : 's'} (${(still.ms / 1000).toFixed(1)} s)`);
     if (jb !== null) parts.push(`jitter buffer ${jb} ms`);
     if (dec !== null) parts.push(`decode ${dec} ms`);
-    if (ping !== null) parts.push(`ping ${ping} ms`);
+    // (The page's ping is its last one: 587 ms once, and nothing to say for how long. The sender's echoes go several times a second.)
+    const slowest = Math.round(this.media?.takeSlowest?.() ?? 0);
+    if (ping !== null) parts.push(`ping ${ping} ms${slowest > ping ? `, at worst ${slowest}` : ''}`);
     // Over the relay: the viewer's half of the way (connection.js relayLegs).
     const leg = n(msg.leg, 1e5), near = n(msg.near, 1e5);
     if (leg !== null) parts.push(`relay ${leg} ms from the viewer${near !== null ? ` (one opened by it: ${near} ms)` : ''}`);

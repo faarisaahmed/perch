@@ -1682,7 +1682,7 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   const echoes = [];
   const video = fakeSender(1111);
   const key = bytes => ({ keyframe: true, ptsUs: 0, data: Buffer.concat([Buffer.from([0, 0, 0, 1, 0x65]), Buffer.alloc(bytes, 7)]) });
-  const m = new MediaSender({ video, quality: 'balanced', echo: n => echoes.push(n) });
+  const m = new MediaSender({ video, quality: 'balanced', echo: n => { if (n < 2_000_000) echoes.push(n); } });
   m.start();
   m.pushVideo(key(9000));
   await new Promise(r => setTimeout(r, 100));
@@ -1711,7 +1711,7 @@ test('a poor link remembered from last time is let go of over WebRTC too: an ech
   await new Promise(r => setTimeout(r, 150));
   assert.deepEqual(echoes, [1_000_001, 1], 'nor after a cut: then the link has spoken');
   m.stop();
-  const p = new MediaSender({ video: fakeSender(1), quality: 'balanced', echo: n => echoes.push(n) });
+  const p = new MediaSender({ video: fakeSender(1), quality: 'balanced', echo: n => { if (n < 2_000_000) echoes.push(n); } });
   p.start();
   p.bitrate.startFrom(300);
   p.pushVideo(key(12000));
@@ -1947,6 +1947,74 @@ function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, s
   m.stop();
   return r;
 }
+
+// A session under way at 30 pictures a second and `kbps`, over a link of 20 Mbit/s that from the third second on carries `dip` for
+// `forMs` (0: nothing at all). `mute`: the page stops answering then.
+function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room = 0 }) {
+  tm.mock.timers.enable({ apis: ['setTimeout'] });
+  let t = 1000, free = 0, lost = 0, told = 6000;
+  const backs = [], late = [], says = [], start = 4000, end = start + forMs;
+  // When `bytes` more are through the link, going in now.
+  const through = bytes => {
+    let at = Math.max(free, t), bits = bytes * 8;
+    for (;;) {
+      const slow = at >= start && at < end, rate = slow ? dip : 20_000, edge = at < start ? start : slow ? end : Infinity;
+      if (bits <= rate * (edge - at)) return at + bits / (rate || 1);
+      bits -= rate * (edge - at); at = edge;
+    }
+  };
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, onBitrate: k => { told = k; says.push([t - start, k]); },
+    echo: n => { free = through(60); if (!mute || t < start) backs.push({ n, at: free + 60 }); } });
+  m._sendVideoPacket = p => {
+    if (free - t > 1500) { lost++; return; }
+    free = through(p.payload.length); m.recent.push([t, p.payload.length]); m.recentBytes += p.payload.length; m.sentBytes += p.payload.length;
+    late.push([t - start, free + 30 - t]);
+  };
+  m.pacer.now = () => t; m.pacer.last = t;
+  const every = globalThis.setInterval;
+  globalThis.setInterval = () => 1;
+  try {
+    m.start();
+    m.opening = null; m.opened = true;
+    for (; t < 10_000; t++) {
+      if (t % 33 === 0) {
+        const size = Math.round(Math.min(kbps, told) * 33 / 8), n = Math.ceil(size / 1000);
+        m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(Math.round(size / n)) })), bytes: size, keyframe: t < 1034 });
+      }
+      if (room && t === 2000) Object.assign(m.bitrate, { ceiling: room, ceilingAt: t });
+      if (t % 5 === 0) m.pacer._tick();
+      for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
+      tm.mock.timers.tick(1);
+    }
+  } finally { globalThis.setInterval = every; }
+  const r = { lost, worst: Math.max(...late.filter(l => l[0] > -500).map(l => l[1])), says: says.filter(s => s[0] > 0), target: m.bitrate.target, eased: m.watch.eased, told };
+  m.pacer.timer = null; m.stop(); tm.mock.timers.reset();
+  return r;
+}
+
+test('a link that suddenly carries much less: noticed by echoes before its buffer is full', t => {
+  const r = watched(t, { dip: 700, forMs: 5000 });
+  assert.equal(r.lost, 0);
+  assert.ok(r.worst < 1300, `the latest picture: ${Math.round(r.worst)} ms`);
+  assert.ok(r.says[0][0] < 500 && r.says[0][1] < 1000, `eased at once: ${JSON.stringify(r.says[0])}`);
+  assert.ok(r.says.some(x => x[1] === 150), 'and next to nothing while what waits in the link gets through');
+  assert.ok(r.target > 400 && r.target < 700, `then what the link carries: ${r.target}`);
+  assert.deepEqual([r.eased, r.told], [null, r.target], 'and the encoder is told it');
+});
+
+test('a link that stands still for a moment, a quiet screen, a page that stops answering: no cut', t => {
+  const still = watched(t, { dip: 0, forMs: 450 });
+  assert.deepEqual([still.target, still.told, still.eased, still.lost], [6000, 6000, null, 0], JSON.stringify(still.says));
+  assert.ok(still.says.length >= 2 && still.says[0][1] < 1000, 'eased meanwhile');
+  assert.deepEqual(watched(t, {}).says, [], 'a good link: nothing is ever said');
+  assert.deepEqual(watched(t, { dip: 0, forMs: 450, kbps: 200 }).says, [], 'so little is not what fills a link');
+  assert.deepEqual(watched(t, { dip: 0, forMs: 450, room: 2600 }).says, [], 'a link known to run out here: twice as long');
+  assert.ok(watched(t, { dip: 500, forMs: 5000, room: 2600 }).target < 600, 'and a real fall is still seen');
+  assert.ok(watched(t, { dip: 0, forMs: 450, room: 1000 }).says.length, 'one it has outgrown says nothing');
+  const mute = watched(t, { mute: true });
+  assert.deepEqual([mute.target, mute.told, mute.eased], [6000, 6000, null], 'back to what it was after a while');
+  assert.ok(mute.says.length === 3 && mute.says[2][0] < 5000, `once, not over and over: ${JSON.stringify(mute.says)}`);
+});
 
 test('the first picture of a session tells how fast the link is before the rest of it goes: nothing lost on a slow one', () => {
   for (const rate of [1000, 1500, 3000, 6000]) {
