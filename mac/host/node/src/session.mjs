@@ -949,6 +949,11 @@ export class Session {
       this.log?.info(`never connected ${this.transport === 'relay' ? 'over the Worker relay' : 'directly'} (${reason}, ` +
         `${((this.now() - this.createdAt) / 1000).toFixed(1)} s after the hello)`);
     }
+    // Connected, but nobody signed in: without a line, two of these looked like connections that had failed (December 2026).
+    if (this.state === 'auth') {
+      this.log?.info(`ended before sign-in, though connected ${this.transport === 'relay' ? 'over the Worker relay' : 'directly'} (${reason}, ` +
+        `${((this.now() - this.createdAt) / 1000).toFixed(1)} s after the hello)`);
+    }
     this.state = 'ended';
     this.endReason = reason;
     this.ws?.early?.close();

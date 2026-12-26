@@ -1619,6 +1619,15 @@ test('a page out of sight that answers "still there?" keeps its session, and has
   await v.waitForMedia(m => m.frames >= f0 + 5);
 });
 
+test('a connection that ends before anyone signs in says so in the log', async (t) => {
+  const ctx = await pairedHost(t);
+  const v = viewer(t, { authenticator: ctx.authn });
+  await v.open({ route: 'passkey', hostId: ctx.hostId, sigKey: ctx.sigKey });
+  v.send({ t: 'bye' });
+  await ctx.app.waitForLog(/ended before sign-in, though connected directly \([\w-]+, [\d.]+ s after the hello\)/);
+  assert.ok(!/never connected/.test(ctx.app.log));
+});
+
 test('no message a viewer sends, however odd, ends its session or makes an error', async (t) => {
     const ctx = await pairedHost(t);
   const { v } = await passkey(t, ctx);
