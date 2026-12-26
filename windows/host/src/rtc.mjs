@@ -5,7 +5,7 @@
 // on), and the three data channels. ICE is not trickled: the offer
 // is sent once gathering has finished, so a single rendezvous message carries everything. The exact offer and
 // answer texts are kept because the sign-in proofs are bound to them (site/js/shared/bind.js).
-import { RTCPeerConnection, RTCSctpTransport, Connection, createSelfSignedCertificate, SignatureAlgorithm, HashAlgorithm,
+import { crc32c, RTCPeerConnection, RTCSctpTransport, Connection, createSelfSignedCertificate, SignatureAlgorithm, HashAlgorithm,
   NamedCurveAlgorithm, useH264, useOPUS, useNACK, usePLI, useREMB, useSdesMid, useAbsSendTime,
   RTCRtpHeaderExtensionParameters, SrtpSession } from 'werift';
 import { CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../../site/js/shared/proto.js';
@@ -279,6 +279,61 @@ export function openAtOnce(transport, channels) {
   });
 }
 
+// And per connection: setting up the data channels takes werift three trips (INIT, COOKIE ECHO, and only then the first data).
+// The data may go along with the second (RFC 9260, 5.1 C), as browsers do themselves: the channels' openings and "hi" arrive a
+// round trip sooner. In the same packet and behind the cookie, or the browser wouldn't know whose they are; nothing else until it
+// has answered. Lost, it goes again as it was.
+const COOKIE_ECHO = 10, SCTP_ESTABLISHED = 4, SCTP_HEAD = 12, SCTP_MOST = 1150, FIRST_WORD_MS = 15;
+export function sendWithCookie(sctp) {
+  for (const f of ['sendChunk', 'setState', 'timer3Start', 'timer3Cancel']) if (typeof sctp?.[f] !== 'function') throw new Error(`werift changed: ${f} is missing`);
+  if (typeof sctp.transport?.send !== 'function' || typeof crc32c !== 'function') throw new Error('werift changed: no way to send its packets together');
+  const { sendChunk, transport } = sctp;
+  let whole = null; // the packet with the cookie, once it went
+  sctp.sendChunk = async function (chunk) {
+    if (chunk.type !== COOKIE_ECHO) return sendChunk.call(this, chunk);
+    if (whole) {
+      for (const c of this.sentQueue) c.sentCount++; // (an answer to something sent twice says nothing about the round trip)
+      return transport.send(whole);
+    }
+    const { send } = transport, held = [];
+    let said;
+    const message = new Promise(r => { said = r; });
+    transport.send = async packet => {
+      held.push(packet);
+      if (packet[SCTP_HEAD] === 0 && packet.readUInt32BE(SCTP_HEAD + 12) !== WEBRTC_DCEP) said(); // data, and not a channel's opening
+    };
+    try {
+      await sendChunk.call(this, chunk);
+      // The channels take this for the connection, and say what they have to say. (Once this returns, werift goes on waiting for
+      // the browser's answer, and what is sent until then waits with it.)
+      this.setState(SCTP_ESTABLISHED);
+      // ("hi" takes a hash first, a millisecond or two.)
+      const enough = setTimeout(said, FIRST_WORD_MS);
+      await message;
+      clearTimeout(enough);
+      await new Promise(r => setImmediate(r)); // (werift is done with it, its timer set)
+    } finally { transport.send = send; }
+    // The data has no timer of its own until the browser has answered: it would go again without the cookie.
+    this.timer3Cancel();
+    let n = 1, size = held[0].length;
+    while (n < held.length && size + padded(held[n].length - SCTP_HEAD) <= SCTP_MOST) size += padded(held[n++].length - SCTP_HEAD);
+    whole = joined(held.slice(0, n));
+    await transport.send(whole);
+    for (const packet of held.slice(n)) await transport.send(packet);
+  };
+  sctp.stateChanged.connected.subscribe(() => { if (whole && sctp.sentQueue.length && !sctp.timer3Handle) sctp.timer3Start(); });
+}
+const padded = n => (n + 3) & ~3;
+// Packets of one connection as one: the header once, each chunk filled up to four bytes, and the checksum over it all.
+function joined(packets) {
+  const out = Buffer.alloc(SCTP_HEAD + packets.reduce((n, p) => n + padded(p.length - SCTP_HEAD), 0));
+  packets[0].copy(out, 0, 0, 8);
+  let at = SCTP_HEAD;
+  for (const p of packets) { p.copy(out, at, SCTP_HEAD); at += padded(p.length - SCTP_HEAD); }
+  out.writeUInt32LE(crc32c(out) >>> 0, 8);
+  return out;
+}
+
 const DATA_CHANNEL_OPEN = 3;
 const WEBRTC_DCEP = 50;
 
@@ -387,6 +442,7 @@ export class HostPeer {
     numberOnce(this.pc.dtlsTransports[0]);
     retrySooner(this.pc.sctpTransport?.sctp, () => this.pc.iceTransports?.[0]?.connection?.nominated?.rtt);
     openAtOnce(this.pc.sctpTransport, Object.values(this.channels));
+    sendWithCookie(this.pc.sctpTransport.sctp);
     this.offerSdp = null;
     this.answerSdp = null;
     this.closed = false;
