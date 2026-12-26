@@ -340,7 +340,7 @@ picture than that; with `pointer: false`, for Macs with `pointer` in `caps`, the
 viewer draws itself: a phone, whose finger it then follows at once), `{t:"ping", n, ts}`, `{t:"bye"}`.
 
 Mac → viewer, while the picture is without the pointer: `{t:"cur", n, w, h, hx, hy, sw, sh, png?}`, its shape: `n` names it, `png` (base64)
-comes the first time, `w`, `h` and the hot spot `hx`, `hy` are points on a shown part of the screen `sw` × `sh` points large; `n: 0` is
+comes the first time, `w`, `h` and the hot spot `hx`, `hy` are points (Roost: pixels) on a shown part of the screen `sw` × `sh` large; `n: 0` is
 hidden, `n: null` in the picture again (a guest is watching it too, or the viewer asked). `{t:"curat", x, y}`: where it is, 0–1,
 whenever that changed; the viewer heeds it once its own moves have had time to arrive.
 

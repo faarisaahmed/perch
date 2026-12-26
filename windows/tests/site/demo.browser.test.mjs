@@ -16,6 +16,10 @@ const demoUrl = (params = {}) => `${stack.base}connect.html?${new URLSearchParam
 // Messages the viewer sent since `from` (an index into the demo's list).
 const messages = (page, from = 0) => page.eval(`window.__roost.demoMessages.slice(${from})`);
 const count = page => page.eval('window.__roost.demoMessages.length');
+
+// Touchpad mode is on by default on a phone: tests of tapping right where the finger is turn it off, as in More.
+const directTouch = page => page.eval(`(() => { const t = document.getElementById('optTouchpad'); t.checked = false;
+  t.dispatchEvent(new Event('change')); })()`);
 const without = (list, ...types) => list.filter(m => !types.includes(m.t));
 const keysOf = list => list.filter(m => m.t === 'k').map(m => `${m.c}${m.d ? '↓' : '↑'}${m.m}`);
 
@@ -802,6 +806,7 @@ test('phone: tapping a text box on the PC brings up the keyboard (Android) or as
     const h = v.videoHeight * s; const top = r.top + (r.height - h) / 2; return { top, h }; })()`);
   let page = await openPage(stack, demoUrl({ log: '0' }), { view: PHONE, ua: UA.android, name: 'android-kbd' });
   await ready(page);
+  await directTouch(page);
   let p = await pic();
   await page.tap(195, p.top + p.h * 0.2);
   await page.waitFor(`document.activeElement === document.getElementById('softkbd')`, { what: 'the keyboard, by itself' });
@@ -811,10 +816,12 @@ test('phone: tapping a text box on the PC brings up the keyboard (Android) or as
   await page.tap(195, p.top + p.h * 0.9);
   await page.waitFor(`document.activeElement !== document.getElementById('softkbd')`, { what: 'the keyboard put away' });
   assert.deepEqual(page.problems(), []);
+  await page.eval('localStorage.clear()'); // (a page that has been here before knows the keyboard)
   await page.close();
 
   page = await openPage(stack, demoUrl({ log: '0' }), { view: PHONE, ua: UA.iphone, name: 'iphone-kbd' });
   await ready(page);
+  await directTouch(page);
   p = await pic();
   await page.tap(195, p.top + p.h * 0.2);
   await page.waitFor(`document.getElementById('kbdFab').classList.contains('invite')`, { what: 'the "Tap to type" button' });
@@ -885,13 +892,13 @@ test('phone: the Dock at the bottom shrinks to an orb; the palette and Tweaks co
   await page.close();
 });
 
-test('phone: touchpad mode moves the PC’s pointer by how far the finger goes, and taps click where it is', async () => {
+test('phone: touchpad mode (on by default) moves the PC’s pointer by how far the finger goes, and taps click where it is', async () => {
   const page = await openPage(stack, demoUrl({ log: '0' }), { view: PHONE, ua: UA.iphone, name: 'touchpad' });
   await ready(page);
   await tweaks(page);
   assert.equal(await hidden(page, 'touchpadWrap'), false);
-  await page.click('#optTouchpad');
-  assert.equal(await page.eval(`JSON.parse(localStorage.getItem('roost.prefs.v1')).touchpad`), true, 'remembered');
+  assert.equal(await page.eval(`document.getElementById('optTouchpad').checked`), true, 'on without being chosen');
+  assert.equal(await page.eval(`JSON.parse(localStorage.getItem('roost.prefs.v1') ?? '{}').touchpad`), undefined);
   await page.eval(`window.__roost.viewer._toggleTweaks(false)`);
   const [sw] = await page.eval(`window.__roost.viewer.pointer.shownSize()`);
   // Wherever the finger is, the PC's pointer starts from where it was (the middle) and moves by the same amount.
@@ -901,6 +908,8 @@ test('phone: touchpad mode moves the PC’s pointer by how far the finger goes, 
   await page.touch('touchEnd', []);
   await page.waitFor(`window.__roost.demoMessages.slice(${n}).some(m => m.t === 'm')`, { what: 'pointer moves' });
   await sleep(100);
+  const note = `!!document.querySelector('#banners [data-id="touchnote"]')`;
+  assert.equal(await page.eval(note), true, 'said once how a finger works');
   const last = (await messages(page, n)).filter(m => m.t === 'm').at(-1);
   assert.ok(Math.abs(last.x - (0.5 + 50 * 1.6 / sw)) < 0.01, `pointer at ${last.x}`);
   assert.ok(Math.abs(last.y - 0.5) < 0.01);
@@ -911,6 +920,7 @@ test('phone: touchpad mode moves the PC’s pointer by how far the finger goes, 
   await page.waitFor(`window.__roost.demoMessages.slice(${n}).filter(m => m.t === 'b').length >= 2`, { what: 'the click' });
   const clicks = (await messages(page, n)).filter(m => m.t === 'b');
   assert.ok(clicks.every(c => Math.abs(c.x - last.x) < 1e-9 && Math.abs(c.y - last.y) < 1e-9), JSON.stringify(clicks));
+  await page.waitFor(`!(${note})`, { timeoutMs: 10000, what: 'the note going away by itself' });
   await page.eval(`localStorage.clear()`);
   assert.deepEqual(page.problems(), []);
   await page.close();
@@ -919,6 +929,7 @@ test('phone: touchpad mode moves the PC’s pointer by how far the finger goes, 
 test('phone: taps, double taps, long press, two-finger scroll, pinch zoom, the phone keyboard and the Key deck', async () => {
   const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone });
   await ready(page);
+  await directTouch(page);
   assert.equal(await page.eval(`document.getElementById('viewer').classList.contains('touch')`), true);
   assert.equal(await hidden(page, 'kbdFab'), false, 'keyboard button on a phone');
   await page.shot('viewer-demo-dock-phone');
@@ -1347,4 +1358,36 @@ test('phone held sideways: two fingers scroll, a flick glides on, and a touch st
   const then = await messages(page, n);
   assert.ok(!then.some(m => m.t === 'b'), 'no click: ' + JSON.stringify(then.filter(m => m.t !== 'w')));
   assert.ok(then.filter(m => m.t === 'w').length < 8, `${then.length} messages after the touch`);
+});
+
+test('phone: the pointer is drawn by the page, under the finger at once, and goes where the PC says after it stops', { timeout: 60_000 }, async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone, name: 'own-pointer' });
+  await ready(page);
+  await page.waitFor(`document.querySelector('.own-pointer')?.hidden === false`, { what: 'the pointer' });
+  assert.equal((await messages(page)).find(m => m.t === 'view').pointer, false, 'asked for a picture without it');
+  // Its tip (hot spot) on the page, against where the viewer says the PC's pointer is.
+  const off = () => page.eval(`(() => { const v = window.__roost.viewer, r = document.querySelector('.own-pointer').getBoundingClientRect();
+    const z = document.getElementById('video').getBoundingClientRect(), [vw, vh] = v.pointer.pictureSize(), k = Math.min(z.width / vw, z.height / vh);
+    const x = z.left + (z.width - vw * k) / 2 + v.pointer.last.x * vw * k, y = z.top + (z.height - vh * k) / 2 + v.pointer.last.y * vh * k;
+    return [r.left + r.width / 14 - x, r.top + r.height / 20 - y, r.left]; })()`);
+  // Every touch move: read back in the very task that handled it, before anything could have come from the PC.
+  await page.eval(`(() => { window.__late = []; document.getElementById('surface').addEventListener('pointermove', () => {
+    const v = window.__roost.viewer; window.__late.push([v.pointer.last.x, v.ownPointer.at.x]); }); })()`);
+  const [, , from] = await off();
+  await page.touch('touchStart', [{ x: 150, y: 400, id: 0 }]);
+  for (let i = 1; i <= 8; i++) { await page.touch('touchMove', [{ x: 150 + 8 * i, y: 400 - 4 * i, id: 0 }]); await sleep(16); }
+  const late = await page.eval('window.__late');
+  assert.ok(late.length >= 6 && late.every(([a, b]) => a === b), JSON.stringify(late));
+  const [dx, dy, to] = await off();
+  assert.ok(Math.abs(dx) < 1 && Math.abs(dy) < 1 && to > from + 40, JSON.stringify([dx, dy, from, to]));
+  await page.eval(`window.__roost.viewer._message({ t: 'curat', x: 0.25, y: 0.25 })`);
+  assert.notEqual(await page.eval('window.__roost.viewer.pointer.last.x'), 0.25, 'not while the finger moves it');
+  await page.touch('touchEnd', []);
+  await page.waitFor('window.__roost.viewer.pointer.last.x === 0.25', { what: 'where the PC says it is' });
+  const settled = await off();
+  assert.ok(Math.abs(settled[0]) < 1 && Math.abs(settled[1]) < 1, JSON.stringify(settled));
+  await page.eval(`window.__roost.viewer._message({ t: 'cur', n: 0 })`);
+  assert.equal(await page.eval(`document.querySelector('.own-pointer').hidden`), true, 'hidden on the PC, hidden here');
+  await directTouch(page);
+  await page.waitFor(`window.__roost.demoMessages.filter(m => m.t === 'view').at(-1).pointer === true`, { what: 'the pointer back in the picture' });
 });

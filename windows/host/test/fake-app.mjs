@@ -202,6 +202,7 @@ export class FakeApp extends EventEmitter {
           if (cmd.window && cmd.window !== 7) this.event({ e: 'window-gone', window: cmd.window });
           this.event({
             e: 'capture-started', display: cmd.display ?? 1, width: 640, height: 360, fps: cmd.fps ?? 30,
+            ...(cmd.pointer === false ? { pointer: false } : {}),
             ...(cmd.window === 7 ? { window: 7 } : {}),
           });
         } else {

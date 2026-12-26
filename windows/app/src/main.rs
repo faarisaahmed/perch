@@ -20,6 +20,7 @@ mod media;
 mod mic;
 mod options;
 mod planner;
+mod pointer;
 mod selftest;
 mod sizing;
 mod sys;

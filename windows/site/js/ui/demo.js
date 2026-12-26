@@ -16,6 +16,13 @@ export function startDemo(app) {
   setSize(display);
   const ctx = canvas.getContext('2d');
   let last = null; // last pointer position the "PC" got, drawn as a cursor
+  let ownDrawn = false; // the page draws the pointer itself: not in the picture then
+  const arrow = () => {
+    const c = Object.assign(document.createElement('canvas'), { width: 28, height: 40 }), x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.strokeStyle = '#000'; x.lineWidth = 2;
+    x.beginPath(); x.moveTo(2, 2); x.lineTo(26, 26); x.lineTo(14, 27); x.lineTo(3, 36); x.closePath(); x.fill(); x.stroke();
+    return c.toDataURL('image/png').split(',')[1];
+  };
   let clicks = [];  // recent clicks, drawn as rings
 
   const draw = now => {
@@ -67,7 +74,7 @@ export function startDemo(app) {
       ctx.arc(c.x * w, c.y * h, 6 + (now - c.t) / 25, 0, Math.PI * 2);
       ctx.stroke();
     }
-    if (last) {
+    if (last && !ownDrawn) {
       ctx.fillStyle = '#000';
       ctx.beginPath();
       ctx.moveTo(last.x * w, last.y * h);
@@ -127,7 +134,7 @@ export function startDemo(app) {
   let shown = null;
   const session = {
     stream,
-    caps: ['window', 'textfocus', 'clipboard', 'clipimg', 'levels', 'hide', 'fps60', 'pinch'],
+    caps: ['view', 'window', 'textfocus', 'clipboard', 'clipimg', 'levels', 'hide', 'fps60', 'pinch', 'pointer'],
     controlBacklog: () => 0,
     clipboard: 'Text copied on the demo PC',
     onmessage: () => {},
@@ -135,6 +142,11 @@ export function startDemo(app) {
     onlink: () => {},
     send(m) {
       log('control', m);
+      if (m.t === 'view' && typeof m.pointer === 'boolean' && ownDrawn === m.pointer) {
+        ownDrawn = !m.pointer;
+        setTimeout(() => this.onmessage(ownDrawn ? { t: 'cur', n: 1, w: 14, h: 20, hx: 1, hy: 1, sw: display.width, sh: display.height, png: arrow() } : { t: 'cur', n: null }), 20);
+        if (ownDrawn) setTimeout(() => this.onmessage({ t: 'curat', x: last?.x ?? 0.5, y: last?.y ?? 0.5 }), 20);
+      }
       if (m.t === 'ping') setTimeout(() => this.onmessage({ t: 'pong', n: m.n, ts: m.ts }), 12);
       if (m.t === 'display') {
         display = DISPLAYS.find(d => d.id === m.id) || display;

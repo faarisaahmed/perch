@@ -17,6 +17,7 @@ pub fn find_window(_id: u32) -> Option<WindowInfo> { None }
 pub fn raise_window(_id: u32) -> bool { false }
 pub fn fit_window(_id: u32, _aspect: f64) -> Result<(), String> { Err("not on this system".into()) }
 pub fn video_source(_d: &DisplayInfo) -> Result<Box<dyn VideoSource>, String> { Err("Only --synthetic works on this system.".into()) }
+pub fn pointer_looker() -> crate::pointer::Looker { crate::pointer::synthetic() }
 pub fn audio_capture(_s: AudioSink) -> Result<Box<dyn AudioCapture>, String> { Err("no sound capture on this system".into()) }
 pub fn speakers(_level: f64) {}
 pub fn speakers_recover() {}

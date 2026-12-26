@@ -2,6 +2,7 @@
 //! (or the synthetic pattern) and the sound, and hands encoded video and audio to the host. docs/PROTOCOL.md,
 //! "WebRTC" and "IPC". Commands come from the controller thread; pictures are taken and encoded on one session
 //! thread; sound comes on its source's own thread.
+use crate::pointer::{LookerFactory, PointerWatch};
 use crate::media::h264::{self, H264};
 use crate::media::opus::AudioPipeline;
 use crate::media::yuv::I420;
@@ -84,6 +85,7 @@ enum Msg {
     Fps(u32),
     Reconfigure { w: usize, h: usize, fps: u32, kbps: u32, max_qp: Option<u8>, high: bool, region: Option<Rect> },
     Move(Rect),
+    Pointer(bool),
     Stop,
 }
 
@@ -132,13 +134,16 @@ pub struct CaptureController {
     /// the encoder several times a second.
     pending_size: Option<(f64, f64)>,
     failures: Arc<Mutex<Vec<String>>>,
+    /// Tells of the pointer while the picture is without it.
+    pub looker: Option<LookerFactory>,
+    pointer: Option<PointerWatch>,
 }
 
 impl CaptureController {
     pub fn new(sink: Arc<dyn Sink>, sources: SourceFactory, audio_factory: AudioFactory, displays: Displays, find_window: FindWindow) -> Self {
         Self { sink, sources, audio_factory, displays, find_window, session: None, shown: Arc::new(Mutex::new(None)),
             audio: None, pipeline: Arc::new(Mutex::new(None)), levels: AudioLevels::NORMAL, last_request: None,
-            pending_size: None, failures: Arc::new(Mutex::new(vec![])) }
+            pending_size: None, failures: Arc::new(Mutex::new(vec![])), looker: None, pointer: None }
     }
 
     pub fn levels(&self) -> AudioLevels { self.levels }
@@ -230,6 +235,7 @@ impl CaptureController {
         let current = self.shown.lock().unwrap().clone();
         if let (Some(cur), Some(s)) = (current, self.session.as_mut()) {
             if cur.display.id == display.id && cur.audio == request.audio {
+                if s.request.pointer != request.pointer { let _ = s.tx.send(Msg::Pointer(request.pointer)); }
                 if cur.width == w && cur.height == h && cur.region == region && cur.fps == request.fps && s.request.max_qp == request.max_qp && s.request.high == request.high {
                     // Same picture: keep the stream, take the new bitrate, and send a keyframe for whoever asked.
                     let _ = s.tx.send(Msg::Bitrate(request.kbps));
@@ -267,6 +273,7 @@ impl CaptureController {
             }
         };
         source.configure(region, w, h);
+        source.draw_pointer(request.pointer);
         let source_took = started.elapsed();
         let (encoder, encoder_took) = match making.join().unwrap_or_else(|_| Err("the encoder thread stopped".into())) {
             Ok(e) => e,
@@ -319,12 +326,16 @@ impl CaptureController {
         }
     }
 
-    fn emit_started(&self) {
+    fn emit_started(&mut self) {
+        self.pointer = None;
         let Some(s) = self.shown.lock().unwrap().clone() else { return };
         let mut e = json!({"e": "capture-started", "display": s.display.id, "width": s.width, "height": s.height,
                            "fps": s.fps, "profile": "baseline", "encoder": h264::NAME});
         if let Some(w) = s.window { e["window"] = json!(w); }
+        let without = self.session.as_ref().is_some_and(|s| !s.request.pointer);
+        if without { e["pointer"] = json!(false); }
         self.sink.event(e);
+        if let (true, Some(l)) = (without, &self.looker) { self.pointer = Some(PointerWatch::start(l(), self.shown.clone(), self.sink.clone())); }
     }
 
     /// Stops capture. `notify` false is for when there is no host left to tell.
@@ -337,6 +348,7 @@ impl CaptureController {
     }
 
     fn teardown(&mut self) {
+        self.pointer = None;
         if let Some(mut s) = self.session.take() {
             let _ = s.tx.send(Msg::Stop);
             if let Some(t) = s.thread.take() { let _ = t.join(); }
@@ -400,6 +412,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
     let mut have = false;
     let mut fps = request.fps;
     let mut max_qp = request.max_qp;
+    let mut pointer = request.pointer;
     let mut region: Option<Rect> = None;
     let mut last_encode = Instant::now() - Duration::from_secs(10);
     let mut pacer = Pacer { due: Instant::now() };
@@ -421,6 +434,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                 Ok(Msg::Bitrate(k)) => enc.set_bitrate(k),
                 Ok(Msg::MaxQp(q)) => if q != max_qp { max_qp = q; relaxed = false; rebuild_cap(&mut enc, q); },
                 Ok(Msg::Fps(f)) => { fps = f; enc.set_fps(f); pacer = Pacer { due: Instant::now() }; }
+                Ok(Msg::Pointer(on)) => { pointer = on; source.draw_pointer(on); }
                 Ok(Msg::Move(r)) => { region = Some(r); source.configure(region, enc.width, enc.height); }
                 Ok(Msg::Reconfigure { w, h, fps: f, kbps, max_qp: q, high, region: r }) => {
                     match enc.resized(w, h, f, kbps, q, high) {
@@ -458,7 +472,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                 lost_since.get_or_insert_with(Instant::now);
                 std::thread::sleep(Duration::from_millis(250));
                 match sources(&display, fps) {
-                    Ok(mut s) => { s.configure(region, enc.width, enc.height); source = s; rebuilds += 1; }
+                    Ok(mut s) => { s.configure(region, enc.width, enc.height); s.draw_pointer(pointer); source = s; rebuilds += 1; }
                     Err(e) => if rebuilds == 0 { warn!("capture can't restart yet: {e}") },
                 }
                 false
@@ -622,6 +636,35 @@ mod tests {
             println!("capture started in {} ms", t.elapsed().as_millis());
             c.stop("requested", true);
         }
+    }
+
+    #[test]
+    fn without_the_pointer_it_is_told_of_instead() {
+        let sink = Arc::new(Collect::default());
+        let mut c = controller(sink.clone());
+        c.looker = Some(Arc::new(crate::pointer::synthetic));
+        let named = |from: usize, e: &str| sink.events.lock().unwrap()[from..].iter().filter(|v| v["e"] == e).cloned().collect::<Vec<_>>();
+        let told = |from: usize| {
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while named(from, "pointer-at").is_empty() && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+            (named(from, "capture-started"), named(from, "pointer-shape"), named(from, "pointer-at"))
+        };
+        let without = CaptureRequest { max_edge: 640, pointer: false, ..Default::default() };
+        // Afresh every time: a viewer that has just come knows no shape yet.
+        for _ in 0..2 {
+            let from = sink.events.lock().unwrap().len();
+            c.capture(without.clone());
+            let (started, shape, at) = told(from);
+            assert_eq!(started[0]["pointer"], false);
+            assert!(shape[0]["png"].is_string() && shape[0]["n"] == 1);
+            assert_eq!((&at[0]["x"], &at[0]["y"]), (&json!(0.5), &json!(0.5)));
+        }
+        let from = sink.events.lock().unwrap().len();
+        c.capture(CaptureRequest { pointer: true, ..without });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(named(from, "capture-started")[0].get("pointer").is_none(), "in the picture again");
+        assert!(named(from, "pointer-at").is_empty() && named(from, "pointer-shape").is_empty(), "and no more of it");
+        c.stop("requested", true);
     }
 
     #[test]

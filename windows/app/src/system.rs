@@ -67,6 +67,8 @@ pub trait VideoSource: Send {
     fn configure(&mut self, region: Option<Rect>, w: usize, h: usize);
     /// Waits up to `timeout` for a new picture. Ok(true): `out` holds it; Ok(false): nothing new on screen.
     fn next(&mut self, out: &mut I420, timeout: Duration) -> Result<bool, SourceError>;
+    /// Whether the mouse pointer is in the picture (it is, until told otherwise).
+    fn draw_pointer(&mut self, _on: bool) {}
     /// When the last picture came off the screen, before it was read out and converted, where the source knows.
     fn taken(&self) -> Option<Instant> { None }
     /// What the last picture took: waiting for the graphics chip's copy, reading it out, converting it.

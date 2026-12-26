@@ -2,6 +2,7 @@
 //! changed, gives the pointer separately), with a GDI fallback for the PCs where it isn't available (some virtual
 //! machines and remote sessions, hybrid-graphics laptops where the display hangs off the other GPU).
 use super::screens;
+use crate::pointer::{see_through, Look, Looker, Shape};
 use crate::media::yuv::{Bgra, Converter, I420};
 use crate::planner::Rect;
 use crate::system::{DisplayInfo, SourceError, VideoSource};
@@ -176,6 +177,25 @@ impl OwnPointer {
     }
 }
 
+/// The pointer for a viewer that draws it itself.
+pub fn pointer_looker() -> Looker {
+    let mut handle = 0usize;
+    Box::new(move || unsafe {
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        // (The lock screen's picture has its pointer in it, and an administrator prompt's desktop isn't ours to ask about.)
+        let ours = !super::locked::in_picture() && GetCursorInfo(&mut ci).is_ok();
+        let mut look = Look { shown: ours && ci.flags == CURSOR_SHOWING, x: ci.ptScreenPos.x as f64, y: ci.ptScreenPos.y as f64, shape: None };
+        if look.shown && ci.hCursor.0 as usize != handle {
+            let mut p = Pointer::default();
+            if let Some((hx, hy)) = cursor_picture(ci.hCursor, &mut p) {
+                handle = ci.hCursor.0 as usize;
+                look.shape = Some(Shape { w: p.w, h: p.h, hx, hy, rgba: see_through(&p.shape, p.w, p.h) });
+            }
+        }
+        look
+    })
+}
+
 /// Puts the cursor's picture into `p`; its hot spot.
 unsafe fn cursor_picture(cursor: HCURSOR, p: &mut Pointer) -> Option<(i32, i32)> {
     let mut ii = ICONINFO::default();
@@ -230,7 +250,11 @@ struct Duplication {
     have: bool,
     /// Another part or size was asked for: what is on the screen is shown anew, moved or not.
     anew: bool,
+    /// Stands in until there is a first picture (`meanwhile`).
+    stand_in: Option<GdiSource>,
     pointer: Pointer,
+    /// The viewer sees it in the picture; otherwise it draws it itself, and moves of the pointer alone make no picture.
+    draws: bool,
     /// In use while the pointer is hidden on the PC's own screens.
     own: Option<OwnPointer>,
     /// What is shown, without the pointer, as of the last compose; `stale` says what of it is older than the staging texture.
@@ -293,7 +317,7 @@ impl Duplication {
                     }.map_err(|e| format!("DuplicateOutput: {e}"))?;
                     let dd = dup.GetDesc();
                     return Ok(Self { device, ctx, dup, staging: None, dw: dd.ModeDesc.Width as usize, dh: dd.ModeDesc.Height as usize,
-                        rotation: dd.Rotation, display, region: None, w: 0, h: 0, have: false, anew: false, pointer: Pointer::default(), own: None,
+                        rotation: dd.Rotation, display, region: None, w: 0, h: 0, have: false, anew: false, stand_in: None, pointer: Pointer::default(), draws: true, own: None,
                         crop: vec![], stale: Stale::All, drawn_on: 0..0, whole_at: Instant::now(), conv: Converter::default(), taken: None, took: Default::default(),
                         #[cfg(test)] proof: None });
                 }
@@ -338,6 +362,19 @@ impl Duplication {
             .filter(|p| p.right > p.left && p.bottom > p.top).collect();
         let area: f64 = parts.iter().map(|p| (p.right - p.left) as f64 * (p.bottom - p.top) as f64).sum();
         (!parts.is_empty() && parts.len() <= MOST_PARTS && area <= MOSTLY * dw as f64 * dh as f64).then_some(parts)
+    }
+
+    /// Desktop Duplication gives the whole screen first, unless the pointer moved since it started: then its first news is of the
+    /// pointer only, with a black picture, and on a screen that stands still no other ever comes. A plain screenshot does until then.
+    fn meanwhile(&mut self, out: &mut I420) -> Result<bool, SourceError> {
+        let mut g = self.stand_in.take().unwrap_or_else(|| { crate::info!("the screen stands still: a screenshot until it changes"); GdiSource::new(self.display) });
+        (g.region, g.w, g.h, g.draws) = (self.region, self.w, self.h, self.draws);
+        self.taken = Some(Instant::now());
+        self.took = Default::default();
+        g.last.clear();
+        let got = g.look(out);
+        self.stand_in = Some(g);
+        got
     }
 
     /// Copies what is shown out of the staging texture (turning it upright if the display is rotated), draws the
@@ -389,7 +426,7 @@ impl Duplication {
             }
             self.ctx.Unmap(&staging, 0);
         } }
-        let under = self.pointer.under(&self.crop, rw, rh, rx as i32, ry as i32);
+        let under = if self.draws { self.pointer.under(&self.crop, rw, rh, rx as i32, ry as i32) } else { vec![] };
         // Only the rows that changed are converted: with something new in them, and where the pointer was and is.
         let row = rw * 4;
         let on = under.first().map_or(0, |(at, _)| at / row)..under.last().map_or(0, |(at, _)| at / row + 1);
@@ -399,7 +436,7 @@ impl Duplication {
             Stale::Parts(p) => Some(p.iter().map(|p| (p.top as usize).saturating_sub(ry).min(rh)..(p.bottom as usize).saturating_sub(ry).min(rh))
                 .chain([was, on]).filter(|r| !r.is_empty()).collect::<Vec<_>>()),
         };
-        self.pointer.draw(&mut self.crop, rw, rh, rx as i32, ry as i32);
+        if self.draws { self.pointer.draw(&mut self.crop, rw, rh, rx as i32, ry as i32); }
         self.took[1] = t.elapsed() - self.took[0];
         let src = Bgra { width: rw, height: rh, stride: rw * 4, data: &self.crop };
         self.conv.convert_changed(&src, self.w, self.h, out, changed.as_deref());
@@ -425,16 +462,17 @@ impl VideoSource for Duplication {
         if super::ui::arrow_hidden() != self.own.is_some() { self.own = if self.own.is_none() { Some(OwnPointer::default()) } else { None }; }
         unsafe {
             // Nothing tells of a hidden pointer's moves, so look often.
-            let mut moved = std::mem::take(&mut self.anew) && self.have;
+            let anew = std::mem::take(&mut self.anew);
+            let mut moved = anew && self.have;
             loop {
                 let left = until.saturating_duration_since(Instant::now());
-                if let Some(o) = &mut self.own { moved |= o.look(&mut self.pointer, &self.display); }
-                let wait = if moved { Duration::ZERO } else if self.own.is_some() { left.min(Duration::from_millis(8)) } else { left };
+                if let (true, Some(o)) = (self.draws, &mut self.own) { moved |= o.look(&mut self.pointer, &self.display); }
+                let wait = if moved { Duration::ZERO } else if self.draws && self.own.is_some() { left.min(Duration::from_millis(8)) } else { left };
                 match self.dup.AcquireNextFrame(wait.as_millis() as u32, &mut info, &mut res) {
                 Ok(()) => break,
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                     if moved && self.have { self.taken = Some(Instant::now()); self.compose(out).map_err(SourceError::Lost)?; return Ok(true); }
-                    if left.is_zero() || self.own.is_none() { return Ok(false); }
+                    if left.is_zero() || self.own.is_none() { return if anew && !self.have { self.meanwhile(out) } else { Ok(false) }; }
                 }
                 // ACCESS_LOST: a mode change, full-screen app, the lock screen or a UAC prompt. Rebuild.
                 Err(e) => return Err(SourceError::Lost(e.message())),
@@ -446,7 +484,7 @@ impl VideoSource for Duplication {
                 self.pointer.visible = info.PointerPosition.Visible.as_bool();
                 self.pointer.x = info.PointerPosition.Position.x;
                 self.pointer.y = info.PointerPosition.Position.y;
-                changed = true;
+                changed |= self.draws;
             }
             if info.PointerShapeBufferSize > 0 && self.own.is_none() {
                 let mut buf = vec![0u8; info.PointerShapeBufferSize as usize];
@@ -482,15 +520,22 @@ impl VideoSource for Duplication {
                             }
                         }
                         self.have = true;
+                        self.stand_in = None;
                         changed = true;
                     }
                 }
             }
             let _ = self.dup.ReleaseFrame();
+            if !self.have && (changed || anew) { return self.meanwhile(out); }
             if !changed || !self.have { return Ok(false); }
         }
         self.compose(out).map_err(SourceError::Lost)?;
         Ok(true)
+    }
+
+    fn draw_pointer(&mut self, on: bool) {
+        self.anew |= self.draws != on;
+        self.draws = on;
     }
 
     fn taken(&self) -> Option<Instant> { self.taken }
@@ -510,13 +555,25 @@ struct GdiSource {
     buf: Vec<u8>,
     conv: Converter,
     last_at: Instant,
+    draws: bool,
 }
 
 unsafe impl Send for GdiSource {}
 
 impl GdiSource {
     fn new(display: Rect) -> Self {
-        Self { display, region: None, w: 0, h: 0, last: vec![], buf: vec![], conv: Converter::default(), last_at: Instant::now() }
+        Self { display, region: None, w: 0, h: 0, last: vec![], buf: vec![], conv: Converter::default(), last_at: Instant::now(), draws: true }
+    }
+
+    /// What is on the screen now; false when it is what it was at the last look.
+    fn look(&mut self, out: &mut I420) -> Result<bool, SourceError> {
+        let r = self.region.unwrap_or(Rect::new(0.0, 0.0, self.display.w, self.display.h));
+        self.grab(r).map_err(SourceError::Lost)?;
+        if self.buf == self.last { return Ok(false); }
+        std::mem::swap(&mut self.buf, &mut self.last);
+        let src = Bgra { width: r.w as usize, height: r.h as usize, stride: r.w as usize * 4, data: &self.last };
+        self.conv.convert(&src, self.w, self.h, out);
+        Ok(true)
     }
 
     fn grab(&mut self, r: Rect) -> Result<(), String> {
@@ -537,7 +594,7 @@ impl GdiSource {
                 let r = BitBlt(mem, 0, 0, w, h, Some(screen), x, y, SRCCOPY | CAPTUREBLT).map_err(|e| e.to_string());
                 // The pointer isn't part of the screen's picture: draw it like Windows would.
                 let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
-                if GetCursorInfo(&mut ci).is_ok() && ci.flags == CURSOR_SHOWING {
+                if self.draws && GetCursorInfo(&mut ci).is_ok() && ci.flags == CURSOR_SHOWING {
                     let mut ii = ICONINFO::default();
                     if GetIconInfo(ci.hCursor.into(), &mut ii).is_ok() {
                         let p = POINT { x: ci.ptScreenPos.x - x - ii.xHotspot as i32, y: ci.ptScreenPos.y - y - ii.yHotspot as i32 };
@@ -563,6 +620,8 @@ impl GdiSource {
 }
 
 impl VideoSource for GdiSource {
+    fn draw_pointer(&mut self, on: bool) { self.draws = on; }
+
     fn configure(&mut self, region: Option<Rect>, w: usize, h: usize) {
         self.region = region;
         self.w = w;
@@ -575,13 +634,7 @@ impl VideoSource for GdiSource {
         let wait = Duration::from_millis(33).saturating_sub(self.last_at.elapsed()).min(timeout);
         std::thread::sleep(wait);
         self.last_at = Instant::now();
-        let r = self.region.unwrap_or(Rect::new(0.0, 0.0, self.display.w, self.display.h));
-        self.grab(r).map_err(SourceError::Lost)?;
-        if self.buf == self.last { return Ok(false); }
-        std::mem::swap(&mut self.buf, &mut self.last);
-        let src = Bgra { width: r.w as usize, height: r.h as usize, stride: r.w as usize * 4, data: &self.last };
-        self.conv.convert(&src, self.w, self.h, out);
-        Ok(true)
+        self.look(out)
     }
 
     fn taken(&self) -> Option<Instant> { Some(self.last_at) }
@@ -729,6 +782,64 @@ mod pointer_tests {
         let back = windows_draws_it(&d);
         println!("pointer hidden by another: {hidden}, back once it was killed: {back}");
         assert!(hidden && back);
+    }
+
+    /// The pointer moving just as the capture starts: the first picture still comes at once, and is the screen's.
+    #[test]
+    fn the_first_picture_comes_though_the_pointer_moved() {
+        if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
+        let main = super::super::displays().into_iter().find(|d| d.main).unwrap();
+        let (dev, rect) = screens::device_name(main.id).unwrap();
+        to_the_middle(main.rect);
+        let light = |p: &I420| p.y.iter().map(|v| *v as f64).sum::<f64>() / p.y.len() as f64;
+        for move_first in [false, true, true, true] {
+            let mut d = match Duplication::new(&dev, rect) { Ok(d) => d, Err(e) => return println!("no duplication here: {e}") };
+            d.configure(None, 640, 360);
+            if move_first { nudge(9); std::thread::sleep(Duration::from_millis(30)); }
+            let (mut pic, t) = (I420::new(640, 360), Instant::now());
+            let mut came = false;
+            while !came && t.elapsed() < Duration::from_secs(1) {
+                if move_first { nudge(5); }
+                came = d.next(&mut pic, Duration::from_millis(50)).unwrap();
+            }
+            let took = t.elapsed().as_millis();
+            let (mut g, mut same) = (GdiSource::new(rect), I420::new(640, 360));
+            g.configure(None, 640, 360);
+            assert!(g.next(&mut same, Duration::from_millis(50)).unwrap());
+            let off = pic.y.iter().zip(&same.y).filter(|(a, b)| a.abs_diff(**b) > 24).count() * 100 / pic.y.len();
+            println!("0 moves: first picture, pointer moved {move_first}: {came} after {took} ms, light {:.0} (a screenshot {:.0}), {off}% differs", light(&pic), light(&same));
+            assert!(came && off < 5);
+        }
+    }
+
+    /// Left to the viewer to draw, the pointer's moves make no pictures; what is told of it is where Windows has it.
+    #[test]
+    fn a_pointer_the_viewer_draws_makes_no_pictures() {
+        if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
+        let main = super::super::displays().into_iter().find(|d| d.main).unwrap();
+        let (dev, rect) = screens::device_name(main.id).unwrap();
+        let mut d = match Duplication::new(&dev, rect) { Ok(d) => d, Err(e) => return println!("no duplication here: {e}") };
+        d.configure(None, 640, 360);
+        to_the_middle(main.rect);
+        moved(&mut d);
+        let (with, mut look) = (moved(&mut d).3, pointer_looker());
+        let first = look();
+        d.draw_pointer(false);
+        let mut pic = I420::new(640, 360);
+        assert!(d.next(&mut pic, Duration::ZERO).unwrap(), "without it at once");
+        let without = moved(&mut d);
+        let now = look();
+        let s = first.shape.expect("its shape at the first look");
+        let solid = s.rgba.chunks(4).filter(|p| p[3] > 128).count();
+        println!("20 moves: {with} pictures with the pointer, {} without; {}x{}, {solid} pixels of it solid, hot spot {},{}", without.3, s.w, s.h, s.hx, s.hy);
+        assert!(first.shown && now.shown && now.x > first.x, "it moves: {} {}", first.x, now.x);
+        assert!(solid > 20 && solid < s.w * s.h);
+        assert!((now.x - main.rect.x - without.1 as f64 - s.hx as f64).abs() <= 2.0 || now.shape.is_some(), "where the picture had it: {} {}", now.x, without.1);
+        assert!(with >= 10 && without.3 <= with / 2, "{with} and {}", without.3);
+        d.draw_pointer(true);
+        assert!(d.next(&mut pic, Duration::ZERO).unwrap(), "back at once");
     }
 
     /// With the curtain up the PC's own screen has no pointer, and the viewer's picture still does. Moves the real

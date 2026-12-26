@@ -188,6 +188,18 @@ test('the real app and host: set up, pair from the website, picture from OpenH26
     await page.waitFor(`!!document.querySelector('#banners [data-id="viewonly"]')`, { what: 'the view-only note' });
     assert.deepEqual(echoed, [], 'nothing forwarded without Accessibility');
   }
+  // A page that draws the pointer itself (a phone does): the app makes a picture without it, and says what it looks like
+  // and where it is; asked back, it is in the picture again.
+  if (!REAL) {
+    await page.eval(`(() => { const v = window.__roost.viewer; v._drawsPointer = () => true; v._reportView(); })()`);
+    const drawn = await page.waitFor(`(() => { const e = document.querySelector('.own-pointer'), o = window.__roost.viewer.ownPointer;
+      return e && !e.hidden && e.naturalWidth > 0 && { px: e.naturalWidth, w: o.shape.w, sw: o.shape.sw, at: o.at, shown: e.getBoundingClientRect().width }; })()`,
+      { timeoutMs: 10000, what: 'the pointer, from the app' });
+    assert.deepEqual(drawn.at, { x: 0.5, y: 0.5 });
+    assert.ok(drawn.px === drawn.w && drawn.w > 5 && drawn.shown > 1 && drawn.shown < drawn.w * 2, JSON.stringify(drawn));
+    await page.eval(`(() => { const v = window.__roost.viewer; v._drawsPointer = () => false; v._reportView(); })()`);
+    await page.waitFor(`document.querySelector('.own-pointer').hidden`, { timeoutMs: 10000, what: 'the pointer back in the picture' });
+  }
   // One window: the picker lists the app's pretend window (800 by 600), and choosing it turns the picture into
   // just that window, in its 4:3 shape.
   await page.eval(`window.__roost.viewer._toggleTweaks(true)`);

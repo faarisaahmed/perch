@@ -449,6 +449,9 @@ fn take_typing(h: HANDLE, wanted: &Mutex<Wanted>) {
 static TYPING: Mutex<Option<(u64, std::fs::File)>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// Whether the lock screen is what the viewer sees.
+pub fn in_picture() -> bool { TYPING.lock().unwrap().is_some() }
+
 /// Sends an input message to the lock screen. False: it isn't shown (any more), so it is for the desktop as usual.
 pub fn input(payload: &[u8]) -> bool {
     let mut t = TYPING.lock().unwrap();

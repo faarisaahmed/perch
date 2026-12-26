@@ -133,7 +133,7 @@ export function startDemo(app) {
       if (m.t === 'view' && typeof m.pointer === 'boolean' && ownDrawn === m.pointer) {
         ownDrawn = !m.pointer;
         setTimeout(() => this.onmessage(ownDrawn ? { t: 'cur', n: 1, w: 14, h: 20, hx: 1, hy: 1, sw: display.width, sh: display.height, png: arrow() } : { t: 'cur', n: null }), 20);
-        if (ownDrawn) setTimeout(() => this.onmessage({ t: 'curat', x: 0.5, y: 0.5 }), 20);
+        if (ownDrawn) setTimeout(() => this.onmessage({ t: 'curat', x: last?.x ?? 0.5, y: last?.y ?? 0.5 }), 20);
       }
       if (m.t === 'ping') setTimeout(() => this.onmessage({ t: 'pong', n: m.n, ts: m.ts }), 12);
       if (m.t === 'display') {

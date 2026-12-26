@@ -115,6 +115,7 @@ pub fn find_window(id: u32) -> Option<WindowInfo> { screens::find_window(id) }
 pub fn raise_window(id: u32) -> bool { screens::raise_window(id) }
 pub fn fit_window(id: u32, aspect: f64) -> Result<(), String> { screens::fit_window(id, aspect) }
 pub fn video_source(d: &DisplayInfo) -> Result<Box<dyn VideoSource>, String> { capture::source(d) }
+pub fn pointer_looker() -> crate::pointer::Looker { capture::pointer_looker() }
 pub fn audio_capture(sink: AudioSink) -> Result<Box<dyn AudioCapture>, String> { audio::capture(sink) }
 pub fn speakers(level: f64) { audio::speakers(level) }
 pub fn speakers_recover() { audio::speakers_recover() }

@@ -101,7 +101,8 @@ impl App {
         let find: crate::capture::FindWindow = Arc::new(move |id| {
             if synthetic { (id == system::SYNTHETIC_WINDOW).then(system::synthetic_window) } else { sys::find_window(id) }
         });
-        let capture = CaptureController::new(Arc::new(out.clone()), sources, audio, displays, find);
+        let mut capture = CaptureController::new(Arc::new(out.clone()), sources, audio, displays, find);
+        capture.looker = Some(Arc::new(move || if synthetic { crate::pointer::synthetic() } else { sys::pointer_looker() }));
         let input_tx = Self::start_input(&o, out.clone(), capture.shown.clone());
         let mic: Arc<Mutex<Option<sys::MicPlayer>>> = Arc::new(Mutex::new(None));
         let (mic_tx, mic_rx) = mpsc::channel::<Vec<u8>>();

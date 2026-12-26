@@ -42,10 +42,11 @@ export class PointerInput {
   // comes in on the display beyond). Called with null when the pointer leaves the picture.
   constructor({ surface, video, session, view, size, enabled = () => true, onActivity = () => {}, touchpad = () => false,
     onSwipe = () => {}, swipesOn = () => false, layout = { get: () => FIT, pan: () => {} }, mouseSpeed = () => 1, onEdge = () => null,
-    ctrlHeld = () => false, pinches = () => false }) {
+    ctrlHeld = () => false, pinches = () => false, onMoved = () => {} }) {
+    // onMoved({x, y}): this page moved the PC's pointer there.
     // mouseSpeed(): how far a captured mouse moves the PC's pointer, 1 = as far as on this screen.
     Object.assign(this, { surface, video, session, view, size, enabled, onActivity, touchpad, onSwipe, swipesOn, layout, mouseSpeed, onEdge,
-      ctrlHeld, pinches });
+      ctrlHeld, pinches, onMoved });
     this.swipe = new SwipeDetector();
     this.clicks = new ClickCounter();
     this.wheel = new WheelAccumulator();
@@ -272,6 +273,7 @@ export class PointerInput {
   }
 
   _sendSoon() {
+    this.onMoved(this.pendingMove);
     const wait = MOVE_GAP_MS - (performance.now() - (this.movedAt ?? -Infinity));
     if (wait <= 0) {
       clearTimeout(this.moveTimer);
@@ -447,6 +449,7 @@ export class PointerInput {
       }
       const p = this.map(a.x, a.y);
       this.last = { x: p.x, y: p.y };
+      this.onMoved(this.last);
       if (a.a === 'move' || a.a === 'drag') {
         this._queueMove(p.x, p.y);
       } else if (a.a === 'click') {

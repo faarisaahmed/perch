@@ -22,7 +22,9 @@ export function defaultPrefs({ apple = false } = {}) {
     netBlocked: 0,
     // When a direct attempt from this browser last heard nothing back (ms since 1970), or 0 (connection.js deadBefore).
     directDead: 0,
-    captureOnClick: false, hideCursor: false, touchpad: false,
+    captureOnClick: false, hideCursor: false,
+    touchpad: null, // as chosen; until then on for a phone (viewer/touchpad.js)
+    touchNoted: false, // that it is on has been said once
     updateNoted: '', // the newer Roost for the PC last offered over the picture ("1.2.3", "1.2.3 restart"): once each
     kbdNoted: false, // the phone's keyboard button has been pointed out, or used: not pointed out again
     autoReconnect: true, // a session whose connection dropped connects again by itself
@@ -73,7 +75,7 @@ export class Prefs {
         if (typeof saved.updateNoted === 'string') this.values.updateNoted = saved.updateNoted.slice(0, 48);
         if (typeof saved.kbdNoted === 'boolean') this.values.kbdNoted = saved.kbdNoted;
         if (Number.isFinite(saved.volume)) this.values.volume = Math.min(1, Math.max(0, saved.volume));
-        for (const k of ['swapCtrlCmd', 'muted', 'stats', 'captureOnClick', 'hideCursor', 'touchpad', 'clipSync', 'dockRoom',
+        for (const k of ['swapCtrlCmd', 'muted', 'stats', 'captureOnClick', 'hideCursor', 'touchpad', 'touchNoted', 'clipSync', 'dockRoom',
           'dockOrb', 'dockNoted', 'autoReconnect']) if (typeof saved[k] === 'boolean') this.values[k] = saved[k];
         if (isAnchor(saved.dockAt)) this.values.dockAt = saved.dockAt;
         if (IDLE.includes(saved.dockIdle)) this.values.dockIdle = saved.dockIdle;

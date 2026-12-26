@@ -251,7 +251,7 @@ export class Session {
     // The viewer's screen size (and link), as it was last time, carried by a sign-in message: the picture can start
     // the moment the sign-in completes rather than a round trip later, when the viewer's own 'view' comes.
     const v = msg.view;
-    if (v && typeof v === 'object' && Number.isFinite(v.edge)) this.earlyView = { edge: v.edge, ...(Number.isFinite(v.kbps) ? { kbps: v.kbps } : {}) };
+    if (v && typeof v === 'object' && Number.isFinite(v.edge)) this.earlyView = { edge: v.edge, ...(Number.isFinite(v.kbps) ? { kbps: v.kbps } : {}), ...(typeof v.pointer === 'boolean' ? { pointer: v.pointer } : {}) };
     // And the quality it is set to: sent after the sign-in, it had the first picture made twice.
     if (v && typeof v === 'object' && typeof v.quality === 'string' && Object.hasOwn(QUALITY, v.quality)) this.earlyQuality = v.quality;
     const expect = { assert: 'assert', opaque1: 'opaque1', opaque3: 'opaque3', pair1: 'pair1', 'pair-cred': 'pair-cred', code: 'code',
@@ -717,9 +717,11 @@ export class Session {
         });
         return;
       case 'view': {
-        // How big the picture is on the viewer's screen: no point sending more pixels than that.
+        // How big the picture is on the viewer's screen: no point sending more pixels than that. And whether the pointer should
+        // be in it (pointer: false: the viewer draws it itself, from `cur` and `curat` messages).
         if (!Number.isFinite(msg.edge)) return;
-        const before = this.captureEdge();
+        const before = this.captureEdge(), drew = this.drawsPointer;
+        if (typeof msg.pointer === 'boolean') this.drawsPointer = !msg.pointer;
         const first = this.viewEdge == null;
         this.viewEdge = Math.min(8192, Math.max(320, Math.round(msg.edge)));
         this.log?.debug(`view: ${this.viewEdge} pixels${first ? ' (first)' : ''}`);
@@ -732,7 +734,7 @@ export class Session {
           this._presetRates();
         }
         // The first one is what the PC waits for before starting the picture (controller.mjs, FIRST_VIEW_WAIT_MS).
-        if (first || this.captureEdge() !== before) this.hub.captureChanged(this);
+        if (first || this.captureEdge() !== before || this.drawsPointer !== drew) this.hub.captureChanged(this);
         return;
       }
       case 'display':
@@ -915,6 +917,24 @@ export class Session {
   sendTextFocus(editable, secure) {
     if (this.state === 'ready' && !this.guest) this._send({ t: 'textfocus', editable: !!editable, secure: !!secure });
   }
+  // The PC's pointer, for a viewer that draws it: its shape (null: it is in the picture; n 0: hidden), and where it is.
+  sendPointerShape(e) {
+    if (this.state !== 'ready' || this.guest) return;
+    // (Also to one that has just asked for it back in the picture: until then it goes on drawing its own.)
+    if (!e) { if (this.drawsPointer || this.toldPointer) this._send({ t: 'cur', n: null }); this.toldPointer = false; return; }
+    if (!this.drawsPointer) return;
+    this.toldPointer = true;
+    if (!Number.isInteger(e.n) || e.n < 0) return;
+    if (e.n === 0) return this._send({ t: 'cur', n: 0 });
+    const m = { t: 'cur', n: e.n };
+    for (const k of ['w', 'h', 'hx', 'hy', 'sw', 'sh']) { if (!Number.isFinite(e[k])) return; m[k] = e[k]; }
+    if (typeof e.png === 'string' && e.png.length <= 70_000) m.png = e.png;
+    this._send(m);
+  }
+  sendPointerAt(x, y) {
+    if (this.state === 'ready' && !this.guest && this.drawsPointer && Number.isFinite(x) && Number.isFinite(y)) this._send({ t: 'curat', x, y });
+  }
+
   sendFit(ok) { if (this.state === 'ready' && !this.guest) this._send({ t: 'fit', ok: !!ok }); }
   sendMic(on, error) { if (this.state === 'ready' && !this.guest) this._send({ t: 'mic', on: !!on, ...(error ? { error } : {}) }); }
 

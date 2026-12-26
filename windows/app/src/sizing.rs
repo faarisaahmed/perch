@@ -14,11 +14,13 @@ pub struct CaptureRequest {
     pub high: bool,
     /// The coarsest quantiser the encoder may use (detail first: it drops frames instead), or None for no limit.
     pub max_qp: Option<u8>,
+    /// The mouse pointer in the picture. Not for a viewer that draws it itself (pointer.rs).
+    pub pointer: bool,
 }
 
 impl Default for CaptureRequest {
     fn default() -> Self {
-        Self { display: None, max_edge: 1920, fps: 30, kbps: 5000, audio: true, window: None, high: false, max_qp: None }
+        Self { display: None, max_edge: 1920, fps: 30, kbps: 5000, audio: true, window: None, high: false, max_qp: None, pointer: true }
     }
 }
 
@@ -43,6 +45,7 @@ impl CaptureRequest {
             window: id("window").filter(|w| *w >= 1),
             high: jsonv::s(c, "profile") == Some("high"),
             max_qp: jsonv::i(c, "maxQp").map(clamp_qp),
+            pointer: jsonv::b(c, "pointer").unwrap_or(true),
         }
     }
 }
@@ -144,7 +147,8 @@ mod tests {
     fn capture_commands_are_clamped() {
         let c = json!({"c":"capture","on":true,"display":3,"maxEdge":99999,"fps":0,"kbps":7,"audio":false,"window":0,"profile":"high","maxQp":2});
         let r = CaptureRequest::from_command(c.as_object().unwrap());
-        assert_eq!(r, CaptureRequest { display: Some(3), max_edge: 3840, fps: 1, kbps: 100, audio: false, window: None, high: true, max_qp: Some(18) });
+        assert_eq!(r, CaptureRequest { display: Some(3), max_edge: 3840, fps: 1, kbps: 100, audio: false, window: None, high: true, max_qp: Some(18), pointer: true });
+        assert!(!CaptureRequest::from_command(json!({"pointer": false}).as_object().unwrap()).pointer);
         let r = CaptureRequest::from_command(json!({"display":-1,"window":2.5}).as_object().unwrap());
         assert_eq!((r.display, r.window), (None, None));
     }
