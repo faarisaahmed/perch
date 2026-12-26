@@ -1336,10 +1336,13 @@ test('phone held sideways: two fingers scroll, a flick glides on, and a touch st
   await ready(page);
   const flick = async () => {
     const at = y => [{ id: 1, x: 340, y }, { id: 2, x: 500, y }];
-    await page.touch('touchStart', at(260));
-    for (let y = 245; y >= 110; y -= 15) { await page.touch('touchMove', at(y)); await sleep(12); }
+    // Each with the time it is meant to happen, as from a touchscreen: on a busy computer the fingers would otherwise seem to
+    // rest before they lift, which is no flick.
+    let t = Date.now();
+    await page.touch('touchStart', at(260), t);
+    for (let y = 245; y >= 110; y -= 15) { await page.touch('touchMove', at(y), t += 14); await sleep(12); }
     const lifted = await count(page);
-    await page.touch('touchEnd', []);
+    await page.touch('touchEnd', [], t += 14);
     return lifted;
   };
   const way = list => list.filter(m => m.t === 'w').reduce((a, m) => a + m.dy, 0);

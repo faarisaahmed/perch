@@ -192,8 +192,9 @@ export class Page {
   }
 
   // touches: [{x, y, id}] — one call per touchStart / touchMove / touchEnd.
-  touch(type, touches) {
-    return this.send('Input.dispatchTouchEvent', { type, touchPoints: touches.map(t => ({ x: t.x, y: t.y, id: t.id ?? 0, radiusX: 4, radiusY: 4, force: 1 })) });
+  // (`at`: when it happened, in ms since 1970, for what depends on the time between touches; or now, whenever Chrome gets to it.)
+  touch(type, touches, at = undefined) {
+    return this.send('Input.dispatchTouchEvent', { type, touchPoints: touches.map(t => ({ x: t.x, y: t.y, id: t.id ?? 0, radiusX: 4, radiusY: 4, force: 1 })), ...(at && { timestamp: at / 1000 }) });
   }
 
   async tap(x, y, holdMs = 40) {

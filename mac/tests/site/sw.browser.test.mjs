@@ -30,11 +30,20 @@ async function visit(page) {
   return stack.server.requests.slice(from).filter(r => r.startsWith('GET '));
 }
 
+// Resolves to true once the worker's copy of this version is whole.
+const copyOf = (page, b) => page.waitFor(`caches.keys().then(async ks => {
+    const k = ks.find(k => k.endsWith('-${b.version}'));
+    return !!k && (await (await caches.open(k)).keys()).length >= ${Object.keys(b.files).length - 1};
+  })`, { timeoutMs: 20000, what: 'the version copied' }).catch(() => false);
+
 test('later visits come from the copy; a new version of the website is used at once, then copied', async () => {
   const page = await openPage(stack, 'about:blank', { name: 'sw' });
   const first = await visit(page);
   assert.ok(first.some(r => r.endsWith('/js/ui/app.js')), 'the first visit fetches the files');
   assert.equal(await page.eval(`String(!!navigator.serviceWorker.controller)`), 'true', 'the worker took over');
+
+  // (However long that takes on a busy computer.)
+  assert.ok(await copyOf(page, build(site)), 'the version is copied');
 
   const again = await visit(page);
   assert.ok(again.includes('GET /connect.html'), 'the page itself still comes from the website');
@@ -52,10 +61,7 @@ test('later visits come from the copy; a new version of the website is used at o
   assert.equal(await page.eval(`import('./js/ui/messages.js').then(m => String(m.RELEASED))`), '2', 'the new version runs');
 
   // Meanwhile the new worker came (asked for by the old one when it saw the new page), and copied the new version.
-  const copied = await page.waitFor(`caches.keys().then(async ks => {
-    const k = ks.find(k => k.endsWith('-${b.version}'));
-    return !!k && (await (await caches.open(k)).keys()).length >= ${Object.keys(b.files).length - 1};
-  })`, { timeoutMs: 20000, what: 'the new version copied' }).catch(() => false);
+  const copied = await copyOf(page, b);
   assert.ok(copied, 'the new version is copied without waiting for another visit');
   const after = await visit(page);
   assert.deepEqual(after.filter(r => r.endsWith('.js') && !r.endsWith('/sw.js')), [], 'then the new version comes from the copy');
