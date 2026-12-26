@@ -12,7 +12,7 @@ import { KeyboardInput } from './keyboard.js';
 import { Banners } from './banners.js';
 import { Palette } from './palette.js';
 import { ANCHORS, nearestAnchor, stepAnchor, isVertical, anchorEdge, onRight } from './dock.js';
-import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport } from './stats.js';
+import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport, noteFreeze, freezesAgo } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
 import { OwnPointer } from './ownpointer.js';
@@ -835,6 +835,7 @@ export class Viewer {
     if (document.hidden) { this.seenFrom = null; return; }
     if (!this.seenFrom) {
       this.seenFrom = snap;
+      this.frozeAt = [];
       if (this.legs === undefined && !this.guest) {
         this.legs = null;
         this.session.relayLegs?.().then(l => { this.legs = l; }, () => {});
@@ -845,7 +846,7 @@ export class Viewer {
     const report = seenReport(this.seenFrom, snap, { pingMs: this.pingMs });
     this.seenFrom = snap;
     // (The first one also says which version of the page this is: a tab left open keeps the one it was loaded with.)
-    if (report) { this.session.send({ ...report, ...this.legs, ...this._soundState(), ...(this.pageSaid ? {} : { page: pageBuild() }) }); this.legs = null; this.pageSaid = true; }
+    if (report) { this.session.send({ ...report, ...freezesAgo(this.frozeAt, snap.t), ...this.legs, ...this._soundState(), ...(this.pageSaid ? {} : { page: pageBuild() }) }); this.legs = null; this.frozeAt = []; this.pageSaid = true; }
   }
 
   // For the report: whether sound over the relay is heard here ('on', 'paused' by the browser until a tap, 'none': no
@@ -873,6 +874,7 @@ export class Viewer {
     const snap = readStats(report);
     if (snap.video) {
       this.summary = summarize(this.lastSnap, snap);
+      this.frozeAt = noteFreeze(this.frozeAt ?? [], this.lastSnap, snap);
       this.lastSnap = snap;
       this._seen(snap);
     }
