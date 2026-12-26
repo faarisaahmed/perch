@@ -1589,6 +1589,27 @@ test('a viewer out of sight gets no picture, only sound; back, the picture start
   assert.equal(v.media.kinds[f0], 'K', 'the first frame back is a keyframe');
 });
 
+test('nothing piles up for a page out of sight, and its first word back is answered first', async (t) => {
+  // Status messages did, one every 2 s, and the answer an iPhone waited for came behind them (host.log, 25 December 2026).
+  const ctx = await pairedHost(t);
+  const { v } = await passkey(t, ctx);
+  await v.waitForMedia(m => m.keyframes >= 1 && m.frames >= 5);
+  v.send({ t: 'ping', n: 1, ts: 1 });
+  v.send({ t: 'away', on: true });
+  await sleep(300);
+  const from = v.all.length;
+  await sleep(7600);
+  // (One is news: the capture slowed down, REST_AFTER_MS in. The one every 2 s made four.)
+  const sent = v.all.slice(from).filter(m => m.t === 'status').length;
+  assert.ok(sent <= 1, `${sent} while away`);
+  const back = v.all.length;
+  v.send({ t: 'away', on: false });
+  v.send({ t: 'ping', n: 2, ts: 2 });
+  await sleep(500);
+  const after = v.all.slice(back).filter(m => m.t === 'status' || m.t === 'pong').map(m => m.t);
+  assert.deepEqual(after.slice(0, 2), ['pong', 'status'], 'the answer, then how things are');
+});
+
 test('a page out of sight that answers "still there?" keeps its session, and has the picture back when it returns', async (t) => {
   // The answer has no number, and was taken for the answer to a measurement that wasn't running: an error, and the session
   // over, for a phone that had looked at another app for ten seconds (host.log, 25 December 2026).
@@ -1611,6 +1632,14 @@ test('a connection that ends before anyone signs in says so in the log', async (
   v.send({ t: 'bye' });
   await ctx.app.waitForLog(/ended before sign-in, though connected directly \([\w-]+, [\d.]+ s after the hello\)/);
   assert.ok(!/never connected/.test(ctx.app.log));
+});
+
+test('a page that gives up on the connection leaves its reason in the log', async (t) => {
+  const ctx = await pairedHost(t);
+  const { v } = await passkey(t, ctx);
+  v.send({ t: 'bye', why: 'no answer' });
+  await ctx.app.waitForLog(/the viewer gave up: no answer/);
+  await ctx.app.waitForLog(/session ended \(bye\)/);
 });
 
 test('no message a viewer sends, however odd, ends its session or makes an error', async (t) => {
@@ -1723,7 +1752,7 @@ test('a viewer silent for a minute is taken as gone; not one out of sight, nor o
 test('a ping or any input is a word from the viewer', async () => {
   const { Session } = await import('../src/session.mjs');
   const sent = [];
-  const s = { state: 'ready', pinged: false, heard: false, _send: m => sent.push(m.t), now: () => 0, hub: { input: () => true } };
+  const s = { state: 'ready', pinged: false, heard: false, heardAt: 0, _quiet: Session.prototype._quiet, _send: m => sent.push(m.t), now: () => 0, hub: { input: () => true } };
   Session.prototype._handleReady.call(s, { t: 'keyframe-unknown' });
   assert.deepEqual([s.heard, s.pinged], [true, false]);
   s.heard = false;

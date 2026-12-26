@@ -34,6 +34,7 @@ export const STATUS_EVERY_MS = 2000;
 // its network lost): over the relay nothing else says so, and one session went on for 14 minutes after its viewer had
 // vanished, the screen captured all the while (host.log, December 2026). Checks, not a clock: one that jumps over this
 // computer's own sleep must not count. A page that was there after all has to sign in again.
+export const QUIET_MS = 7000;
 export const SILENT_EVERY_MS = 10000;
 export const SILENT_CHECKS = 6;
 // A page out of sight may be slowed or frozen by its browser, so it gets longer, and is asked for a word at each check
@@ -84,6 +85,7 @@ export class Session {
     this.needKey = false;       // back from away: nothing sent until a keyframe
     this.pinged = false;        // this viewer pings (older ones may not)
     this.heard = false;         // anything from it since the last check (_checkSilent)
+    this.heardAt = 0;           // when it last said something
     this.silent = 0;            // checks in a row with nothing from it
     this.governor = new ResolutionGovernor();
     this.qpLift = 0;            // how far Sharp's detail cap has given way to a slow link (see QP_MIN_FPS)
@@ -245,7 +247,11 @@ export class Session {
 
   async _handle(msg) {
     if (this.state === 'ended') return;
-    if (msg.t === 'bye') return this.end('bye', { sendBye: false });
+    if (msg.t === 'bye') {
+      // A page that gave up on the connection says why. That this arrived means it still worked, one way at least.
+      if (typeof msg.why === 'string' && /^[a-z ]{1,40}$/.test(msg.why)) this.log?.warn(`the viewer gave up: ${msg.why}`);
+      return this.end('bye', { sendBye: false });
+    }
     if (this.state === 'ready') return this._handleReady(msg);
     if (this.state !== 'auth') return this._protocol(`${msg.t} before hi`);
     // The viewer's screen size (and link), as it was last time, carried by a sign-in message: the picture can start
@@ -524,7 +530,9 @@ export class Session {
         if (this.fpsGovernor.fps > fps) this.media.bitrate.rampUp(this.fpsGovernor.need60(need30) * 1.3);
         if (sized || capped) this.hub.captureChanged(this); else if (timed) this.hub.fpsChanged(this);
       }
-      this.sendStatus();
+      // (Not to a page out of sight, or one that has gone quiet: they pile up, and all have to arrive before the answer it waits
+      // for once it is back. An iPhone gave up on two living connections that way, host.log, 25 December 2026.)
+      if (!this.away && !this._quiet()) this.sendStatus();
     }, STATUS_EVERY_MS, true);
     this._timer(() => this._checkSilent(), SILENT_EVERY_MS, true);
     if (!this.guest) this._watchIdle(); // a guest never sends input; the link's own time limit ends their watching
@@ -687,8 +695,14 @@ export class Session {
     this.log?.info(`viewer showed${secs ? ` (${secs} s)` : ''}: ${parts.join(', ')}`);
   }
 
+  // Nothing from the viewer for a while, though its page pings every 2 s.
+  _quiet() { return this.pinged && this.now() - this.heardAt > QUIET_MS; }
+
   _handleReady(msg) {
+    const quiet = this._quiet();
     this.heard = true;
+    this.heardAt = this.now();
+    if (quiet) { this.peer.nudge?.(); this._timer(() => this.sendStatus(), 50); }
     if (msg.t === 'ping') this.pinged = true;
     // A guest may only keep the connection alive and ask for a fresh picture; everything else is the owner's.
     if (this.guest && msg.t !== 'ping' && msg.t !== 'keyframe' && msg.t !== 'away') return;

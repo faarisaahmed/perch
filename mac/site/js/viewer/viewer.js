@@ -18,7 +18,7 @@ import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedR
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
 import { OwnPointer } from './ownpointer.js';
-import { Away, PROBE_MS } from './away.js';
+import { Away, PROBE_MS, PROBE_MOST_MS } from './away.js';
 import { touchpadOn } from './touchpad.js';
 import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
 import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './displays.js';
@@ -843,11 +843,27 @@ export class Viewer {
     this._ping();
     this.probeN = this.pingN;
     clearTimeout(this.probeTimer);
-    this.probeTimer = setTimeout(() => {
-      if (this.over || !this.probeN) return;
+    const n = this.probeN, since = performance.now(), waiting = () => !this.over && this.probeN === n;
+    // (What came in the last second, not since the return: what was still waiting here from before proves nothing.)
+    const look = async before => {
+      if (!waiting()) return;
+      const now = await this._received();
+      if (!waiting()) return;
+      if (before === null || (now > before && performance.now() - since < PROBE_MOST_MS)) {
+        this.probeTimer = setTimeout(() => look(now), 1000);
+        return;
+      }
       this.log?.('no answer from the connection after coming back to the page: lost');
-      this.session.lost?.();
-    }, PROBE_MS);
+      this.session.lost?.('no answer');
+    };
+    this.probeTimer = setTimeout(() => look(null), PROBE_MS - 1000);
+  }
+
+  // Bytes this connection has received so far, picture and sound included.
+  async _received() {
+    let most = 0;
+    try { (await this.session.getStats()).forEach(r => { if (r.type === 'transport' || r.type === 'candidate-pair') most = Math.max(most, r.bytesReceived ?? 0); }); } catch { /* closed */ }
+    return most;
   }
 
   async _checkStall() {

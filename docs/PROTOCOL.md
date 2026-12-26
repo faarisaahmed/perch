@@ -337,7 +337,8 @@ five minutes, as after a dropped connection; Esc three times at the Mac ends it.
 viewer → Mac: `{t:"quality", preset}` (`smooth | balanced | sharp`; `fast`, the old name of `smooth`, is still accepted), `{t:"display", id}`, `{t:"keyframe"}`, `{t:"view", edge}` (the longest edge
 of the picture on the viewer's screen in device pixels, for Macs with `view` in `caps`: the Mac never sends a bigger
 picture than that; with `pointer: false`, for Macs with `pointer` in `caps`, the picture comes without the mouse pointer, which the
-viewer draws itself: a phone, whose finger it then follows at once), `{t:"ping", n, ts}`, `{t:"bye"}`.
+viewer draws itself: a phone, whose finger it then follows at once), `{t:"ping", n, ts}`, `{t:"bye"}`
+(with `why`, a few plain words for the log, from a page that gave up on the connection).
 
 Mac → viewer, while the picture is without the pointer: `{t:"cur", n, w, h, hx, hy, sw, sh, png?}`, its shape: `n` names it, `png` (base64)
 comes the first time, `w`, `h` and the hot spot `hx`, `hy` are points (Roost: pixels) on a shown part of the screen `sw` × `sh` large; `n: 0` is

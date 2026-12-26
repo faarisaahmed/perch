@@ -323,6 +323,13 @@ export class HostPeer {
     return () => sub.unSubscribe();
   }
 
+  // The viewer is back after a silence: what it hasn't confirmed goes out again now, not at the next turn, up to a second
+  // away, as everything after it waits for that.
+  nudge() {
+    const s = this.pc.sctpTransport?.sctp;
+    if (s?.timer3Handle) { clearTimeout(s.timer3Handle); s.timer3Expired(); }
+  }
+
   // Fingerprints and state of the DTLS transport, for logs and tests. The binding itself uses the SDP texts, which
   // carry these same fingerprints; werift fails the connection if the certificate doesn't match the answer's.
   dtlsInfo() {

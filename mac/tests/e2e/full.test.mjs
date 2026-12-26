@@ -360,18 +360,21 @@ test('out of sight, the computer sends no picture (sound goes on); back, the pic
   assert.deepEqual(page.problems(), []);
 });
 
-test('back on the page after a while away with the connection dead: found in moments, and back with no countdown', async () => {
+// `oneWay`: nothing sent from the page arrives, but the Mac's sound still does. That looks alive, so it is given longer
+// (PROBE_MOST_MS), still within what counts as just back.
+for (const oneWay of [false, true]) test(`back on the page after a while away with the connection dead${oneWay ? ' one way' : ''}: found in moments, and back with no countdown`, async () => {
   const { link } = await app.call('guestStart', 30);
   const page = await openPage(stack, link.replace('connect.html#', `connect.html?${testParams()}#`), { name: 'guest-away' });
   await assertPlaying(page);
   // Away (another app on a phone): the page is hidden. Meanwhile the connection dies without the browser knowing:
-  // nothing sent from here arrives, so the Mac can't answer.
+  // nothing sent from here arrives, so the Mac can't answer, and nothing more comes in.
   await page.eval(`(() => {
     window.__vis = 'hidden';
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => window.__vis });
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__vis === 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
     window.__perch.conn.send = () => {};
+    if (!${oneWay}) { const last = window.__perch.conn.getStats(); window.__perch.conn.getStats = () => last; }
     window.__countdown = false;
     const text = document.getElementById('endedAutoText');
     new MutationObserver(() => { if (/in [0-9]/.test(text.textContent)) window.__countdown = true; })
@@ -382,14 +385,14 @@ test('back on the page after a while away with the connection dead: found in mom
   })()`);
   await sleep(5200);
   await page.eval(`window.__backAt = performance.now(); window.__vis = 'visible'; document.dispatchEvent(new Event('visibilitychange'))`);
-  await page.waitFor(`window.__endedAt !== undefined`, { what: 'the connection found lost', timeoutMs: 6000 });
+  await page.waitFor(`window.__endedAt !== undefined`, { what: 'the connection found lost', timeoutMs: 12000 });
   await page.waitFor(`document.getElementById('ended').hidden && !document.getElementById('viewer').hidden`,
     { what: 'connected again', timeoutMs: 15000 });
   await assertPlaying(page);
   const found = Math.round(await page.eval('window.__endedAt - window.__backAt'));
   const again = Math.round(await page.eval('performance.now() - window.__backAt'));
   console.log(`# back on the page: lost found after ${found} ms, playing again by ${again} ms`);
-  assert.ok(found < 4000, `found after ${found} ms`);
+  assert.ok(found < (oneWay ? 10000 : 6500), `found after ${found} ms`);
   assert.equal(await page.eval('window.__countdown'), false, 'no countdown');
   assert.equal(await page.eval('window.__auto'), true, 'lost: reconnects by itself');
   await app.call('guestStop');

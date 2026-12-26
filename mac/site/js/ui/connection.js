@@ -733,8 +733,14 @@ export class Connection {
   }
 
   // The page found the connection dead before the browser did (no answer after coming back to it: viewer _probe).
-  lost() {
-    if (!this.closed) this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc'));
+  // `why`: told to the computer for its log, should it still hear this page.
+  lost(why = '') {
+    if (this.closed) return;
+    const end = () => { if (!this.closed) this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc')); };
+    const ctl = this.channels[CONTROL_CHANNEL];
+    if (!why || ctl?.readyState !== 'open') return end();
+    try { ctl.send(JSON.stringify({ t: 'bye', why })); } catch {}
+    setTimeout(end, 60); // a moment for it to leave
   }
 
   // The computer's hi on the control channel, once the answer went.
@@ -779,7 +785,14 @@ export class Connection {
       this.onlink('connected');
     } else if (state === 'disconnected') {
       this.onlink('disconnected');
-      if (!this._lostTimer) this._lostTimer = setTimeout(() => this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc')), LOST_AFTER_MS);
+      // (Frozen meanwhile, a phone's page finds the time long up when it wakes, before it could hear anything: again, then.)
+      const wait = () => {
+        const from = Date.now();
+        this._lostTimer = setTimeout(() => {
+          if (Date.now() - from > LOST_AFTER_MS * 1.5) wait(); else this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc'));
+        }, LOST_AFTER_MS);
+      };
+      if (!this._lostTimer) wait();
     } else if (state === 'failed') {
       this._shutdown(new PerchError(this.live ? 'lost' : 'webrtc'));
     }

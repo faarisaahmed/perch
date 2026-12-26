@@ -5,7 +5,10 @@
 // the computer for a pong: no answer in PROBE_MS and the connection is lost now. And a drop the person didn't watch
 // happen (while away, or in the first moments back) reconnects at once, with no countdown to wait out.
 export const AWAY_MS = 5000;       // hidden at least this long: check the connection on coming back
-export const PROBE_MS = 2500;      // no pong this long after coming back: the connection is gone
+// No pong this long after coming back: the connection is gone. (2.5 s gave up on a session whose Mac had just heard from the
+// page, 25 December 2026: signing in again took 10 to 20 s. A connection was alive on coming back 20 times, dead twice.)
+export const PROBE_MS = 5000;
+export const PROBE_MOST_MS = 9000; // while anything still arrives it lives, and the pong is on its way: at most this long
 export const JUST_BACK_MS = 10000; // a drop this soon after coming back wasn't watched either
 
 export class Away {

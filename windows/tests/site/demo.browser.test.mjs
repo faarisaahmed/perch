@@ -1360,6 +1360,25 @@ test('phone held sideways: two fingers scroll, a flick glides on, and a touch st
   assert.ok(then.filter(m => m.t === 'w').length < 8, `${then.length} messages after the touch`);
 });
 
+test('back after a while away: a slow answer is waited for while anything arrives, and with nothing arriving it is lost', { timeout: 60_000 }, async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone, name: 'back' });
+  await ready(page);
+  await page.eval(`(() => { const v = window.__roost.viewer, s = v.session; window.__lost = 0; window.__bytes = 0; window.__more = 1000;
+    s.lost = why => { window.__lost++; window.__why = why; };
+    s.getStats = async () => new Map([['T', { type: 'transport', bytesReceived: window.__bytes += window.__more }]]);
+    const on = v._message.bind(v); v._message = m => { if (m.t !== 'pong' || window.__pong) on(m); }; s.onmessage = m => v._message(m); })()`);
+  await page.eval(`window.__roost.viewer._probe()`);
+  await sleep(6500);
+  assert.equal(await page.eval('window.__lost'), 0, 'bytes arrive: not lost, though 5 s are over');
+  await page.eval(`window.__pong = true; window.__roost.viewer._ping()`);
+  await page.waitFor(`window.__roost.viewer.probeN === 0`, { what: 'the answer' });
+  await page.eval(`window.__pong = false; window.__more = 0; window.__roost.viewer._probe()`);
+  await sleep(3500);
+  assert.equal(await page.eval('window.__lost'), 0);
+  await page.waitFor('window.__lost === 1', { timeoutMs: 4000, what: 'nothing arrives: lost' });
+  assert.equal(await page.eval('window.__why'), 'no answer');
+});
+
 test('phone: the pointer is drawn by the page, under the finger at once, and goes where the PC says after it stops', { timeout: 60_000 }, async () => {
   const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone, name: 'own-pointer' });
   await ready(page);
