@@ -100,7 +100,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// `sourceRect` (the display's own points, top-left origin) shows just that part of the display.
     public func start(displayID: UInt32, width: Int, height: Int, fps: Int, audio: Bool, excluding: [CGWindowID] = [],
-                      sourceRect: CGRect? = nil) async throws {
+                      sourceRect: CGRect? = nil, pointer: Bool = true) async throws {
         let t0 = Date()
         let display = try await capturableDisplay(displayID)
         self.displayID = displayID
@@ -115,7 +115,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         c.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
         c.colorSpaceName = CGColorSpace.sRGB
-        c.showsCursor = true
+        c.showsCursor = pointer // (chosen here and not changed later: changing a running stream can hang, changesHang)
         c.queueDepth = 5
         // Capture at full Retina detail only when the output is bigger than the display's size in points.
         if let r = sourceRect { c.sourceRect = r }

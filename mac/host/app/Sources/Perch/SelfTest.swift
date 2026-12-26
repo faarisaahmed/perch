@@ -708,6 +708,31 @@ enum SelfTest {
             && CaptureRequest(command: ["on": true, "window": 4242]).window == 4242
             && CaptureRequest(command: ["on": true, "window": 0]).window == nil
             && CaptureRequest(command: ["on": true, "window": "7"]).window == nil)
+        check("capture request: the pointer is in the picture unless told otherwise", r.pointer
+            && !CaptureRequest(command: ["on": true, "pointer": false]).pointer && CaptureRequest(command: ["on": true, "pointer": "no"]).pointer)
+        // The pointer told apart from the picture: its shape once, with its image, and where it is; then nothing until it changes.
+        _ = NSApplication.shared // (without one there is no standard arrow)
+        let pw = PointerWatch(synthetic: true)
+        var told: [[String: Any]] = []
+        var part = CGRect(x: 100, y: 50, width: 800, height: 500)
+        var size = 1.0
+        pw.scale = { size }
+        pw.onEvent = { told.append($0) }
+        pw.bounds = { part }
+        pw.look(); pw.look()
+        let png = (told.first?["png"] as? String).flatMap { Data(base64Encoded: $0) }
+        check("pointer watch: the shape with its image, and the place, once",
+              told.count == 2 && told[0]["n"] as? Int == 1 && (told[0]["w"] as? Double ?? 0) > 4 && told[0]["sw"] as? Double == 800
+              && png?.starts(with: [0x89, 0x50, 0x4E, 0x47]) == true && (png?.count ?? 0) < 6000 && told[1]["x"] as? Double == 0.5 && told[1]["y"] as? Double == 0.5, "\(told.map(\.keys))")
+        part.size.width = 400
+        pw.look()
+        check("pointer watch: another part of the screen: the same shape by its number",
+              told.count == 4 && told[2]["n"] as? Int == 1 && told[2]["png"] == nil && told[2]["sw"] as? Double == 400, "\(told.count)")
+        size = 3
+        part.size.width = 800
+        pw.look()
+        check("pointer watch: a pointer made larger in System Settings is told as large, and sharp",
+              told.count == 6 && (told[4]["w"] as? Double ?? 0) == 3 * (told[0]["w"] as? Double ?? 1) && told[4]["png"] != nil, "\(told.count)")
         // Sound levels: clamped, partly given commands keep the rest, junk is ignored.
         let lv = AudioLevels(command: ["speakers": 0, "stream": 9])
         check("sound levels: clamped to 0–1 (speakers) and 0–1.5 (sent)", lv.speakers == 0 && lv.stream == 1.5 && lv.quietSpeakers,

@@ -911,6 +911,7 @@ test('phone: tapping a text box on the Mac brings up the keyboard (Android) or a
   await page.tap(195, p.top + p.h * 0.9);
   await page.waitFor(`document.activeElement !== document.getElementById('softkbd')`, { what: 'the keyboard put away' });
   assert.deepEqual(page.problems(), []);
+  await page.eval('localStorage.clear()'); // (a page that has been here before knows the keyboard)
   await page.close();
 
   page = await openPage(stack, demoUrl({ log: '0' }), { view: PHONE, ua: UA.iphone, name: 'iphone-kbd' });
@@ -1833,12 +1834,44 @@ test('phone held sideways: two fingers scroll, a flick glides on, and a touch st
   const under = way((await messages(page, from)).slice(0, lifted - from)), after = way(await messages(page, lifted));
   assert.ok(under > 80, `${under} px under the fingers`);
   assert.ok(after > 60, `${after} px after they lifted`);
-  await flick();
-  await sleep(60);
+  // (On a busy computer the fingers can rest too long before they lift, which is no flick: until one takes.)
+  for (let i = 0; i < 6; i++) { await flick(); if (await page.eval(`!!window.__perch.viewer.pointer.gliding`)) break; }
   const n = await count(page);
   await page.tap(420, 200);
   await sleep(400);
   const then = await messages(page, n);
   assert.ok(!then.some(m => m.t === 'b'), 'no click: ' + JSON.stringify(then.filter(m => m.t !== 'w')));
   assert.ok(then.filter(m => m.t === 'w').length < 8, `${then.length} messages after the touch`);
+});
+
+test('phone: the pointer is drawn by the page, under the finger at once, and goes where the Mac says after it stops', { timeout: 60_000 }, async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE, ua: UA.iphone, name: 'own-pointer' });
+  await ready(page);
+  await page.waitFor(`document.querySelector('.own-pointer')?.hidden === false`, { what: 'the pointer' });
+  assert.equal((await messages(page)).find(m => m.t === 'view').pointer, false, 'asked for a picture without it');
+  // Its tip (hot spot) on the page, against where the viewer says the Mac's pointer is.
+  const off = () => page.eval(`(() => { const v = window.__perch.viewer, r = document.querySelector('.own-pointer').getBoundingClientRect();
+    const z = document.getElementById('video').getBoundingClientRect(), [vw, vh] = v.pointer.pictureSize(), k = Math.min(z.width / vw, z.height / vh);
+    const x = z.left + (z.width - vw * k) / 2 + v.pointer.last.x * vw * k, y = z.top + (z.height - vh * k) / 2 + v.pointer.last.y * vh * k;
+    return [r.left + r.width / 14 - x, r.top + r.height / 20 - y, r.left]; })()`);
+  // Every touch move: read back in the very task that handled it, before anything could have come from the Mac.
+  await page.eval(`(() => { window.__late = []; document.getElementById('surface').addEventListener('pointermove', () => {
+    const v = window.__perch.viewer; window.__late.push([v.pointer.last.x, v.ownPointer.at.x]); }); })()`);
+  const [, , from] = await off();
+  await page.touch('touchStart', [{ x: 150, y: 400, id: 0 }]);
+  for (let i = 1; i <= 8; i++) { await page.touch('touchMove', [{ x: 150 + 8 * i, y: 400 - 4 * i, id: 0 }]); await sleep(16); }
+  const late = await page.eval('window.__late');
+  assert.ok(late.length >= 6 && late.every(([a, b]) => a === b), JSON.stringify(late));
+  const [dx, dy, to] = await off();
+  assert.ok(Math.abs(dx) < 1 && Math.abs(dy) < 1 && to > from + 40, JSON.stringify([dx, dy, from, to]));
+  await page.eval(`window.__perch.viewer._message({ t: 'curat', x: 0.25, y: 0.25 })`);
+  assert.notEqual(await page.eval('window.__perch.viewer.pointer.last.x'), 0.25, 'not while the finger moves it');
+  await page.touch('touchEnd', []);
+  await page.waitFor('window.__perch.viewer.pointer.last.x === 0.25', { what: 'where the Mac says it is' });
+  const settled = await off();
+  assert.ok(Math.abs(settled[0]) < 1 && Math.abs(settled[1]) < 1, JSON.stringify(settled));
+  await page.eval(`window.__perch.viewer._message({ t: 'cur', n: 0 })`);
+  assert.equal(await page.eval(`document.querySelector('.own-pointer').hidden`), true, 'hidden on the Mac, hidden here');
+  await directTouch(page);
+  await page.waitFor(`window.__perch.demoMessages.filter(m => m.t === 'view').at(-1).pointer === true`, { what: 'the pointer back in the picture' });
 });

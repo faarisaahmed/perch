@@ -131,7 +131,7 @@ final class InputHandler: @unchecked Sendable {
         poster.post(plan)
     }
 
-    private func bounds() -> CGRect {
+    func bounds() -> CGRect {
         if let r = region(), !r.isEmpty { return r }
         if synthetic { return Displays.synthetic.bounds }
         let id = displayID() ?? CGMainDisplayID()

@@ -15,6 +15,8 @@ public struct CaptureRequest: Equatable {
     public var hevc: Bool = false
     /// The coarsest quantiser the encoder may use (detail first: it drops frames instead), or nil for no limit.
     public var maxQP: Int?
+    /// The mouse pointer in the picture. Left out for a viewer that draws it itself (PointerWatch).
+    public var pointer: Bool = true
 
     public init(displayID: UInt32? = nil, maxEdge: Int = 1920, fps: Int = 30, kbps: Int = 5000, audio: Bool = true,
                 window: UInt32? = nil) {
@@ -33,6 +35,7 @@ public struct CaptureRequest: Equatable {
         high = JSONValue.string(c["profile"]) == "high"
         hevc = JSONValue.string(c["profile"]) == "hevc"
         maxQP = JSONValue.int(c["maxQp"]).map(CaptureSizing.clampQP)
+        pointer = JSONValue.bool(c["pointer"]) ?? true
     }
 }
 

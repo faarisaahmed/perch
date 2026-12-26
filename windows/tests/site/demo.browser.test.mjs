@@ -1339,8 +1339,8 @@ test('phone held sideways: two fingers scroll, a flick glides on, and a touch st
   const under = way((await messages(page, from)).slice(0, lifted - from)), after = way(await messages(page, lifted));
   assert.ok(under > 80, `${under} px under the fingers`);
   assert.ok(after > 60, `${after} px after they lifted`);
-  await flick();
-  await sleep(60);
+  // (On a busy computer the fingers can rest too long before they lift, which is no flick: until one takes.)
+  for (let i = 0; i < 6; i++) { await flick(); if (await page.eval(`!!window.__roost.viewer.pointer.gliding`)) break; }
   const n = await count(page);
   await page.tap(420, 200);
   await sleep(400);

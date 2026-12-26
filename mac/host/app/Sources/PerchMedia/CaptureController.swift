@@ -407,7 +407,7 @@ final class CaptureSession: @unchecked Sendable {
             let t1 = Date(), asked = hostMicros()
             videoQueue.async { [self] in first.asked = asked }
             try await cap.start(displayID: display.id, width: width, height: height, fps: sourceFPS, audio: request.audio,
-                                excluding: excluded, sourceRect: region)
+                                excluding: excluded, sourceRect: region, pointer: request.pointer)
             capturer = cap
             startSteps = "sound \(Int(t1.timeIntervalSince(t0) * 1000)), \(cap.startSteps)"
         }
@@ -834,7 +834,8 @@ public final class CaptureController: @unchecked Sendable {
         }
         let size = CaptureSession.outputSize(display: display, region: region, maxEdge: request.maxEdge)
         if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id, cur.width == size.width, cur.height == size.height,
-           cur.region == region, cur.request.fps == request.fps, cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc {
+           cur.region == region, cur.request.fps == request.fps, cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc,
+           cur.request.pointer == request.pointer {
             // Same picture: keep the stream running, take the new bitrate (and detail cap), and send a keyframe so
             // whoever asked can start at once.
             cur.setBitrate(kbps: request.kbps)
@@ -847,7 +848,8 @@ public final class CaptureController: @unchecked Sendable {
             return
         }
         if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id,
-           cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc {
+           cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc,
+           cur.request.pointer == request.pointer {
             // Same display, new size or frame rate (the viewer's window changed, or the link got faster or slower):
             // a new encoder on the running stream, so the sound carries on.
             do {
@@ -952,6 +954,7 @@ public final class CaptureController: @unchecked Sendable {
         var e: [String: Any] = ["e": "capture-started", "display": Int(s.display.id), "width": s.width, "height": s.height,
                                 "fps": s.request.fps]
         if let w = s.windowID { e["window"] = Int(w) }
+        if !s.request.pointer { e["pointer"] = false }
         e["profile"] = s.profileName
         onEvent?(e)
     }

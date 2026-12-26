@@ -17,6 +17,7 @@ import { HelpUi } from './help-ui.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
 import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
+import { OwnPointer } from './ownpointer.js';
 import { Away, PROBE_MS } from './away.js';
 import { touchpadOn } from './touchpad.js';
 import { StallWatch, videoCounts, STALL_CHECK_MS } from './stall.js';
@@ -126,6 +127,12 @@ export class Viewer {
       scrollSpeed: () => this.prefs.get('scrollSpeed'),
       onGesture: a => this._gesture(a),
       onButton: e => this._mouseButton(e),
+      onMoved: p => this.ownPointer.moved(p.x, p.y),
+    });
+    // On a phone the page draws the Mac's pointer itself, on Macs that can leave it out of the picture (_drawsPointer).
+    this.ownPointer = new OwnPointer({
+      parent: this.zoomEl, ping: () => this.pingMs ?? 0, onPlace: p => { this.pointer.last = { ...p }; },
+      picture: () => { const [vw, vh] = this.pointer.pictureSize(); return { width: this.surface.clientWidth, height: this.surface.clientHeight, vw, vh, shape: this._shape(), pan: this.pan }; },
     });
     this.keys = new KeyboardInput({
       surface: this.surface, softkbd: this.$('softkbd'), keysBar: this.$('keysBar'), session,
@@ -198,8 +205,8 @@ export class Viewer {
       this._on(vv, 'scroll', fit);
       fit();
     }
-    this._on(window, 'resize', () => { this.setView(this.view); this._reportView(); });
-    this._on(this.video, 'resize', () => { this._reportView(); this._shapeUi(); }); // the picture's own size or shape changed
+    this._on(window, 'resize', () => { this.setView(this.view); this._reportView(); this.ownPointer.place(); });
+    this._on(this.video, 'resize', () => { this._reportView(); this._shapeUi(); this.ownPointer.place(); }); // the picture's own size or shape changed
     this._reportView();
     // Only now the picture that is already here. Attaching it sets up the browser's video player, and everything queued
     // behind that waited about 110 ms, the first 'view' included, which the Mac waits for before it starts the
@@ -297,6 +304,7 @@ export class Viewer {
     this.ring?.close();
     this.ringEditor?.close(false);
     this.pointer?.detach();
+    this.ownPointer?.remove();
     this.keys?.detach();
     for (const [el, type, fn, opts] of this.listeners) el.removeEventListener(type, fn, opts);
     this.listeners = [];
@@ -355,6 +363,8 @@ export class Viewer {
       }
     } else if (m.t === 'clip-set') {
       this._clipSetDone(m.ok === true);
+    } else if (m.t === 'cur' || m.t === 'curat') {
+      this.ownPointer.message(m);
     } else if (m.t === 'textfocus') {
       this._textFocus(m.editable === true, m.secure === true);
     } else if (m.t === 'windows') {
@@ -1132,6 +1142,7 @@ export class Viewer {
     on('optTouchpad', 'change', e => {
       this.prefs.set('touchpad', e.target.checked);
       this.root.classList.toggle('touchpad', e.target.checked);
+      this._reportView();
     });
     this.root.classList.toggle('touchpad', this._touchpad());
 
@@ -1435,13 +1446,15 @@ export class Viewer {
       const shown = Math.max(...shownScale(box.width, box.height, vw, vh, this._shape())); // CSS pixels per picture pixel
       const zoom = Math.min(2, Math.max(1, this.view.scale ?? 1));
       const edge = Math.round(Math.max(vw, vh) * shown * (window.devicePixelRatio || 1) * zoom);
-      if (this.lastViewEdge && Math.abs(edge - this.lastViewEdge) < this.lastViewEdge * 0.08) return;
+      const own = this._drawsPointer();
+      if (this.lastViewEdge && this.saidOwn === own && Math.abs(edge - this.lastViewEdge) < this.lastViewEdge * 0.08) return;
+      this.saidOwn = own;
       // The first also says what this device's link carried last time (by the same way: WebRTC or the relay), so the
       // Mac doesn't start the picture faster than that.
       const hint = this.lastViewEdge ? null : this._linkHint();
       if (!this.lastViewEdge) rememberView(this.prefs, this.hi?.name, edge, [vw, vh], [box.width, box.height]); // for the next sign-in (lastview.js)
       this.lastViewEdge = edge;
-      this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}) });
+      this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}), ...(this.session.caps.includes('pointer') ? { pointer: !own } : {}) });
     }, this.lastViewEdge ? 600 : 0);
   }
 
@@ -1460,6 +1473,8 @@ export class Viewer {
   _linkHint() { return linkHint(this.prefs, this.session.via ?? 'webrtc'); }
 
   // Touchpad mode: as chosen, or on by default on a phone (touchpad.js).
+  _drawsPointer() { return !this.guest && this._touchpad() && !!this.session.caps?.includes('pointer'); }
+
   _touchpad() { return touchpadOn({ pref: this.prefs.get('touchpad'), touchFirst: this.touchFirst }); }
 
   _setQuality(preset) {
@@ -2033,6 +2048,7 @@ export class Viewer {
     const x = Math.min(1, Math.max(0, Number(p?.x ?? 0.5))), y = Math.min(1, Math.max(0, Number(p?.y ?? 0.5)));
     this.pan = { x, y };
     this.video.style.objectPosition = this._shape() === 'fill' ? `${(x * 100).toFixed(2)}% ${(y * 100).toFixed(2)}%` : '';
+    this.ownPointer?.place();
   }
 
   // Says how much a "fill" picture leaves out, or how much "stretch" squeezes, for this window and this Mac.

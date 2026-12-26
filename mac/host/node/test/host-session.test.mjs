@@ -761,6 +761,33 @@ test('after a click, the viewer hears whether the Mac now waits for typing', asy
   assert.equal((await v.next(['textfocus'])).editable, false);
 });
 
+test('a viewer that draws the pointer itself gets a picture without it, and its shape and place; others get neither', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app } = ctx;
+  const { v, end } = await passkey(t, ctx);
+  assert.equal(end.t, 'ready');
+  assert.ok(v.firstReply.caps.includes('pointer'));
+  const shape = { n: 1, w: 23, h: 22, hx: 4, hy: 8, sw: 1280, sh: 832 };
+  let since = app.commands.length;
+  v.send({ t: 'view', edge: 1280 });
+  assert.equal((await app.waitForCommand(c => c.c === 'capture' && c.on, { since })).pointer, undefined, 'in the picture unless asked');
+  app.event({ e: 'pointer-shape', ...shape, png: 'AAAA' });
+  since = app.commands.length;
+  v.send({ t: 'view', edge: 1280, pointer: false });
+  assert.equal((await app.waitForCommand(c => c.c === 'capture' && c.on, { since })).pointer, false);
+  app.event({ e: 'pointer-shape', ...shape, png: 'AAAA' });
+  assert.deepEqual(await v.next(['cur']), { t: 'cur', ...shape, png: 'AAAA' }, 'the first it hears: nothing came before it asked');
+  app.event({ e: 'pointer-at', x: 0.25, y: 0.75 });
+  assert.deepEqual(await v.next(['curat']), { t: 'curat', x: 0.25, y: 0.75 });
+  app.event({ e: 'pointer-shape', n: 2, w: 'wide' }); // junk
+  app.event({ e: 'pointer-shape', n: 0 });
+  assert.deepEqual(await v.next(['cur']), { t: 'cur', n: 0 });
+  since = app.commands.length;
+  v.send({ t: 'view', edge: 1280, pointer: true });
+  assert.equal((await app.waitForCommand(c => c.c === 'capture' && c.on, { since })).pointer, undefined, 'back in the picture');
+  assert.deepEqual(await v.next(['cur']), { t: 'cur', n: null }, 'and told so, to stop drawing its own');
+});
+
 test('quality, display and keyframe requests reach the app; junk during sign-in ends it', async (t) => {
   const ctx = await pairedHost(t);
   const { app } = ctx;

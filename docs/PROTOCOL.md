@@ -336,7 +336,13 @@ five minutes, as after a dropped connection; Esc three times at the Mac ends it.
 
 viewer → Mac: `{t:"quality", preset}` (`smooth | balanced | sharp`; `fast`, the old name of `smooth`, is still accepted), `{t:"display", id}`, `{t:"keyframe"}`, `{t:"view", edge}` (the longest edge
 of the picture on the viewer's screen in device pixels, for Macs with `view` in `caps`: the Mac never sends a bigger
-picture than that), `{t:"ping", n, ts}`, `{t:"bye"}`.
+picture than that; with `pointer: false`, for Macs with `pointer` in `caps`, the picture comes without the mouse pointer, which the
+viewer draws itself: a phone, whose finger it then follows at once), `{t:"ping", n, ts}`, `{t:"bye"}`.
+
+Mac → viewer, while the picture is without the pointer: `{t:"cur", n, w, h, hx, hy, sw, sh, png?}`, its shape: `n` names it, `png` (base64)
+comes the first time, `w`, `h` and the hot spot `hx`, `hy` are points on a shown part of the screen `sw` × `sh` points large; `n: 0` is
+hidden, `n: null` in the picture again (a guest is watching it too, or the viewer asked). `{t:"curat", x, y}`: where it is, 0–1,
+whenever that changed; the viewer heeds it once its own moves have had time to arrive.
 
 Mac → viewer: `{t:"echo", n}`, sent over WebRTC right behind a big picture while the session goes by a poor link the
 viewer remembers; the viewer sends it straight back (a viewer that doesn't know it ignores it). The time it takes says how
@@ -420,7 +426,8 @@ stdout (host → app). stderr is the host's log. Every frame is `[u32 big-endian
 | `0x12` MIC | host → app | `u16 BE sequence number` · one Opus packet of the viewer's microphone |
 
 Events (`e`): `clipboard-changed {}` (while a viewer is connected, something other than Perch changed the clipboard), `text-focus {editable, secure}` (a moment after each left click: whether the focused element now takes
-typing, from Accessibility; test runs pretend the top half of the screen is a text box), `permissions {screen, accessibility}`, `displays {displays}`, `capture-started {display, width, height, fps, window?}`,
+typing, from Accessibility; test runs pretend the top half of the screen is a text box), `permissions {screen, accessibility}`, `displays {displays}`, `capture-started {display, width, height, fps, window?, pointer?}`,
+`pointer-shape {n, w, h, hx, hy, sw, sh, png?}` and `pointer-at {x, y}` (while the picture is without the pointer),
 `audio-outputs {list: [{uid, name, main}]}` (after HELLO and whenever the Mac's sound outputs change),
 `mic {on, ok, error?}`, `mic-level {packets, frames, late, rms}` (test runs only, which decode but never play),
 `windows {list}`, `window-gone {window}` (the window being shown left the screen; the app is already showing the
@@ -430,7 +437,8 @@ whole display), `window-fit {window, ok, error?}`,
 login-item-on | login-item-off | check-updates | update | restart | quit`), `input-echo {ev}` (only with `--echo-input`),
 `log {level, message}`.
 
-Commands (`c`): `capture {on, display?, maxEdge, fps, kbps, audio, window?, profile?, maxQp?, speakers?, stream?}` (`window`: show only
+Commands (`c`): `capture {on, display?, maxEdge, fps, kbps, audio, window?, profile?, maxQp?, pointer?, speakers?, stream?}` (`pointer: false`: leave the
+mouse pointer out and report it instead; `window`: show only
 the part of the display that window covers, following it; `maxQp`: the coarsest H.264 quantiser the encoder may use,
 18–51, so on a slow link it drops frames instead of blurring; the Sharp preset sends it), `windows {}` (asks for a `windows` event), `window-fit {window, w, h}`
 (reshape it to `w:h` through Accessibility; never done in test runs), `clipboard-get {images?, auto?}` (answered with a `clipboard {ok, text, image?, mime?, auto?}` event; `image` is base64 PNG), `clipboard-set {text?, image?, paste?}` (answered with

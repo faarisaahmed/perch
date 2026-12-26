@@ -10,6 +10,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
     private let bundled = AppPaths.isBundled
     private let capture: CaptureController
     private let input: InputHandler
+    private let pointerWatch: PointerWatch
     private let power = Power()
     private let watch: SystemWatch
     private var menu: StatusMenu?
@@ -72,6 +73,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         self.options = options
         capture = CaptureController(synthetic: options.synthetic)
         input = InputHandler(echo: options.echoInput, synthetic: options.synthetic)
+        pointerWatch = PointerWatch(synthetic: options.synthetic)
         watch = SystemWatch(synthetic: options.synthetic, echoInput: options.echoInput)
         super.init()
     }
@@ -90,7 +92,15 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             _ = self?.send(.video, IPC.videoPayload(keyframe: f.isKeyframe, ptsMicros: f.ptsMicros, annexB: f.annexB))
         }
         capture.onAudio = { [weak self] pts, packet in _ = self?.send(.audio, IPC.audioPayload(ptsMicros: pts, packet: packet)) }
-        capture.onEvent = { [weak self] e in self?.sendEvent(e) }
+        capture.onEvent = { [weak self] e in
+            self?.sendEvent(e)
+            // A viewer that draws the pointer itself hears about it for as long as the picture is without one.
+            guard let name = JSONValue.string(e["e"]), name == "capture-started" || name == "capture-stopped" else { return }
+            let without = name == "capture-started" && JSONValue.bool(e["pointer"]) == false
+            DispatchQueue.main.async { if without { self?.pointerWatch.start() } else { self?.pointerWatch.stop() } }
+        }
+        pointerWatch.onEvent = { [weak self] e in self?.sendEvent(e) }
+        pointerWatch.bounds = { [weak self] in self?.input.bounds() ?? .zero }
         capture.canSendVideo = { [weak self] in
             guard let self, let w = self.currentLink()?.writer else { return false }
             return w.pendingBytes < Self.videoBacklogLimit

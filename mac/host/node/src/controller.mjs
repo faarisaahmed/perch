@@ -278,8 +278,16 @@ export class Controller {
         this.capture = {
           display: ev.display, width: ev.width | 0, height: ev.height | 0, fps: ev.fps | 0,
           window: Number.isInteger(ev.window) && ev.window > 0 ? ev.window : null,
+          pointer: ev.pointer !== false,
         };
+        if (this.capture.pointer) this.active?.sendPointerShape(null);
         this.active?.sendStatus();
+        break;
+      case 'pointer-shape':
+        this.active?.sendPointerShape(ev);
+        break;
+      case 'pointer-at':
+        this.active?.sendPointerAt(ev.x, ev.y);
         break;
       case 'capture-forgotten':
         // macOS's capture service lost track of this copy of Perch (ScreenCapture.swift, changesHang): each new capture from
@@ -503,6 +511,8 @@ export class Controller {
       kbps: kbps ?? preset.kbps, audio: true,
       ...(session.window ? { window: session.window } : {}),
       ...(maxQp ? { maxQp } : {}),
+      // Left out of the picture for a viewer that draws the pointer itself, unless a guest is watching the same picture.
+      ...(this.active?.drawsPointer && !this.guests.size ? { pointer: false } : {}),
       speakers: this._speakers(), stream: this.store.settings.streamVolume,
       // One picture goes to every viewer: HEVC or High only when all of them agreed to it.
       profile: (this.lastProfile = this._captureProfile()),
@@ -690,7 +700,7 @@ export class Controller {
     if (!leader && this.guests.size === 1) {
       this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: false });
       this._sendCapture(session);
-    } else if (this._captureProfile() !== this.lastProfile || this.slowed) {
+    } else if (this._captureProfile() !== this.lastProfile || this.slowed || this.active?.drawsPointer) {
       // This guest's browser can't decode the High profile the others were getting: everyone gets Baseline now. Or the
       // others were all out of sight, and the capture slowed down.
       this._sendCapture(this.leader);
@@ -913,7 +923,7 @@ export class Controller {
   relayIceServers() { return this.relay.iceServers(); }
 
   // Offered to viewers: one-tap sign-in needs the Mac's fixed DTLS certificate.
-  get caps() { return [...(this.store.dtlsKeys ? ['quick'] : []), 'fps60', 'view', 'window', 'mic', 'textfocus', 'clipboard', 'clipimg', 'levels', 'hide', 'ack', 'pinch']; }
+  get caps() { return [...(this.store.dtlsKeys ? ['quick'] : []), 'fps60', 'view', 'window', 'mic', 'textfocus', 'clipboard', 'clipimg', 'levels', 'hide', 'ack', 'pinch', 'pointer']; }
 
   // The two sound levels as viewers and the app see them; `speakers` is only offered where the app can tap the sound.
   levels() {

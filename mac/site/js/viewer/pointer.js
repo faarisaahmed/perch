@@ -56,11 +56,12 @@ export class PointerInput {
   // onButton(e): a mouse's middle, back or forward button pressed; true when the viewer took it (Settings > Controls).
   constructor({ surface, video, session, view, size, enabled = () => true, onActivity = () => {}, touchpad = () => false,
     onSwipe = () => {}, swipesOn = () => false, layout = { get: () => FIT, pan: () => {} }, mouseSpeed = () => 1, onEdge = () => null,
-    claimDown = () => false, scrollSpeed = () => 1, ctrlHeld = () => false, pinches = () => false, onGesture = () => false, onButton = () => false }) {
+    claimDown = () => false, scrollSpeed = () => 1, ctrlHeld = () => false, pinches = () => false, onGesture = () => false, onButton = () => false, onMoved = () => {} }) {
+    // onMoved({x, y}): this page moved the Mac's pointer there.
     // mouseSpeed(): how far a captured mouse moves the Mac's pointer, 1 = as far as on this screen.
     // scrollSpeed(): how far scrolling goes on the Mac, 1 = as far as it would on this screen.
     Object.assign(this, { surface, video, session, view, size, enabled, onActivity, touchpad, onSwipe, swipesOn, layout, mouseSpeed, onEdge,
-      claimDown, scrollSpeed, ctrlHeld, pinches, onGesture, onButton });
+      claimDown, scrollSpeed, ctrlHeld, pinches, onGesture, onButton, onMoved });
     this.edges = edgesFor(globalThis.navigator?.userAgent);
     this.taken = new Set(); // mouse buttons the viewer took on their way down: their release is the viewer's too
     this.pinch = { sum: 0, last: -Infinity };
@@ -350,6 +351,7 @@ export class PointerInput {
   }
 
   _sendSoon() {
+    this.onMoved(this.pendingMove);
     const wait = MOVE_GAP_MS - (performance.now() - (this.movedAt ?? -Infinity));
     if (wait <= 0) {
       clearTimeout(this.moveTimer);
@@ -526,6 +528,7 @@ export class PointerInput {
       }
       const p = this.map(a.x, a.y);
       this.last = { x: p.x, y: p.y };
+      this.onMoved(this.last);
       if (a.a === 'move' || a.a === 'drag') {
         this._queueMove(p.x, p.y);
       } else if (a.a === 'click') {

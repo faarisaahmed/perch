@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '0c4633bd78829249',
+    'version': '2e6a00588e96a098',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -58,12 +58,12 @@ const PAGES = {
       'js/shared/product.js': '31d36a0ec00a5e2d',
       'js/viewer/coords.js': 'ad41b64a2f67e619',
       'css/perch.css': '81c355e7df336556',
-      'css/connect.css': '5a0e901584052b3e',
+      'css/connect.css': 'ee304d20633bec87',
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': '0c5a35b6260841e4',
-      'js/viewer/viewer.js': '9813c306aec9b641',
-      'js/viewer/pointer.js': '362c797f6947adf2',
+      'js/viewer/viewer.js': '27a941946508b53f',
+      'js/viewer/pointer.js': '8d7dda0bfeeeded5',
       'js/viewer/keyboard.js': '28d97bd1498be461',
       'js/viewer/banners.js': '42f614e439e7d757',
       'js/viewer/actions.js': '0c61287ec64bbae3',
@@ -75,6 +75,7 @@ const PAGES = {
       'js/viewer/controls-editor.js': '5c00b011b1f8d0de',
       'js/viewer/help-ui.js': '07584496ea038407',
       'js/viewer/stats.js': 'd8f4146eda80c3bf',
+      'js/viewer/ownpointer.js': '442ff9030b4f010e',
       'js/viewer/away.js': '597703f28a3601c6',
       'js/viewer/touchpad.js': 'c593b43db223220a',
       'js/viewer/stall.js': '0b1b28b37f90b9f3',
