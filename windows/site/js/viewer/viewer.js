@@ -1710,16 +1710,18 @@ export class Viewer {
 
   // --- the picture's shape on this screen: whole (bars where the shapes differ), filling it, or stretched ---
 
-  _shape() { return SHAPES.includes(this.prefs.get('shape')) ? this.prefs.get('shape') : 'fit'; }
+  _shape() { const s = this.prefs.shapeNow(); return SHAPES.includes(s) ? s : 'fit'; }
 
   _wireShape() {
     this.pan = { ...CENTER };
     for (const r of document.querySelectorAll('#shapeGroup input')) this._on(r, 'change', () => { if (r.checked) this._setShape(r.value); });
+    // A phone turned round: each way has its own.
+    this._on(window, 'resize', () => { if (!this.root.classList.contains(`shape-${this._shape()}`)) this._applyShape(); });
     this._applyShape();
   }
 
   _setShape(shape) {
-    this.prefs.set('shape', SHAPES.includes(shape) ? shape : 'fit');
+    this.prefs.setShapeNow(SHAPES.includes(shape) ? shape : 'fit');
     this._applyShape();
   }
 

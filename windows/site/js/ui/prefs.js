@@ -33,6 +33,9 @@ export function defaultPrefs({ apple = false } = {}) {
     keysBar: null, customKeys: [], swipe: 'apps',
     clipSync: true, // what's copied on the PC lands on this device's clipboard by itself
     shape: 'fit', // the picture on this screen: 'fit' (whole, bars where the shapes differ), 'fill' or 'stretch'
+    // The same on a phone held sideways, which is so much wider than a PC's screen that a whole picture leaves a good part
+    // of the phone empty. null: it fills the phone, unless something other than 'fit' is chosen for every way of holding it.
+    shapeWide: null,
     mouseSpeed: 1, // a captured mouse: how far it moves the PC's pointer (0.2 to 2, 1 = as on this screen)
   };
 }
@@ -40,6 +43,11 @@ export function defaultPrefs({ apple = false } = {}) {
 // Kept for this visit only, never saved: sound switched off stayed off on every visit after, without a word, and to
 // the person it looked as if sound had stopped working (December 2026). Each visit starts with sound on.
 export const VISIT_ONLY = ['muted'];
+
+// A phone held sideways. (Wider than any phone held upright, so that one whose keyboard takes half of the screen isn't taken
+// for it; a tablet is wider still.)
+const SIDEWAYS = '(pointer: coarse) and (orientation: landscape) and (min-width: 560px) and (max-width: 1000px) and (max-height: 500px)';
+export const sideways = () => !!globalThis.matchMedia?.(SIDEWAYS).matches;
 
 export class Prefs {
   constructor({ storage = safeStorage(), apple = false } = {}) {
@@ -72,13 +80,17 @@ export class Prefs {
         if (Array.isArray(saved.keysBar)) this.values.keysBar = saved.keysBar.slice(0, 80);
         if (Array.isArray(saved.customKeys)) this.values.customKeys = saved.customKeys.slice(0, 40);
         if (typeof saved.swipe === 'string') this.values.swipe = saved.swipe;
-        if (['fit', 'fill', 'stretch'].includes(saved.shape)) this.values.shape = saved.shape;
+        for (const k of ['shape', 'shapeWide']) if (['fit', 'fill', 'stretch'].includes(saved[k])) this.values[k] = saved[k];
         if (Number.isFinite(saved.mouseSpeed)) this.values.mouseSpeed = Math.min(2, Math.max(0.2, saved.mouseSpeed));
       }
     } catch { /* keep the defaults */ }
     for (const k of VISIT_ONLY) { delete this.chosen[k]; this.values[k] = defaultPrefs({ apple })[k]; }
   }
   get(k) { return this.values[k]; }
+
+  // The picture's shape the way this screen is held now, and choosing it for that way.
+  shapeNow() { return !sideways() ? this.values.shape : this.values.shapeWide ?? (this.values.shape === 'fit' ? 'fill' : this.values.shape); }
+  setShapeNow(v) { this.set(sideways() ? 'shapeWide' : 'shape', v); }
 
   // What is written to storage: everything chosen but VISIT_ONLY.
   _saved() {

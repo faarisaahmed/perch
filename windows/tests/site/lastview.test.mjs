@@ -65,9 +65,14 @@ test('in a window of another size, the size is worked out from the picture and t
   rememberView(prefs, 'studio', 1170, [1920, 1200], [390, 760]);
   window(844, 370, 3);
   assert.deepEqual(earlyView(prefs, 'studio', 'relay'), { edge: 1776 });
+  // Known to be a phone held sideways: the picture fills it (Prefs.shapeNow).
+  globalThis.matchMedia = () => ({ matches: true });
+  window(800, 360, 3);
+  assert.deepEqual(earlyView(prefs, 'studio', 'relay'), { edge: 2400 });
+  delete globalThis.matchMedia;
   // ... and one with its keyboard up: no telling, where the height decides.
   globalThis.document = { activeElement: { tagName: 'INPUT' } };
-  globalThis.matchMedia = () => ({ matches: true });
+  globalThis.matchMedia = q => ({ matches: q === '(pointer: coarse)' });
   try {
     window(844, 180, 3);
     assert.equal(earlyView(prefs, 'studio', 'relay'), null);

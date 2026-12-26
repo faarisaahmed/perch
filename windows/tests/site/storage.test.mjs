@@ -193,3 +193,20 @@ test('sound switched off lasts for this visit only: it is never saved', () => {
   assert.equal(JSON.parse(st.getItem(PREFS_KEY)).muted, undefined);
   assert.equal(new Prefs({ storage: st }).get('muted'), false, 'the next visit starts with sound on');
 });
+
+test('Prefs: a phone held sideways fills its screen unless chosen otherwise, and has a choice of its own', () => {
+  const p = new Prefs({ storage: memStorage() });
+  let wide = false;
+  globalThis.matchMedia = () => ({ matches: wide });
+  try {
+    assert.equal(p.shapeNow(), 'fit');
+    wide = true;
+    assert.equal(p.shapeNow(), 'fill');
+    wide = false; p.setShapeNow('stretch'); wide = true;
+    assert.equal(p.shapeNow(), 'stretch', 'chosen before there were two');
+    p.setShapeNow('fit');
+    assert.equal(p.shapeNow(), 'fit');
+    wide = false;
+    assert.equal(p.shapeNow(), 'stretch');
+  } finally { delete globalThis.matchMedia; }
+});

@@ -1031,6 +1031,39 @@ test('phone: taps, double taps, long press, two-finger scroll, pinch zoom, the p
   await page.close();
 });
 
+// A phone held sideways is far wider than a PC's screen: whole, the picture leaves bars at its sides.
+test('a phone turned sideways: the picture fills it, all of the PC is in reach, and each way keeps its own choice', async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE, userAgent: UA.iphone });
+  await ready(page);
+  const shape = () => page.eval(`getComputedStyle(document.getElementById('video')).objectFit`);
+  const choose = v => page.eval(`document.querySelector('#shapeGroup input[value="${v}"]').click()`);
+  const shown = async () => { const g = await geometry(page), k = Math[(await shape()) === 'cover' ? 'max' : 'min'](g.box.width / g.vw, g.box.height / g.vh);
+    return Math.min(1, g.vw * k / g.box.width) * Math.min(1, g.vh * k / g.box.height); };
+  assert.equal(await shape(), 'contain', 'upright: the whole screen');
+  await page.setView({ view: PHONE_LANDSCAPE });
+  await page.waitFor(`getComputedStyle(document.getElementById('video')).objectFit === 'cover'`, { what: 'the picture filling the phone' });
+  assert.ok(await shown() > 0.999, 'no bars');
+  await page.shot('viewer-phone-sideways-fill');
+  // The PC's pointer at the top and at the bottom: the picture has slid there.
+  const follow = y => page.eval(`(() => { const p = window.__roost.viewer.pointer; p.last = { x: 0.5, y: ${y} }; p._followLast(); return window.__roost.viewer.pan.y; })()`);
+  assert.equal(await follow(0), 0);
+  assert.equal(await follow(1), 1);
+  assert.equal(await page.eval(`document.querySelector('#shapeGroup input:checked').value`), 'fill', 'and Settings says so');
+  await choose('fit');
+  assert.ok(await shown() < 0.9, 'chosen whole: bars');
+  await page.shot('viewer-phone-sideways-whole');
+  await page.setView({ view: PHONE });
+  await page.waitFor(`innerWidth < 500`, { what: 'the phone upright again' });
+  await choose('stretch');
+  await page.setView({ view: PHONE_LANDSCAPE });
+  await page.waitFor(`getComputedStyle(document.getElementById('video')).objectFit === 'contain'`, { what: 'what was chosen for sideways' });
+  const saved = await page.eval(`JSON.parse(localStorage.getItem('roost.prefs.v1'))`);
+  assert.deepEqual([saved.shape, saved.shapeWide], ['stretch', 'fit']);
+  await page.eval(`localStorage.removeItem('roost.prefs.v1')`); // (the next page is in the same browser)
+  assert.deepEqual(page.problems(), []);
+  await page.close();
+});
+
 test('desktop: drag the Dock to any corner, choose the Key deck’s keys, swipes, a hidden pointer and the PC’s very edge', async () => {
   const page = await openPage(stack, demoUrl());
   await ready(page);

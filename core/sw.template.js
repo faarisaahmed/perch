@@ -26,6 +26,8 @@ const relative = url => (url.pathname.startsWith(base.pathname) ? url.pathname.s
 // A Worker relay's site serves connect.html at /connect (and Roost's at /windows/connect).
 const pageOf = path => (path === null ? null : PAGES[path] ? path : PAGES[`${path}.html`] ? `${path}.html` : null);
 const cacheName = page => `copy-${page}-${PAGES[page].version}`;
+const QUIET_MS = 1500;
+let asked = 0; // when a page last asked for something
 const viewing = new Map(); // client id -> the page whose copy its files come from
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -42,6 +44,7 @@ self.addEventListener('activate', e => e.waitUntil((async () => {
 })()));
 
 self.addEventListener('fetch', e => {
+  asked = Date.now();
   const req = e.request;
   if (req.mode === 'navigate') return e.respondWith(navigate(e));
   if (req.method !== 'GET') return;
@@ -62,13 +65,21 @@ async function navigate(e) {
   if (page && res.ok && e.resultingClientId) {
     const build = /<meta name="perch-build" content="([0-9a-f]+)">/.exec(await res.clone().text())?.[1];
     if (build === PAGES[page].version) viewing.set(e.resultingClientId, page);
-    // A newer website than this worker: fetch the new worker now (the browser's own check came a visit later).
-    else if (build) self.registration.update().catch(() => {});
+    // A newer website than this worker: fetch the new worker (the browser's own check came a visit later).
+    else if (build) e.waitUntil(updateOnceQuiet());
     // (Tabs long gone are forgotten by number, not looked up: asking about the tab being navigated away from waited
     // for that navigation, which waited for this.)
     if (viewing.size > 50) viewing.delete(viewing.keys().next().value);
   }
   return res;
+}
+
+// Once the page has asked for nothing for a moment, that is. A new worker that took over while the page was still loading left
+// Chrome with requests it gave to neither: all the page asked for next, and the next visit, hung for over 45 s, after about
+// one new version in five (tests/site/sw.browser.test.mjs, December 2026).
+async function updateOnceQuiet() {
+  for (const from = Date.now(); Date.now() - Math.max(asked, from) < QUIET_MS && Date.now() - from < 20000;) await new Promise(r => setTimeout(r, 250));
+  await self.registration.update().catch(() => {});
 }
 
 async function fromCopy(e, page, path, hash) {
