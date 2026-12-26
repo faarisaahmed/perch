@@ -39,8 +39,11 @@ export async function signIn(conn, ctx, ui) {
   if (ctx.route === 'passkey') {
     if (ctx.quick && conn.caps?.includes('quick') && conn.pin) {
       // One-tap: the passkey was already used before connecting, over this connection's own certificate.
-      conn.send(ctx.withView({ t: 'assert', response: ctx.quick.response, quick: ctx.quick.proof }));
+      const response = ctx.quick.response ?? await askedAlready(conn, ctx, ui);
+      if (response) conn.send(ctx.withView({ t: 'assert', response, quick: ctx.quick.proof }));
+      else conn.send(ctx.withView({ t: 'assert', response: (await passkeyStep(conn, { ...ctx, alwaysTap: true }, ui, hi)).json }));
     } else {
+      ctx.quick?.stop?.(); // (one request at a time)
       const cred = await passkeyStep(conn, ctx, ui, hi);
       conn.send(ctx.withView({ t: 'assert', response: cred.json }));
     }
@@ -86,6 +89,18 @@ export async function signIn(conn, ctx, ui) {
     if (m.t === 'ready') return { hi, ready: m };
     if (m.final !== false) throw deniedError(m);
     error = deniedMessage(m.reason, { retryAfter: m.retryAfter, final: false, route: ctx.route });
+  }
+}
+
+// The passkey asked for at the tap (app.js connectTo), while the connection was made. Null: closed, or refused; the button asks again.
+async function askedAlready(conn, ctx, ui) {
+  ui.stage('passkey');
+  try {
+    return (await conn.guard(ctx.quick.asked)).json;
+  } catch (e) {
+    if (e instanceof RoostError) throw e;
+    if (webauthnErrorKind(e) === 'wrong-site') throw new RoostError('denied', { reason: 'origin', final: true });
+    return null;
   }
 }
 

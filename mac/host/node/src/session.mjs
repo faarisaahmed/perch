@@ -235,6 +235,7 @@ export class Session {
     this.state = 'auth';
     // A backup sign-in started at the meeting point only has its proof left to give.
     this.step = this.serverLoginState && this.route === 'backup' ? 'opaque3' : FIRST_STEP[this.route];
+    this.hiAt = performance.now();
     this._send({ t: 'hi', pv: PROTO, hv: this.hub.hv, nonce: toB64url(nonce), name: this.store.macName, route: this.route });
   }
 
@@ -446,6 +447,7 @@ export class Session {
 
   // The 6-digit code next, unless the owner switched it off for this route in Setup.
   _codeOrDone() {
+    this.provenAt = performance.now();
     if (this.store.codeNeeded(this.route)) return this._askCode();
     this.auth.succeed(this.route);
     return this._complete();
@@ -497,7 +499,10 @@ export class Session {
     const how = this.route === 'backup' ? 'the backup password' : this.route === 'pair' ? 'a new passkey' : 'a passkey';
     const who = this.deviceLabel && this.deviceLabel !== this.label ? `${this.label} (${this.deviceLabel})` : this.label;
     this.store.activity(this.guest ? 'guest' : 'sign-in', this.guest ? `A guest started watching: ${this.label}` : `Signed in with ${how}: ${who}`);
-    this.log?.info(`signed in (${this.route})`);
+    // How long the person's part took, for a slow sign-in: the passkey or password after the hi, then the code.
+    const took = this.provenAt ? `, proven ${((this.provenAt - this.hiAt) / 1000).toFixed(1)} s after the hi`
+      + (this.store.codeNeeded(this.route) ? `, the code ${((performance.now() - this.provenAt) / 1000).toFixed(1)} s later` : ', no code asked for') : '';
+    this.log?.info(`signed in (${this.route})${took}`);
     const path = this.peer.route?.();
     if (path) this.log?.info(`route: ${ROUTE_WORDS[path.kind].toLowerCase()} (${path.local} ↔ ${path.remote})` +
       `${this.linkedAt ? `, up ${((this.linkedAt - this.createdAt) / 1000).toFixed(1)} s after the hello` : ''}`);

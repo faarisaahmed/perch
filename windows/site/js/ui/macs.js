@@ -53,6 +53,10 @@ const clean = m => ({
   // The PC owner's Worker relay (https://…workers.dev), which the PC named when signing in: it is also a rendezvous
   // broker, so the PC can be found there when the public brokers are blocked. Anything else is dropped.
   ...(typeof m.relay === 'string' && relayBase(m.relay, { allowLocal: true }) === m.relay ? { relay: m.relay } : {}),
+  // The last sign-in went straight to the PC, not by a relay: the next may ask for the passkey first (app.js connectTo).
+  ...(m.direct === true ? { direct: true } : {}),
+  // It refused a passkey asked for first (its clock and this one's are minutes apart): asked for once connected.
+  ...(m.late === true ? { late: true } : {}),
   lastUsed: Number.isFinite(m.lastUsed) ? m.lastUsed : 0,
 });
 
