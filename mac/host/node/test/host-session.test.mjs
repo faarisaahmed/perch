@@ -1577,6 +1577,31 @@ test('a page out of sight that answers "still there?" keeps its session, and has
   await v.waitForMedia(m => m.frames >= f0 + 5);
 });
 
+test('no message a viewer sends, however odd, ends its session or makes an error', async (t) => {
+    const ctx = await pairedHost(t);
+  const { v } = await passkey(t, ctx);
+  await v.waitForMedia(m => m.keyframes >= 1 && m.frames >= 5);
+  // (Each field by itself, with 17 values, was tried once with the limit on messages a second lifted: 25 December 2026.)
+  const odd = [undefined, null, -1, 1e12, '__proto__', { id: null }];
+  const fields = { ping: ['n', 'ts'], echo: ['n'], quality: ['preset'], hide: ['on'], levels: ['speakers', 'stream'], view: ['edge', 'kbps'], display: ['id'], windows: ['x'],
+    window: ['id'], 'clip-get': ['images'], 'clip-part': ['id', 'i', 'n', 'data'], 'clip-set': ['text', 'img', 'paste'], 'clip-sync': ['on'], mic: ['on'], fit: ['w', 'h'],
+    seen: ['s', 'fps', 'w', 'h', 'kbps', 'loss', 'fz', 'fzMs', 'jb', 'dec', 'ping', 'leg', 'near', 'snd', 'sndN', 'sndG', 'page'], keyframe: ['x'], 'no-hevc': ['x'], away: ['on'], nonsense: ['x'],
+    constructor: ['x'], assert: ['response'], code: ['code'], hi: ['x'] };
+  for (const [type, names] of Object.entries(fields)) for (const value of odd) { v.send({ t: type, ...Object.fromEntries(names.map(k => [k, value])) }); await sleep(50); }
+  for (const t of ['m', 'b', 'w', 'k', 'txt', 'rel', 'p', 'x']) for (const value of odd) {
+    v.sendInput({ t, ...Object.fromEntries(['x', 'y', 'b', 'd', 'n', 'c', 'k', 'm', 's', 'dx', 'dy'].map(k => [k, value])) }); v.sendPointer({ t, x: value, y: value }); }
+  for (const raw of ['', '{', 'null', '[]', '1', '"x"', '{}', '{"t":null}', '{"t":{}}', '{"t":"away","on":']) { v.sendRaw(raw); v.sendInput(raw); }
+  await sleep(500);
+  v.send({ t: 'away', on: false });
+  v.send({ t: 'quality', preset: 'smooth' });
+  const f0 = v.media.frames;
+  await v.waitForMedia(m => m.frames >= f0 + 5);
+  const log = ctx.app.log;
+  assert.match(log, /signed in/, 'the log is read');
+  assert.deepEqual(log.split('\n').filter(l => / ERROR /.test(l)), []);
+  assert.ok(!/session ended \((?!bye)/.test(log.slice(log.lastIndexOf('signed in'))), 'still the same session');
+});
+
 test('an error over one message ends a sign-in, not a session that is running', async () => {
   const { Session } = await import('../src/session.mjs');
   const run = async state => {

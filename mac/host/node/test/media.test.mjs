@@ -1578,28 +1578,49 @@ test('sender: an answer without a number is not taken for the answer to a measur
 });
 
 // A direct route over a phone network whose delay comes and goes (0 to 125 ms, for a second or two at a time) whatever is sent.
-function phoneRun(cap, seconds = 120) {
-  let t = 0, seed = 5, q = 0, late = 0, until = 0, target = 0, queued = 0, n = 0;
+function phoneRun(cap, seconds = 120, { need = () => 6000, uneven = true, seed = 5 } = {}) {
+  let t = 0, q = 0, late = 0, until = 0, target = 0, queued = 0, n = 0;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647, sent = [], got = [];
   const mean = a => a.reduce((x, y) => x + y, 0) / (a.length || 1);
-  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => mean(sent), receivedKbps: () => mean(got) });
+  let cuts = 0, noise = 0, last = 0;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => mean(sent), receivedKbps: () => mean(got), onTarget: k => { if (k < last * 0.9) cuts++; last = k; } });
   b.target = 2700;
   for (; t < seconds * 1000; t += 100) {
-    if (t >= until) { late = rnd() < 0.6 ? 90 * (0.4 + rnd()) : 0; until = t + (late ? 1500 : 2500) * (0.5 + rnd()); }
-    const out = Math.min(b.target, 6000);
+    if (t >= until) { late = uneven && rnd() < 0.6 ? 90 * (0.4 + rnd()) : 0; until = t + (late ? 1500 : 2500) * (0.5 + rnd()); }
+    const out = Math.min(b.target, need(t));
+    noise = Math.max(noise, b.noiseMs);
     q = Math.max(0, Math.min(cap * 0.4, q + (out - cap) * 0.1));
     sent.push(out); got.push(q > 0 ? cap : Math.min(out, cap));
     if (sent.length > 10) { sent.shift(); got.shift(); }
     if (t % 1000 === 900) b.onReport({ fractionLost: 0, rtt: (50 + late + q / cap * 1000) / 1000 });
     if (t > 20000) { target += b.target; queued += q / cap * 1000; n++; }
   }
-  return { target: target / n, queued: queued / n };
+  return { target: target / n, queued: queued / n, cuts, noise };
 }
 
 test('bitrate: a phone network\'s delay, coming and going whatever is sent, does not hold a direct picture down', () => {
   // host.log, December 2026: nine minutes with nothing lost, cut six times, to 0.8 Mbit/s and 960 wide.
   const { target } = phoneRun(30000);
   assert.ok(target > 4500, `${Math.round(target)} kbit/s of the 6000 the picture needs`);
+});
+
+// A screen in use: typing and small things, then all of it for a few seconds, over and over.
+const inUse = t => [700, 6000, 1400, 1800, 9000, 700, 2400][Math.floor(t / 3500) % 7];
+
+test('bitrate: such a delay is seen for what it is in calm moments, without a cut to find out', () => {
+  const runs = Array.from({ length: 12 }, (_, i) => phoneRun(30000, 180, { need: inUse, seed: 5 + i * 1009 }));
+  const mean = k => runs.reduce((n, r) => n + r[k], 0) / runs.length;
+  assert.ok(runs.every(r => r.noise >= 12), 'seen in each');
+  assert.ok(mean('cuts') < 1.2, `${mean('cuts').toFixed(1)} cuts in three minutes with 30 Mbit/s to spare`);
+  assert.ok(mean('target') > 7000, `${Math.round(mean('target'))} kbit/s`);
+});
+
+test('bitrate: ... but a full link, whose queue drains in calm moments, is never taken for an uneven one', () => {
+  for (const cap of [2000, 3000, 4000]) {
+    const { noise, queued } = phoneRun(cap, 180, { need: inUse, uneven: false });
+    assert.equal(noise, 0, `${cap}`);
+    assert.ok(queued < 60, `${cap}: ${Math.round(queued)} ms queued on average`);
+  }
 });
 
 test('bitrate: ... and with such a delay, a direct link that is full is still held near what it carries', () => {

@@ -205,6 +205,12 @@ const NOISE_GONE_MS = 10000;
 // then four times as long, and so on, as each try costs a full link a moment of delay.
 const NOISE_WRONG_MS = 8000;
 const NOISE_REST_MS = 15000;
+// And without a cut: round trips late in a calm moment, with three readings in a row under this share of what the link lately
+// carried (the third most in FLOWS_OVER_MS, so that one burst isn't it) and all of it arriving. Waiting for a cut to tell, a
+// phone network whose delay comes and goes was cut for it 2.8 times in three minutes with 30 Mbit/s to spare, as the delay had
+// often gone by itself when the cut was judged: 0.7 with this, and steady links just as before (a model, December 2026).
+const CALM_SHARE = 0.7;
+const FLOWS_OVER_MS = 60000;
 const HOLD_NOTE_MS = 10000; // a busy picture held below the preset's bitrate this long is noted in host.log
 // An estimate at least this share of what is going out may just be the browser's own back-off echoing our rate.
 const REMB_ECHO = 0.75;
@@ -294,6 +300,7 @@ export class BitrateController {
     this.noiseRest = -Infinity; // no new verdict before this,
     this.noiseWrong = 0;        // after this many proved wrong
     this.cutTrial = null;       // the first cut for a queue, not yet known to have helped: { t, target, sent, got, late }
+    this.flows = []; // what got through at each reading, for longer: see CALM_SHARE
     this.readings = [];         // the last NOISE_OVER_MS: { t, late, sent, got }
     this.askedAgain = 0;        // see noteAskedAgain: the last second's share,
     this.steadySince = null;    // since when it has been STEADY_LOSS or more,
@@ -688,6 +695,7 @@ export class BitrateController {
       if (late > this.noiseMs / 2) this.noiseAt = t;
       else if (t - this.noiseAt > NOISE_GONE_MS) this.noiseMs = 0;
     }
+    this._calmNoise(t);
     const trial = this.cutTrial;
     if (!trial || t - trial.t < NOISE_AFTER_MS) return;
     if (late < Math.max(NOISE_MIN_MS, trial.late * NOISE_STAYS) || t - trial.t > NOISE_GIVE_UP_MS) { this.cutTrial = null; return; } // it drained: the link
@@ -706,6 +714,19 @@ export class BitrateController {
     this._set(Math.max(this.target, Math.min(trial.target, trial.got)));
     this.trying = true;
     this.lastIncrease = this.verdictAt = t;
+  }
+
+  // Late with little going out: not our queue. See CALM_SHARE.
+  _calmNoise(t) {
+    const three = this.readings.slice(-3), now = three.at(-1);
+    this.flows.push({ t, got: now.got });
+    while (t - this.flows[0].t > FLOWS_OVER_MS) this.flows.shift();
+    const carried = this.flows.map(f => f.got).sort((a, b) => b - a)[2] ?? 0;
+    if (three.length < 3 || now.late < NOISE_MIN_MS || this.stalled() || this.holdingBack()) return;
+    // (More arriving than is sent: a queue still draining. Less: the link is full even now.)
+    if (!three.every(r => r.sent > 0 && r.sent <= carried * CALM_SHARE && r.got >= r.sent * 0.9 && r.got <= r.sent * 1.1)) return;
+    this.noiseMs = Math.min(NOISE_MAX_MS, Math.max(this.noiseMs, now.late));
+    this.noiseAt = t;
   }
 
   // The link is full now: since when, too, as one stretch while the signs come less than DRAIN_MS apart.
