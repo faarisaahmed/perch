@@ -82,6 +82,14 @@ export function seenReport(prev, cur, { pingMs = null } = {}) {
   return out;
 }
 
+// When the picture froze, for the same log: the readings (one a second) at which the browser's count had gone up, and in a
+// report how long before it each was (ms, the last five). The Mac then says what left it at that moment.
+export function noteFreeze(times, prev, cur) {
+  const a = prev?.video, b = cur?.video;
+  return a?.freezeS != null && b?.freezeS != null && b.freezes > a.freezes ? [...times, cur.t].slice(-5) : times;
+}
+export const freezesAgo = (times, t) => (times.length ? { fzAgo: times.map(x => Math.max(0, Math.round(t - x))) } : {});
+
 // good / fair / poor, from what this browser measures and what the Mac reports (`status.link`).
 export function linkQuality({ rttMs = null, lossPct = null, macSaysSlow = false } = {}) {
   if ((lossPct != null && lossPct > 8) || (rttMs != null && rttMs > 400)) return 'poor';

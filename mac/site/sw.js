@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '4446fb3977a511e7',
+    'version': 'c58f29ea9a286f2a',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -63,7 +63,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': '0c5a35b6260841e4',
-      'js/viewer/viewer.js': '816b0ddb635da387',
+      'js/viewer/viewer.js': '813da7558412c7af',
       'js/viewer/pointer.js': '8d7dda0bfeeeded5',
       'js/viewer/keyboard.js': '28d97bd1498be461',
       'js/viewer/banners.js': '42f614e439e7d757',
@@ -75,7 +75,7 @@ const PAGES = {
       'js/viewer/bar.js': '04e998ba4299c21e',
       'js/viewer/controls-editor.js': '5c00b011b1f8d0de',
       'js/viewer/help-ui.js': '07584496ea038407',
-      'js/viewer/stats.js': 'd8f4146eda80c3bf',
+      'js/viewer/stats.js': '6c4931ee0ddb021a',
       'js/viewer/ownpointer.js': '442ff9030b4f010e',
       'js/viewer/away.js': '8d2c131cfe335a47',
       'js/viewer/touchpad.js': 'c593b43db223220a',
@@ -91,7 +91,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '4a442c575fcbbf34',
+    'version': 'c3855a9596a00714',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -138,12 +138,12 @@ const PAGES = {
       'windows/css/viewer.css': '4ffb197a0cccc5c6',
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': '0c5a35b6260841e4',
-      'windows/js/viewer/viewer.js': '2bab2b48d926bccd',
+      'windows/js/viewer/viewer.js': '77fe7e048099ebd0',
       'windows/js/viewer/pointer.js': '696b56b8602f75fd',
       'windows/js/viewer/keyboard.js': 'ce9f72d89720e5f5',
       'windows/js/viewer/banners.js': 'df730be026f13468',
       'windows/js/viewer/palette.js': 'd9cf1982da2bfa6b',
-      'windows/js/viewer/stats.js': '494b0f423908cb74',
+      'windows/js/viewer/stats.js': 'a4af8e307f1ef1ac',
       'windows/js/viewer/ownpointer.js': '442ff9030b4f010e',
       'windows/js/viewer/away.js': '8d2c131cfe335a47',
       'windows/js/viewer/touchpad.js': 'c593b43db223220a',

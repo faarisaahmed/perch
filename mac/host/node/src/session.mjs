@@ -782,6 +782,14 @@ export class Session {
     }
     if (loss !== null) parts.push(`loss ${loss}%`);
     if (fz !== null) parts.push(`${fz} freeze${fz === 1 ? '' : 's'}${fz && fzMs !== null ? ` (${(fzMs / 1000).toFixed(1)} s)` : ''}`);
+    // When each was, from signing in, and whether pictures came and left here then (media.mjs Gaps).
+    if (fz && Array.isArray(msg.fzAgo) && this.media?.gapsAround) {
+      const at = msg.fzAgo.slice(0, 5).map(x => n(x, 60000)).filter(x => x !== null).map(ago => {
+        const g = this.media.gapsAround(ago);
+        return `${Math.max(0, Math.round((t - ago - this.signedInAt) / 1000))} s in, ${g.came || g.left ? `${g.came} ms without one from the screen, ${g.left} without one leaving` : 'none missing here'}`;
+      });
+      if (at.length) parts.push(`frozen ${at.join('; ')}`);
+    }
     const still = this.pauses?.take();
     if (still?.count) parts.push(`the screen itself paused ${still.count} time${still.count === 1 ? '' : 's'} (${(still.ms / 1000).toFixed(1)} s)`);
     if (jb !== null) parts.push(`jitter buffer ${jb} ms`);

@@ -1567,7 +1567,7 @@ test('the line about what the viewer showed says how many frames the encoder gav
 
 test('pauses in the screen itself are told apart from freezes', async () => {
   const { Session } = await import('../src/session.mjs');
-  const { ScreenPauses } = await import('../src/media.mjs');
+  const { Gaps, ScreenPauses } = await import('../src/media.mjs');
   const p = new ScreenPauses();
   let t = 5e6;
   const run = (n, ms) => { for (let i = 0; i < n; i++) p.frame(t += ms * 1000); };
@@ -1583,6 +1583,14 @@ test('pauses in the screen itself are told apart from freezes', async () => {
   Session.prototype._seen.call({ now: () => 0, log: { info: m => lines.push(m) }, pauses: p }, { t: 'seen', s: 20, fps: 50, kbps: 400, fz: 1, fzMs: 400 });
   assert.deepEqual(lines, ['viewer showed (20 s): 50 fps, 400 kbit/s, 1 freeze (0.4 s), the screen itself paused 1 time (0.4 s)']);
   assert.deepEqual(p.take(), { count: 0, ms: 0 }, 'counted once');
+  // When each freeze was, and what was missing here then.
+  const came = new Gaps(), left = new Gaps();
+  for (const x of [0, 17, 34, 254, 271, 9000, 9017]) came.note(x);
+  for (const x of [0, 20, 37, 262, 275, 291, 9020]) left.note(x);
+  assert.deepEqual([came.longest(0, 1000), left.longest(0, 1000), came.longest(300, 1000)], [220, 225, 0]);
+  const media = { gapsAround: ago => ({ came: came.longest(10000 - ago - 1500, 10000 - ago + 100), left: left.longest(10000 - ago - 1500, 10000 - ago + 100) }) };
+  Session.prototype._seen.call({ now: () => 50000, signedInAt: 38000, log: { info: m => lines.push(m) }, media }, { t: 'seen', s: 20, fps: 50, kbps: 400, fz: 2, fzMs: 400, fzAgo: [9200, 5000, 'x', -1] });
+  assert.equal(lines[1], 'viewer showed (20 s): 50 fps, 400 kbit/s, 2 freezes (0.4 s), frozen 3 s in, 220 ms without one from the screen, 225 without one leaving; 7 s in, none missing here');
 });
 
 test('a viewer out of sight gets no picture, only sound; back, the picture starts again from a keyframe', async (t) => {
@@ -1720,7 +1728,7 @@ test('no message a viewer sends, however odd, ends its session or makes an error
   const odd = [undefined, null, -1, 1e12, '__proto__', { id: null }];
   const fields = { ping: ['n', 'ts'], echo: ['n'], quality: ['preset'], hide: ['on'], levels: ['speakers', 'stream'], view: ['edge', 'kbps'], display: ['id'], windows: ['x'],
     window: ['id'], 'clip-get': ['images'], 'clip-part': ['id', 'i', 'n', 'data'], 'clip-set': ['text', 'img', 'paste'], 'clip-sync': ['on'], mic: ['on'], fit: ['w', 'h'],
-    seen: ['s', 'fps', 'w', 'h', 'kbps', 'loss', 'fz', 'fzMs', 'jb', 'dec', 'ping', 'leg', 'near', 'snd', 'sndN', 'sndG', 'page'], keyframe: ['x'], 'no-hevc': ['x'], away: ['on'], nonsense: ['x'],
+    seen: ['s', 'fps', 'w', 'h', 'kbps', 'loss', 'fz', 'fzMs', 'fzAgo', 'jb', 'dec', 'ping', 'leg', 'near', 'snd', 'sndN', 'sndG', 'page'], keyframe: ['x'], 'no-hevc': ['x'], away: ['on'], nonsense: ['x'],
     constructor: ['x'], assert: ['response'], code: ['code'], hi: ['x'] };
   for (const [type, names] of Object.entries(fields)) for (const value of odd) { v.send({ t: type, ...Object.fromEntries(names.map(k => [k, value])) }); await sleep(50); }
   for (const t of ['m', 'b', 'w', 'k', 'txt', 'rel', 'p', 'x']) for (const value of odd) {

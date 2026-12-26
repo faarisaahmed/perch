@@ -1229,6 +1229,18 @@ export class FpsGovernor {
   }
 }
 
+// The longer gaps between pictures (as they come from the app, as they leave), so that a freeze the viewer reports can be
+// put beside them: a gap here too, or a freeze that was made on the way or on the viewer's side.
+export class Gaps {
+  constructor() { this.last = null; this.list = []; }
+  note(t) {
+    if (this.last !== null && t - this.last >= 100) { this.list.push({ at: t, ms: t - this.last }); if (this.list.length > 60) this.list.shift(); }
+    this.last = t;
+  }
+  // The longest that ended between the two times, ms (0: none of 100 ms or more).
+  longest(from, to) { return Math.round(this.list.reduce((m, g) => (g.at >= from && g.at <= to && g.ms > m ? g.ms : m), 0)); }
+}
+
 // Counts the pauses in the pictures captured, by the rule browsers count freezes with (a gap over three times the usual
 // one, and over it by 150 ms; the usual: the last 30). A screen where nothing moves sends nothing, and the viewer's
 // browser calls that a freeze too: only what it counts beyond these was lost on the way (or the PC captured it late).
@@ -1510,6 +1522,8 @@ export class MediaSender {
     this.aseq = randomU16();
     this.counters = { since: now(), bytes: 0, frames: 0 };
     // encoded: every frame the encoder gave while sending, sent or not (dropped by the pacer, or before a keyframe).
+    this.cameGaps = new Gaps();
+    this.leftGaps = new Gaps();
     this.totals = { videoPackets: 0, videoFrames: 0, encoded: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
     this.asked = { t: now(), n: 0, sent: 0 }; // see _judgeAsked
     this.recentResendBytes = 0;
@@ -1743,6 +1757,13 @@ export class MediaSender {
     this.encodeAt(this.bitrate.target);
   }
 
+  // Around a freeze the page noticed so long ago (it looks once a second): the longest gap between pictures coming from the
+  // app, and between pictures leaving, ms.
+  gapsAround(agoMs) {
+    const t = this.now() - agoMs;
+    return { came: this.cameGaps.longest(t - 1500, t + 100), left: this.leftGaps.longest(t - 1500, t + 100) };
+  }
+
   // The longest an echo took since last asked, ms (0: none came back).
   takeSlowest() { const ms = this.watch.worst; this.watch.worst = 0; return ms; }
 
@@ -1894,6 +1915,7 @@ export class MediaSender {
   pushVideo({ keyframe, ptsUs, data }) {
     if (!this.enabled) return;
     this.totals.encoded++;
+    this.cameGaps.note(this.now());
     if (this.waitingForKeyframe) {
       // Frames before the first keyframe (or after a drop) can't be decoded; skip them and ask again.
       if (!keyframe) { this.askKeyframe('waiting for a keyframe'); return; }
@@ -1924,7 +1946,7 @@ export class MediaSender {
     this.recentBytes += p.payload.length;
     this.sentBytes += p.payload.length;
     this.totals.videoPackets++;
-    if (p.marker) { this.counters.frames++; this.totals.videoFrames++; }
+    if (p.marker) { this.counters.frames++; this.totals.videoFrames++; this.leftGaps.note(this.now()); }
     this.video.sendRtp(new RtpPacket(header, p.payload)).catch?.(() => {});
     // werift sends a copy of the packet with its own SSRC and payload type filled in, and keeps it (for the last 128):
     // that copy is the one to send again.
