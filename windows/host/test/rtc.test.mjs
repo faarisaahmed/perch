@@ -2,6 +2,7 @@
 // only, no STUN). A changed DTLS fingerprint must stop the connection.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import dgram from 'node:dgram';
 import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
 import { HostPeer, retrySooner, fixFeedbackRouting, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
@@ -172,6 +173,49 @@ test('encryption: the first message is answered at once and in one datagram; com
     assert.deepEqual(got, ['still here']);
     assert.equal(answers.length, 2);
   } finally {
+    await host.close();
+    await pc.close();
+  }
+});
+
+test('encryption: once it is up, no stray packet starts it over or ends it, on the viewer\'s own path or from elsewhere; a real goodbye does', async () => {
+  const HELLO = 1;
+  const { host, viewer, pc } = await connect();
+  const stranger = dgram.createSocket('udp4');
+  try {
+    const mine = host.pc.iceTransports[0].connection, theirs = pc.iceTransports[0].connection, ask = theirs.send, send = mine.send;
+    let hello = null, answers = 0;
+    theirs.send = d => { if (!hello && handshakes(d).some(([type]) => type === HELLO)) hello = Buffer.from(d); return ask(d); };
+    assert.equal(await waitConnected(host), 'connected');
+    for (let i = 0; i < 100 && !viewer.channels?.control; i++) await sleep(20);
+    const got = [];
+    viewer.channels.control.onMessage.subscribe(d => got.push(String(d)));
+    await sleep(100);
+    mine.send = d => { if (handshakes(d).length) answers++; return send(d); };
+    // A first message like the browser's, but another's: its random bytes (behind the two headers and the version) differ.
+    hello.fill(7, 13 + 12 + 2, 13 + 12 + 2 + 32);
+    const record = (type, epoch, ...body) => Buffer.from([type, 254, 253, 0, epoch, 0, 0, 0, 0, 1, 0, 0, body.length, ...body]);
+    const strays = { 'a new start': hello, 'a goodbye in the clear': record(21, 0, 1, 0), 'one that claims to be encrypted': record(21, 1, 1, 0),
+      'a fatal alert': record(21, 0, 2, 40), 'an unknown kind': record(25, 0, 0), 'the same, "encrypted"': record(30, 1, 0), 'half a record': record(23, 1, 1, 2, 3).subarray(0, 14) };
+    const [address, port] = theirs.nominated.remoteAddr;
+    for (const [what, packet] of Object.entries(strays)) {
+      await ask(packet);
+      await new Promise(r => stranger.send(packet, port, address, r));
+      await sleep(30);
+      host.channels.control.send(what);
+      for (let i = 0; i < 100 && got.at(-1) !== what; i++) await sleep(5);
+      assert.equal(got.at(-1), what, `after ${what}`);
+    }
+    assert.equal(answers, 0, 'nothing of it was answered');
+    assert.equal(host.pc.dtlsTransports[0].state, 'connected');
+    // The viewer's own, encrypted: that one ends it.
+    const theirDtls = pc.dtlsTransports[0].dtls, n = ++theirDtls.dtls.recordSequenceNumber;
+    const alert = theirDtls.cipher.encryptPacket({ recordLayerHeader: { contentType: 21, protocolVersion: { major: 254, minor: 253 }, epoch: 1, sequenceNumber: n, contentLen: 2 }, fragment: Buffer.from([1, 0]) });
+    await ask(Buffer.concat([Buffer.from([21, 254, 253, 0, 1, 0, 0, 0, 0, n >> 8, n & 255, alert.fragment.length >> 8, alert.fragment.length & 255]), alert.fragment]));
+    for (let i = 0; i < 100 && host.pc.dtlsTransports[0].state === 'connected'; i++) await sleep(5);
+    assert.equal(host.pc.dtlsTransports[0].state, 'closed');
+  } finally {
+    stranger.close();
     await host.close();
     await pc.close();
   }

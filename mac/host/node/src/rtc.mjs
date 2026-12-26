@@ -169,17 +169,41 @@ export function numberOnce(dtls) {
     if (state !== 'connected') return;
     const context = dtls.dtls?.dtls;
     if (!Number.isInteger(context?.recordSequenceNumber)) throw new Error('werift changed: no record numbers');
-    const last = context.lastMessage?.flatMap?.(dtlsRecords).find(r => r.type === 22 && r.epoch === 1);
+    const last = context.lastMessage?.flatMap?.(dtlsRecords).find(r => r.type === DTLS_HANDSHAKE && r.epoch === 1);
     if (!last) throw new Error('werift changed: the last handshake message is not where it was');
     context.recordSequenceNumber = Math.max(context.recordSequenceNumber, last.number);
   });
 }
 
-// The records in a datagram: type (22: a handshake message), version, epoch, number, length.
+// The records in a datagram: type (22: a handshake message), version, epoch, number, length. What isn't whole is left out.
+const DTLS_ALERT = 21, DTLS_HANDSHAKE = 22, DTLS_DATA = 23;
 function dtlsRecords(d) {
   const out = [];
-  for (let at = 0; at + 13 <= d.length; at += 13 + d.readUInt16BE(at + 11)) out.push({ type: d[at], epoch: d.readUInt16BE(at + 3), number: d.readUIntBE(at + 5, 6) });
+  for (let at = 0, end; at + 13 <= d.length && (end = at + 13 + d.readUInt16BE(at + 11)) <= d.length; at = end) {
+    out.push({ type: d[at], epoch: d.readUInt16BE(at + 3), number: d.readUIntBE(at + 5, 6), version: { major: d[at + 1], minor: d[at + 2] }, fragment: d.subarray(at + 13, end), whole: d.subarray(at, end) });
+  }
   return out;
+}
+
+// And per connection: once it is encrypted, only what is encrypted counts (RFC 6347, 4.1). werift also took a "close" that wasn't, any
+// kind of packet it doesn't know for one, and a first message from anyone at all for a new start: a single stray packet
+// at this port, from whatever address, ended a session (December 2026, tests/rtc.test.mjs).
+function onlyEncrypted(dtls) {
+  const socket = dtls?.transport?.socket, take = socket?.onData;
+  if (typeof take !== 'function' || typeof dtls.cipher?.decryptPacket !== 'function') return;
+  const genuine = r => {
+    if (r.epoch === 0) return false;
+    if (r.type === DTLS_HANDSHAKE || r.type === DTLS_DATA) return true; // (werift decrypts these, or drops them)
+    if (r.type !== DTLS_ALERT) return false;
+    try {
+      dtls.cipher.decryptPacket({ recordLayerHeader: { contentType: r.type, protocolVersion: r.version, epoch: r.epoch, sequenceNumber: r.number, contentLen: r.fragment.length }, fragment: r.fragment });
+      return true;
+    } catch { return false; }
+  };
+  socket.onData = data => {
+    if (!dtls.connected) return take(data);
+    for (const r of dtlsRecords(data)) if (genuine(r)) take(r.whole);
+  };
 }
 
 // And per connection: werift answers the browser's first message of the encryption handshake (ClientHello) by asking for it
@@ -194,12 +218,12 @@ export function answerAtOnce(transport) {
   if (typeof transport?.onStateChange?.subscribe !== 'function') throw new Error('werift changed: no word of the encryption starting');
   transport.onStateChange.subscribe(state => {
     // (Its handshake is made right behind this announcement, and nothing can have arrived before the next turn.)
-    if (state === 'connecting') queueMicrotask(() => answerDtlsAtOnce(transport.dtls));
+    if (state === 'connecting') queueMicrotask(() => { onlyEncrypted(transport.dtls); answerDtlsAtOnce(transport.dtls); });
   });
 }
 function answerDtlsAtOnce(dtls) {
   const context = dtls?.dtls, handle = dtls?.onHandleHandshakes, keep = context?.bufferHandshakeCache;
-  if (typeof dtls?.connect === 'function' || typeof handle !== 'function' || typeof keep !== 'function' || typeof dtls.transport?.send !== 'function') return;
+  if (!dtls || typeof dtls.connect === 'function' || typeof handle !== 'function' || typeof keep !== 'function' || typeof dtls.transport?.send !== 'function') return;
   let last = context.lastMessage;
   Object.defineProperty(context, 'lastMessage', { configurable: true, enumerable: true, get: () => last, set(list) {
     // (The very list werift is about to send, and sends again.)
@@ -217,7 +241,7 @@ function answerDtlsAtOnce(dtls) {
     if (!hello || hello.fragment[at] !== 0) return handle(list);
     if (first) {
       if (!hello.fragment.subarray(2, 34).equals(first.fragment.subarray(2, 34))) return handle(list);
-      return !dtls.connected && context.flight === 4 ? handle([asked]) : undefined;
+      return context.flight === 4 ? handle([asked]) : undefined;
     }
     // werift reads the message, and its question goes nowhere.
     const { transport } = dtls, { send } = transport;

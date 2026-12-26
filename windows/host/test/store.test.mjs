@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
 import { statSync, readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, DpapiSecrets, DPAPI_FILE } from '../src/store.mjs';
@@ -163,14 +164,20 @@ test('settings that cannot be read just now are not taken for a first run', { sk
   assert.deepEqual(b.hostId, a.hostId);
   assert.equal(b.devices.length, 1);
   // Only for a moment (an antivirus has it open): waited for.
-  // (The shell is running before the file is shut: starting one can take longer than the second it is waited for. And it
-  // counts from when the file is shut: on a busy machine it had opened it again before that.)
-  const free = spawn('sh', ['-c', `echo up; read go; sleep 0.3; chmod 600 "${path}"`]);
-  await new Promise(resolve => free.stdout.once('data', resolve));
+  // (By a thread that is up before the file is shut: programs started for it took longer than the second it is waited for,
+  // on a busy machine.)
+  const go = new Int32Array(new SharedArrayBuffer(4));
+  const free = new Worker(`const { workerData: { go, path }, parentPort } = require('node:worker_threads');
+    parentPort.postMessage('up');
+    Atomics.wait(go, 0, 0);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+    require('node:fs').chmodSync(path, 0o600);`, { eval: true, workerData: { go, path } });
+  await new Promise(resolve => free.once('message', resolve));
   chmodSync(path, 0o000);
-  free.stdin.write('go\n');
+  Atomics.store(go, 0, 1);
+  Atomics.notify(go, 0);
   assert.deepEqual((await Store.open({ home, secrets: 'file' })).hostId, a.hostId);
-  free.kill();
+  await free.terminate();
 });
 
 test('settings that are no longer JSON are kept beside the new ones', async () => {
