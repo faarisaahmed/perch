@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
-import { HostPeer, retrySooner, deliverAll, peerConfig, applyWeriftPatches, fixFeedbackRouting, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
+import { HostPeer, retrySooner, deliverAll, joinInAnyOrder, finishWithNext, peerConfig, applyWeriftPatches, fixFeedbackRouting, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
 import { ICE_SERVERS } from '../../../site/js/shared/proto.js';
 
@@ -178,6 +178,75 @@ test('encryption: the first message is answered at once and in one datagram; com
   }
 });
 
+test('encryption: the first message, in parts that arrive in any order, some twice, is answered without being sent again', async () => {
+  const HELLO = 1, HEAD = 13 + 12;
+  // A part of a message as a datagram of its own.
+  const part = (d, n, from, to) => {
+    const out = Buffer.concat([d.subarray(0, HEAD), d.subarray(HEAD + from, HEAD + to)]);
+    out.writeUIntBE(n, 5, 6);
+    out.writeUInt16BE(12 + to - from, 11);
+    out.writeUIntBE(from, 13 + 6, 3);
+    out.writeUIntBE(to - from, 13 + 9, 3);
+    return out;
+  };
+  for (const cuts of [[[60, 0], [0, 60]], [[60, 0], [60, 0], [0, 60]], [[40, 80], [80, 0], [0, 40]], [[50, 0], [0, 70]]]) {
+    const { host, pc } = await connect();
+    try {
+      const theirs = pc.iceTransports[0].connection, ask = theirs.send;
+      let hellos = 0;
+      theirs.send = async d => {
+        if (!handshakes(d).some(([type]) => type === HELLO)) return ask(d);
+        if (hellos++) return; // nothing it sends again gets through
+        for (const [i, [from, to]] of cuts.entries()) await ask(part(d, i, from, to || d.length - HEAD));
+      };
+      assert.equal(await waitConnected(host), 'connected', JSON.stringify(cuts));
+      assert.equal(hellos, 1, JSON.stringify(cuts));
+    } finally {
+      await host.close();
+      await pc.close();
+    }
+  }
+});
+
+test('encryption: parts of different messages are not mixed up, and parts that never fit do not pile up', () => {
+  const dtls = { handleFragmentHandshake() {} };
+  joinInAnyOrder(dtls);
+  const part = (message_seq, fragment_offset, fragment_length, length = 10) => ({ msg_type: 11, message_seq, length, fragment_offset, fragment_length });
+  const take = (...list) => dtls.handleFragmentHandshake(list).map(p => `${p.message_seq}:${p.fragment_offset}`);
+  assert.deepEqual(take(part(1, 0, 10)), ['1:0'], 'a whole one');
+  assert.deepEqual(take(part(2, 5, 5)), []);
+  assert.deepEqual(take(part(3, 0, 5)), [], 'another message');
+  assert.deepEqual(take(part(2, 0, 4)), [], 'one byte is missing');
+  assert.deepEqual(take(part(2, 0, 5)), ['2:0', '2:5']);
+  assert.deepEqual(take(part(3, 5, 5)), ['3:0', '3:5']);
+  take(part(4, 0, 5));
+  for (let i = 0; i < 500; i++) assert.deepEqual(take(part(5 + i, 5, 5)), []);
+  assert.deepEqual(take(part(4, 5, 5)), [], 'long forgotten');
+});
+
+test('encryption: its end and the first message under it go in one datagram; with nothing to say, the end goes alone', async () => {
+  const { host, pc } = await connect();
+  try {
+    const ice = host.pc.iceTransports[0].connection, send = ice.send, sent = [];
+    ice.send = d => { if (d[0] >= 20 && d[0] <= 63) { const kinds = []; for (let at = 0; at + 13 <= d.length; at += 13 + d.readUInt16BE(at + 11)) kinds.push(d[at]); sent.push(kinds); } return send(d); };
+    assert.equal(await waitConnected(host), 'connected');
+    assert.deepEqual(sent.slice(0, 2), [[22, 22, 22, 22, 22], [20, 22, 23]]);
+  } finally {
+    await host.close();
+    await pc.close();
+  }
+  const out = [], dtls = { transport: { send: async d => { out.push([...d]); } } };
+  finishWithNext(dtls);
+  await dtls.transport.send(Buffer.from([22, 1]));
+  await dtls.transport.send(Buffer.from([20, 2]));
+  assert.deepEqual(out, [[22, 1]], 'waits a moment');
+  await sleep(40);
+  assert.deepEqual(out, [[22, 1], [20, 2]]);
+  await dtls.transport.send(Buffer.from([20, 2]));
+  await dtls.transport.send(Buffer.from([23, 3]));
+  assert.deepEqual(out.slice(2), [[20, 2], [23, 3]], 'sent again: at once');
+});
+
 test('encryption: once it is up, no stray packet starts it over or ends it, on the viewer\'s own path or from elsewhere; a real goodbye does', async () => {
   const HELLO = 1;
   const { host, viewer, pc } = await connect();
@@ -247,7 +316,7 @@ test('the openings of the channels and the first message go along with the cooki
       theirs.sendChunk = async function (chunk) { if (held.length || chunk.type === COOKIE_ACK) held.push(chunk); else await sendChunk.call(this, chunk); };
       const order = [], ice = host.pc.iceTransports[0].connection, send = ice.send;
       let packets = 0;
-      ice.send = async d => { if (d[0] === 23 && ++packets === 2 && lose) return; return send(d); };
+      ice.send = async d => { if (d[0] === 23 && ++packets === 1 && lose) return; return send(d); }; // (INIT goes with the end of the encryption's handshake)
       pc.onDataChannel.subscribe(ch => { order.push(ch.label); ch.onMessage.subscribe(d => order.push(String(d))); });
       // (As in a session, the first message isn't ready at once.)
       host.channels.control.stateChanged.subscribe(s => { if (s === 'open') setTimeout(() => host.channels.control.send('hi'), 2); });
@@ -257,7 +326,7 @@ test('the openings of the channels and the first message go along with the cooki
       assert.ok(order.indexOf('control') < order.indexOf('hi'), order.join(' '));
       assert.ok(held.length > 0, 'its answer was held back');
       await sleep(20);
-      assert.equal(packets, lose ? 3 : 2, 'nothing but INIT and that packet');
+      assert.equal(packets, lose ? 2 : 1, 'nothing but that packet');
       // Now the answers arrive: what is said next does too, and nothing comes twice.
       theirs.sendChunk = sendChunk;
       for (const chunk of held.splice(0)) await theirs.sendChunk(chunk);

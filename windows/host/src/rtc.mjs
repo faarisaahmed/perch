@@ -218,7 +218,7 @@ export function answerAtOnce(transport) {
   if (typeof transport?.onStateChange?.subscribe !== 'function') throw new Error('werift changed: no word of the encryption starting');
   transport.onStateChange.subscribe(state => {
     // (Its handshake is made right behind this announcement, and nothing can have arrived before the next turn.)
-    if (state === 'connecting') queueMicrotask(() => { onlyEncrypted(transport.dtls); answerDtlsAtOnce(transport.dtls); });
+    if (state === 'connecting') queueMicrotask(() => { onlyEncrypted(transport.dtls); answerDtlsAtOnce(transport.dtls); joinInAnyOrder(transport.dtls); finishWithNext(transport.dtls); });
   });
 }
 function answerDtlsAtOnce(dtls) {
@@ -254,6 +254,53 @@ function answerDtlsAtOnce(dtls) {
     const f = hello.fragment;
     asked = Object.assign(Object.create(Object.getPrototypeOf(hello)), hello, { fragment: Buffer.concat([f.subarray(0, at), Buffer.from([context.cookie.length]), context.cookie, f.subarray(at + 1)]) });
     return handle([asked]);
+  };
+}
+
+// The browser's first message comes in two parts. werift put them together only when the last part came last; overtaken on the
+// way, both were left lying until the browser sent them again (130 ms at 80 ms there and back, December 2026). So: as soon as
+// all of it is there.
+const PARTS_MOST = 64;
+export function joinInAnyOrder(dtls) {
+  if (typeof dtls?.handleFragmentHandshake !== 'function') return;
+  let parts = [];
+  dtls.handleFragmentHandshake = messages => messages.flatMap(m => {
+    if (m.fragment_length === m.length) return [m];
+    const same = p => p.message_seq === m.message_seq && p.msg_type === m.msg_type && p.length === m.length;
+    parts = [...parts.filter(p => !(same(p) && p.fragment_offset === m.fragment_offset && p.fragment_length <= m.fragment_length)), m].slice(-PARTS_MOST);
+    const all = parts.filter(same).sort((a, b) => a.fragment_offset - b.fragment_offset);
+    let to = 0;
+    for (const p of all) if (p.fragment_offset <= to) to = Math.max(to, p.fragment_offset + p.fragment_length);
+    if (to < m.length) return [];
+    parts = parts.filter(p => !same(p));
+    return all;
+  });
+}
+
+// The last message of the encryption handshake and the first one it protects (the data channels' INIT, made half a millisecond
+// later) go in one datagram. Apart, the second could overtake the first, and a browser that isn't done yet throws it away: it
+// went again 0.4 s later. Nothing to send within a moment: the handshake's message goes alone. A repeat goes at once.
+const CHANGE_CIPHER = 20, NEXT_WAIT_MS = 15;
+export function finishWithNext(dtls) {
+  const transport = dtls?.transport;
+  if (typeof transport?.send !== 'function' || typeof dtls.connect === 'function') return;
+  const { send } = transport;
+  let held = null, due = null, done = false;
+  const alone = () => { const h = held; held = null; if (h) Promise.resolve(send.call(transport, h)).catch(() => {}); };
+  transport.send = function (data, ...rest) {
+    if (held) {
+      clearTimeout(due);
+      const h = held;
+      held = null;
+      if (h.length + data.length <= DATAGRAM_MOST) return send.call(transport, Buffer.concat([h, data]), ...rest);
+      Promise.resolve(send.call(transport, h)).catch(() => {});
+      return send.call(transport, data, ...rest);
+    }
+    if (done || data[0] !== CHANGE_CIPHER) return send.call(transport, data, ...rest);
+    done = true;
+    held = data;
+    due = setTimeout(alone, NEXT_WAIT_MS);
+    return Promise.resolve();
   };
 }
 
