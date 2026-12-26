@@ -1053,6 +1053,46 @@ test('a viewer that saw nothing for a while gets no second whole picture while t
   m.stop();
 });
 
+test('sender: the first picture, its small first packet twice and the one that needs it last; the ones after as they are', async () => {
+  for (const from of [100, 65530]) { // (also where the numbers start over)
+    const video = fakeSender(1111);
+    video.rtpCache = [];
+    const sendRtp = video.sendRtp, again = [];
+    video.sendRtp = p => { video.rtpCache[p.header.sequenceNumber % 128] = p; return sendRtp.call(video, p); };
+    video.dtlsTransport = { sendRtp: async (payload, header) => { again.push([header.sequenceNumber, payload, video.sent.length]); } };
+    let t = 0;
+    const m = new MediaSender({ video, audio: fakeSender(2222), quality: 'balanced', now: () => t, onKeyframe: () => {}, onBitrate: () => {} });
+    m.vseq = from - 1;
+    Object.assign(m.pacer, { now: () => t, last: t });
+    const nal = (type, n) => Buffer.concat([Buffer.of(0, 0, 0, 1, 0x60 | type), Buffer.alloc(n, type)]);
+    const give = (bytes, keyframe) => {
+      const n = video.sent.length;
+      m.pushVideo({ keyframe, ptsUs: t * 1000, data: Buffer.concat(keyframe ? [nal(7, 20), nal(8, 4), nal(5, bytes)] : [nal(1, bytes)]) });
+      for (const end = t + 500; t < end;) { t += 5; if (m.pacer.queue.length) { m.pacer.timer = 1; m.pacer._tick(); } }
+      return video.sent.slice(n);
+    };
+    m.start();
+    const number = p => (p.header.sequenceNumber - from) & 0xffff;
+    const first = give(12_000, true), count = first.length;
+    assert.ok(count > 8, `${count} packets, ${m.pacer.queue.length} waiting`);
+    assert.deepEqual(first.map(number), [0, ...Array.from({ length: count - 2 }, (_, i) => i + 2), 1]);
+    assert.deepEqual([...first].sort((a, b) => number(a) - number(b)).map(p => p.header.marker), Array.from({ length: count }, (_, i) => i === count - 1), 'the end is marked by number, not by when it goes');
+    assert.equal(first.at(-1).payload[0] & 31, 28);
+    assert.ok(first.at(-1).payload[1] & 0x80, 'the picture\'s own start');
+    assert.equal(again.length, 1);
+    assert.equal(again[0][0], first[0].header.sequenceNumber);
+    assert.equal(again[0][1], first[0].payload, 'the very same packet');
+    assert.ok(again[0][2] > 2 && again[0][2] < count, 'halfway');
+    // What follows goes on from the highest number, and in order; so does the next whole picture.
+    assert.deepEqual(give(3_000, false).map(number), [0, 1, 2].map(i => count + i));
+    const next = give(12_000, true).map(number);
+    assert.deepEqual(next, next.map((_, i) => count + 3 + i));
+    assert.equal(again.length, 1);
+    m.pacer.timer = null;
+    m.stop();
+  }
+});
+
 test('sender: nothing before start, waits for a keyframe, throttles keyframe requests, reacts to feedback', async () => {
   const video = fakeSender(1111), audio = fakeSender(2222);
   let t = 0;
@@ -1074,10 +1114,11 @@ test('sender: nothing before start, waits for a keyframe, throttles keyframe req
   m.pushVideo(frame(30));
   await new Promise(r => setTimeout(r, 50));
   assert.ok(video.sent.length > 0);
-  assert.ok(video.sent.at(-1).header.marker);
+  assert.ok(video.sent.at(-2).header.marker, 'the first picture: its own start last');
   assert.deepEqual([m.totals.encoded, m.totals.videoFrames], [3, 1], 'frames skipped before a keyframe are counted as encoded, not sent');
   const seqs = video.sent.map(p => p.header.sequenceNumber);
-  assert.ok(seqs.every((s, i) => i === 0 || s === ((seqs[i - 1] + 1) & 0xffff)), 'sequence numbers follow on');
+  const order = seqs.map(s => (s - seqs[0]) & 0xffff).sort((a, b) => a - b);
+  assert.deepEqual(order, order.map((_, i) => i), 'sequence numbers follow on');
   m.pushAudio({ ptsUs: 1000000, data: Buffer.alloc(80) });
   m.pushAudio({ ptsUs: 1020000, data: Buffer.alloc(80) });
   assert.equal(audio.sent.length, 2);

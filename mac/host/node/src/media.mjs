@@ -8,7 +8,7 @@
 import { RtpHeader, RtpPacket, RtcpRrPacket, RtcpSrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback,
   GenericNack } from 'werift';
 import { QUALITY, DEFAULT_QUALITY, EDGE_LADDER, EDGE_NEEDS_KBPS } from '../../../site/js/shared/proto.js';
-import { splitAnnexB, packetizeAccessUnit } from './h264.mjs';
+import { splitAnnexB, packetizeAccessUnit, NAL } from './h264.mjs';
 import { ntpNow } from './rtc.mjs';
 
 export const FLOOR_KBPS = 300;
@@ -33,6 +33,23 @@ const KEYFRAME_MIN_GAP_MS = 500;
 const ON_ITS_WAY_MS = 250; // a big picture is still on its way to the viewer for this long after its last packet left
 const REMB_FEEDBACK_COUNT = 15;
 const U32 = 2 ** 32;
+// The very first packet of a session's picture is a small one (SPS and PPS) that says how to read the rest. Chrome throws the next
+// one, where the picture itself starts, away for good if it comes first, because the small one was lost or overtaken: that
+// picture can't be shown any more, and the browser doesn't ask for the small one, as nothing came before it. The first
+// picture took 0.63 s instead of 0.21 (at 40 ms there and back, December 2026). So for the first one only: the small packet goes
+// first and once more, the very same, halfway; the one that needs it goes last, each keeping its number. The picture needs
+// them all anyway, so nothing takes longer. Later on the browser knows how to read them, whatever is lost.
+export function startSafely(packets) {
+  const kind = p => p?.payload[0] & 0x1f;
+  if (packets.length < 3 || (kind(packets[0]) !== NAL.STAP_A && kind(packets[0]) !== NAL.SPS)) return packets;
+  const start = packets.findIndex(p => (kind(p) === NAL.FU_A && p.payload[1] & 0x80) || kind(p) === NAL.IDR);
+  if (start !== 1) return packets;
+  const placed = packets.map((p, place) => ({ ...p, place }));
+  const rest = placed.slice(2);
+  rest[rest.length >> 1].setsAgain = true;
+  return [placed[0], ...rest, placed[1]];
+}
+
 // Packet loss is judged over at least this many packets. Chrome sends a receiver report with every NACK, so a single
 // report can cover three packets, and one of them lost would read as 33% loss and cut the bitrate by a sixth.
 export const LOSS_MIN_PACKETS = 50;
@@ -1495,6 +1512,7 @@ export class MediaSender {
     this.vclock = new VideoClock();
     this.aclock = new AudioClock();
     this.vseq = randomU16();
+    this.begun = false;      // the first whole picture was put in its order (startSafely)
     this.aseq = randomU16();
     this.counters = { since: now(), bytes: 0, frames: 0 };
     // encoded: every frame the encoder gave while sending, sent or not (dropped by the pacer, or before a keyframe).
@@ -1903,15 +1921,19 @@ export class MediaSender {
     let bytes = 0;
     for (const p of packets) bytes += p.payload.length;
     if (keyframe) this.totals.keyframes++;
-    this.pacer.push({ packets, bytes, keyframe, ts, stuck: keyframe && this.stuck });
+    const first = keyframe && !this.begun;
+    if (first) this.begun = true;
+    this.pacer.push({ packets: first ? startSafely(packets) : packets, bytes, keyframe, ts, stuck: keyframe && this.stuck });
     if (keyframe) this.stuck = false;
   }
 
   // werift's sender fills in the negotiated payload type and its own SSRC (and the header extensions), so the
   // payloadType and ssrc given here are only placeholders. Sequence numbers and timestamps are ours.
   _sendVideoPacket(p, f) {
-    this.vseq = (this.vseq + 1) & 0xffff;
-    const header = new RtpHeader({ payloadType: 96, sequenceNumber: this.vseq, timestamp: f.ts, marker: p.marker, ssrc: 0 });
+    f.base ??= (this.vseq + 1) & 0xffff;
+    const seq = p.place === undefined ? (this.vseq + 1) & 0xffff : (f.base + p.place) & 0xffff;
+    if (((seq - this.vseq) & 0xffff) < 0x8000) this.vseq = seq; // the highest so far
+    const header = new RtpHeader({ payloadType: 96, sequenceNumber: seq, timestamp: f.ts, marker: p.marker, ssrc: 0 });
     const { playout, sendTime } = this._extensionIds();
     const ext = [];
     if (playout) ext.push({ id: playout, payload: PLAYOUT_DELAY_NONE });
@@ -1926,8 +1948,12 @@ export class MediaSender {
     this.video.sendRtp(new RtpPacket(header, p.payload)).catch?.(() => {});
     // werift sends a copy of the packet with its own SSRC and payload type filled in, and keeps it (for the last 128):
     // that copy is the one to send again.
-    const sent = this.video.rtpCache?.[this.vseq % WERIFT_HISTORY];
-    this.history[this.vseq % RESEND_HISTORY] = sent?.header?.sequenceNumber === this.vseq ? { pkt: sent, at: this.now(), resentAt: -Infinity } : undefined;
+    const sent = this.video.rtpCache?.[seq % WERIFT_HISTORY];
+    this.history[seq % RESEND_HISTORY] = sent?.header?.sequenceNumber === seq ? { pkt: sent, at: this.now(), resentAt: -Infinity } : undefined;
+    if (p.setsAgain) {
+      const h = this.history[f.base % RESEND_HISTORY];
+      if (h?.pkt.header.sequenceNumber === f.base) this.video.dtlsTransport?.sendRtp?.(h.pkt.payload, h.pkt.header)?.catch?.(() => {});
+    }
   }
 
   // The browser says these went missing: sent again from here (straight to the transport, as they were), each at most

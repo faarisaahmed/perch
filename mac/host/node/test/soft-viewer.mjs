@@ -188,9 +188,12 @@ export class SoftViewer {
     this.media.firstVideoAt ??= t;
     const ts = rtp.header.timestamp;
     if (!this._fu.has(ts)) this._fu.set(ts, []);
-    this._fu.get(ts).push({ seq: rtp.header.sequenceNumber, payload: Buffer.from(rtp.payload) });
-    if (!rtp.header.marker) return;
-    const parts = this._fu.get(ts).sort((a, b) => ((a.seq - b.seq + 32768) & 0xffff) - 32768);
+    // As in a browser: each number once, and a picture is whole when none is missing up to the one marked as its last,
+    // whichever comes last.
+    const got = this._fu.get(ts), seq = rtp.header.sequenceNumber;
+    if (!got.some(p => p.seq === seq)) got.push({ seq, last: rtp.header.marker, payload: Buffer.from(rtp.payload) });
+    const parts = got.sort((a, b) => ((a.seq - b.seq + 32768) & 0xffff) - 32768);
+    if (!parts.at(-1).last || ((parts.at(-1).seq - parts[0].seq) & 0xffff) !== parts.length - 1) return;
     this._fu.delete(ts);
     if (this._fu.size > 64) this._fu.clear();
     const types = depacketize(parts.map(p => p.payload)).map(nalType);
