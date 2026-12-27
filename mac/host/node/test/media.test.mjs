@@ -1063,6 +1063,24 @@ test('a browser that has all of the first picture and asks for one gets it at on
   }
 });
 
+test('sender: a share asked for again is not believed for ever when little is being sent', () => {
+  let t = 0;
+  const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
+  const second = (packets, asked) => { t += 1000; m.totals.videoPackets += packets; m.asked.n += asked; m._judgeAsked(); };
+  second(100, 40);
+  assert.equal(m.bitrate.askedAgain, 0.4);
+  assert.ok(m.bitrate._losingSteadily());
+  second(18, 0); // the bitrate's floor: too few in a second to tell
+  second(18, 0);
+  assert.equal(m.bitrate.askedAgain, 0.4, 'not judged by 36');
+  second(18, 0);
+  assert.equal(m.bitrate.askedAgain, 0, 'by 54, yes');
+  assert.ok(!m.bitrate._losingSteadily(), 'free to climb again');
+  for (let i = 0; i < 3; i++) second(18, 6);
+  assert.ok(m.bitrate.askedAgain > 0.3, 'and still seen when it is there');
+  clearInterval(m.pacer.timer);
+});
+
 test('around a freeze: how long an echo took then, beside the usual', () => {
   let t = 0;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
@@ -1255,9 +1273,9 @@ test('sender: a packet asked for again counts as missing once, however often it 
   };
   second(200, 30);
   second(100, 0);
-  second(LOSS_MIN_PACKETS - 1, 20); // too few to say
+  second(LOSS_MIN_PACKETS - 1, 20); // too few to say: judged with the next
   second(100, 10);
-  assert.deepEqual(shares, [0.15, 0, 0.1]);
+  assert.deepEqual(shares, [0.15, 0, 30 / (LOSS_MIN_PACKETS + 99)]);
   m.stop();
 });
 

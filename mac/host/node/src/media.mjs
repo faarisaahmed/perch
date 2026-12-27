@@ -2094,8 +2094,11 @@ export class MediaSender {
   // ... and their share of what was sent, a second at a time (at least LOSS_MIN_PACKETS of it).
   _judgeAsked() {
     const t = this.now(), sent = this.totals.videoPackets - this.asked.sent;
-    if (t - this.asked.t < 1000) return;
-    if (sent >= LOSS_MIN_PACKETS) this.bitrate.noteAskedAgain(Math.min(1, this.asked.n / sent));
+    // (Too few to tell: counted on until there are enough. Thrown away each second, the last bad share stayed for good once
+    // a slow moment had brought the bitrate down to its floor, some 18 packets a second, and kept it there: 120 kbit/s,
+    // 640x360, on a link long clean again. Seen in 2 of 2 sessions looked at, 26 December 2026.)
+    if (t - this.asked.t < 1000 || sent < LOSS_MIN_PACKETS) return;
+    this.bitrate.noteAskedAgain(Math.min(1, this.asked.n / sent));
     this.asked = { t, n: 0, sent: this.totals.videoPackets };
   }
 
