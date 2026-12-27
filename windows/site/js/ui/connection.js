@@ -58,6 +58,9 @@ const GATHER_RELAY_MAX_MS = 6000;      // ...longer when the Mac sent a relay: r
 // sent this long after the first one turns up (a relay address when the Mac sent a relay, else this device's public
 // address). Measured: public addresses in 15–55 ms, "complete" at 120–140 ms, and all of 3 s where a server is slow.
 const GATHER_ENOUGH_GRACE_MS = 50;
+// ...and only this long on the PC's own network (nearby.js), once this device's own addresses have begun to come:
+// they come together, and a public one, which may still be on its way, isn't needed there.
+const NEAR_GRACE_MS = 10;
 const HI_TIMEOUT_MS = 20000;           // from answer sent to the Mac's hi on the control channel
 // Gone direct on the PC's own network with no public address (nearby.js): there the hi comes in well under a second,
 // so after this the relay is tried instead, not after HI_TIMEOUT_MS (a guest Wi-Fi that keeps devices apart).
@@ -478,10 +481,13 @@ export class Connection {
         pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') done(); });
         // On the PC's own network (nearby.js) this device's own addresses are all a direct connection needs: no
         // waiting for a public one (an iPhone's STUN answer can take a second and more, host.log December 2026).
-        let local = false;
+        let local = false, near = false;
         const families = reachableFamilies(this.offerSdp);
         const home = () => {
-          if (grace === null && local && sameNetwork(this.nearIp, this.offerSdp)) grace = setTimeout(done, GATHER_ENOUGH_GRACE_MS);
+          if (near || !local || !sameNetwork(this.nearIp, this.offerSdp)) return;
+          near = true;
+          clearTimeout(grace); // a public address came first: no need to wait on for its sake
+          grace = setTimeout(done, NEAR_GRACE_MS);
         };
         if (this.publicAddress) Promise.resolve(this.publicAddress).then(ip => { this.nearIp = ip; home(); }, () => {});
         pc.addEventListener('icecandidate', ev => {

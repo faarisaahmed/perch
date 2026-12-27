@@ -110,3 +110,21 @@ test('at home the answer goes once this device\'s own addresses are in, not afte
   r = await answer([[5, host], [20, srflx]], Promise.resolve('198.51.100.4'));
   assert.ok(r.ms < 200, `${r.ms} ms`);
 });
+
+test('at home the answer doesn\'t wait on after a public address either', async () => {
+  const host = 'candidate:1 1 udp 2122260223 abcd.local 54321 typ host generation 0';
+  const srflx = n => `candidate:${n} 1 udp 1686052607 203.0.113.9 5432${n} typ srflx raddr 192.168.1.5 rport 5432${n}`;
+  const answer = async publicAddress => {
+    const conn = new Connection({ route: 'backup', brokers: [], iceServers: [{ urls: 'stun:stun.example.com' }],
+      PeerConnection: gatheringPc([[2, host], [4, srflx(2)], [38, srflx(3)]]), publicAddress, log: () => {} });
+    conn.offerSdp = OFFER;
+    await conn._answer();
+    const sdp = conn.answerSdp;
+    conn.pc.close();
+    return [host, srflx(2), srflx(3)].map(c => sdp.includes(c));
+  };
+  // What is in the answer says how long it waited, whatever the test machine's load.
+  assert.deepEqual(await answer(Promise.resolve('203.0.113.9')), [true, true, false], 'at home: gone before the late one');
+  assert.deepEqual(await answer(new Promise(res => setTimeout(res, 9, '203.0.113.9'))), [true, true, false], 'also when the relay says so after the public address');
+  assert.deepEqual(await answer(Promise.resolve('198.51.100.4')), [true, true, true], 'elsewhere: 50 ms on, as before');
+});
