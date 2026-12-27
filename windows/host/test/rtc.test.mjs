@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
-import { HostPeer, retrySooner, deliverAll, joinInAnyOrder, finishWithNext, fixFeedbackRouting, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
+import { HostPeer, retrySooner, deliverAll, joinInAnyOrder, finishWithNext, goOnceChosen, fixFeedbackRouting, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
 import { ICE_SERVERS } from '../../site/js/shared/proto.js';
 
@@ -206,6 +206,25 @@ test('encryption: the first message, in parts that arrive in any order, some twi
       await pc.close();
     }
   }
+});
+
+test('a route: the encryption starts as soon as one is chosen, not when werift has slept; a new path waits for its own', async () => {
+  // werift's side of it: connect() that is still asleep, and the word that a check is through, with or without a choice made.
+  let fail;
+  const ice = { connect: () => new Promise((_, reject) => { fail = reject; }), checkComplete(pair) { if (pair.nominated) this.nominated = pair; return pair.n; } };
+  goOnceChosen(ice);
+  const over = async p => { let is = false; p.then(() => { is = true; }, () => {}); await sleep(1); return is; };
+  let up = ice.connect();
+  assert.equal(ice.checkComplete({ n: 1 }), 1);
+  assert.equal(await over(up), false, 'a check through, but nothing chosen');
+  assert.equal(ice.checkComplete({ n: 2, nominated: true }), 2);
+  assert.equal(await over(up), true, 'chosen');
+  fail(new Error('later')); // werift's own end, whatever it is, is nobody's unhandled error
+  ice.nominated = undefined; // the path is renewed
+  up = ice.connect();
+  assert.equal(await over(up), false, 'the old choice says nothing about the new path');
+  fail(new Error('ICE negotiation failed'));
+  await assert.rejects(up, /negotiation failed/, 'no route at all is still told');
 });
 
 test('encryption: parts of different messages are not mixed up, and parts that never fit do not pile up', () => {

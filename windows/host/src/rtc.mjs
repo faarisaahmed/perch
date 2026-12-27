@@ -206,6 +206,25 @@ function onlyEncrypted(dtls) {
   };
 }
 
+// Per connection: werift tries one route, sleeps 20 ms, tries the next, and only looks at whether one was chosen when it has
+// woken: at home, where the first answers in a few ms, the browser's first message of the encryption lay waiting for the rest
+// of the sleep, on every connection (December 2026). So its connect() is over once a route is chosen; what werift still does
+// after its sleep (asking now and then whether the viewer is there) it does as before.
+export function goOnceChosen(ice) {
+  if (typeof ice?.connect !== 'function' || typeof ice.checkComplete !== 'function') throw new Error('werift changed: no word of a route being chosen');
+  const { connect, checkComplete } = ice;
+  let chosen = null;
+  ice.checkComplete = function (...args) {
+    const r = checkComplete.apply(this, args);
+    if (this.nominated) chosen?.();
+    return r;
+  };
+  ice.connect = function (...args) {
+    const early = new Promise(resolve => { chosen = resolve; });
+    return Promise.race([connect.apply(this, args), early]);
+  };
+}
+
 // And per connection: werift answers the browser's first message of the encryption handshake (ClientHello) by asking for it
 // again with a cookie, a whole round trip on every connection. That is a server's guard against made-up addresses (RFC 6347,
 // 4.2.1, "SHOULD"); here ICE has just had answers from this very address, and browsers don't ask for it either. So it is
@@ -541,6 +560,7 @@ export class HostPeer {
       // Pointer moves only: a late move is worthless, so never retransmit and never hold others up.
       pointer: this.pc.createDataChannel(POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 }),
     };
+    goOnceChosen(this.pc.iceTransports?.[0]?.connection);
     answerAtOnce(this.pc.dtlsTransports?.[0]);
     numberOnce(this.pc.dtlsTransports[0]);
     retrySooner(this.pc.sctpTransport?.sctp, () => this.pc.iceTransports?.[0]?.connection?.nominated?.rtt);
