@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '4df08e6be34ed7d5',
+    'version': 'a1755650b92ba18e',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -60,7 +60,7 @@ const PAGES = {
       'js/viewer/coords.js': 'ad41b64a2f67e619',
       'js/viewer/touchpad.js': 'c593b43db223220a',
       'css/perch.css': '81c355e7df336556',
-      'css/connect.css': 'ee304d20633bec87',
+      'css/connect.css': '06a1e444d3e4eb7e',
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': '0c5a35b6260841e4',
