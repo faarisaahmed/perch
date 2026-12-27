@@ -534,9 +534,10 @@ const EARLY_DTLS_MAX = 8;
 const isDtlsPacket = buf => buf?.length > 0 && buf[0] >= 20 && buf[0] <= 63;
 
 export class HostPeer {
-  constructor({ iceServers = [], iceLoopback = false, dtlsKeys = null, log = null, netem = null } = {}) {
+  constructor({ iceServers = [], iceLoopback = false, dtlsKeys = null, log = null, netem = null, onOffer = null } = {}) {
     applyWeriftPatches();
     this.log = log;
+    this.onOffer = onOffer; // called with each finished offer text
     this.netem = netem; // tests only: a pretend link for what this PC sends (netem.mjs)
     this.pc = new RTCPeerConnection(peerConfig({ iceServers, iceLoopback, dtlsKeys }));
     // Picture and sound in streams of their own, so the browser doesn't lip-sync them: with both in one stream (or no
@@ -595,6 +596,7 @@ export class HostPeer {
     if (!complete) this.log?.warn('ICE gathering did not finish in time; sending the candidates found so far');
     this.offerSdp = this.pc.localDescription.sdp;
     this._holdEarlyDtls();
+    this.onOffer?.(this.offerSdp);
     return this.offerSdp;
   }
 

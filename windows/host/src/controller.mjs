@@ -14,6 +14,7 @@ import { Relay } from './relay.mjs';
 import { WorkerRelay, WsPeer, openEarly } from './wsrelay.mjs';
 import { roomUrl, roomAuth, relayBroker } from '../../site/js/shared/wsrelay.js';
 import { Signaling } from './signaling.mjs';
+import { StunAddress } from './stun.mjs';
 import { silentLog } from './log.mjs';
 
 // Where a relay (core/relay, shared with Perch) serves Roost's sign-in page: Perch's website is at its root.
@@ -88,6 +89,7 @@ export class Controller {
     authTimeoutMs = AUTH_TIMEOUT_MS, relay = null }) {
     Object.assign(this, { config, store, auth, rendezvous, app, log, updater, now, authTimeoutMs });
     this.signaling = new Signaling({ rendezvous, hub: this, log: log.child('rendezvous'), now });
+    this.stun = new StunAddress({ iceServers: config?.iceServers, now });
     this.relay = relay ?? new Relay({ store, log: log.child('relay'), now });
     this.workerRelay = new WorkerRelay({ store, log: log.child('worker-relay'), now, allowLocal: !!config?.test,
       ...(config?.relayFetch ? { fetchImpl: config.relayFetch } : {}) });
@@ -137,6 +139,7 @@ export class Controller {
     await this._applyListening();
     this.relay.warm(); // fetch relay logins now, so the first viewer's offer doesn't wait for them
     this.workerRelay.warm();
+    this.stun.start();
     this._useRelayBroker();
     this._keepOwnRelaySite();
     this.started = true;
@@ -543,7 +546,7 @@ export class Controller {
   }
 
   createSession(hello) {
-    const peer = new HostPeer({ iceServers: this.config.iceServers, iceLoopback: this.config.iceLoopback,
+    const peer = new HostPeer({ iceServers: this.stun.iceServers(), onOffer: sdp => this.stun.offered(sdp), iceLoopback: this.config.iceLoopback,
       dtlsKeys: this.store.dtlsKeys, log: this.log.child('rtc'), netem: this.config.netem });
     const session = new Session({
       sid: hello.sid, route: hello.route, label: hello.label, peer, auth: this.auth, store: this.store, hub: this,
