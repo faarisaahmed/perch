@@ -16,6 +16,7 @@
   "dependencies": {
     "@serenity-kit/opaque": "1.1.0",
     "@simplewebauthn/server": "14.0.3",
+    "tweetnacl": "1.0.3",
     "werift": "0.25.0"
   },
   "devDependencies": {

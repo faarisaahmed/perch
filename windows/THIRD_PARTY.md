@@ -14,6 +14,7 @@ each keeps its own licence.
 | [@serenity-kit/opaque](https://github.com/serenity-kit/opaque) 1.1.0 (OPAQUE password sign-in, WebAssembly) | `site/js/vendor/opaque/` (copied), `host` (npm) | MIT, see `site/js/vendor/opaque/LICENSE` |
 | [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4 by Kazuhiko Arase | `host/setup/vendor/qrcode.js` (copied) | MIT (header of the file) |
 | [werift](https://github.com/shinyoshiaki/werift-webrtc) 0.25.0 (WebRTC in TypeScript) | `host` (npm) | MIT |
+| [TweetNaCl.js](https://github.com/dchest/tweetnacl-js) 1.0.3 (key exchange, comes with werift) | `host` (npm) | Unlicense |
 | [@simplewebauthn/server](https://github.com/MasterKale/SimpleWebAuthn) 14.0.3 (passkey verification) | `host` (npm) | MIT |
 | [Node.js](https://nodejs.org) (runtime bundled with Roost) | `node\node.exe` in the install folder | MIT and others, see `node\LICENSE` |
 
