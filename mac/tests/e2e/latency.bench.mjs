@@ -30,6 +30,9 @@
 // PERCH_BENCH_SOUND=<seconds> (with PERCH_BENCH_RELAY) also counts the holes in the relay's sound.
 // PERCH_BENCH_SOAK=<minutes> only plays (with some mouse moves), and once a minute says what a long session would slowly
 // spoil: the page's memory after a garbage collection, the host's and the app's, their processor use, and the frame rate.
+// PERCH_BENCH_NEWPATH=<seconds>: that long after the first picture the connection loses its path and gets a new one, and each of the 15
+// seconds after it is printed. PERCH_BENCH_LINKS="<file> <link> <link>": the first is written to the file 6 s before, the second then,
+// for something that makes the link what the file says: a phone leaving its Wi-Fi.
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
 // PERCH_BENCH_LOG=<path> keeps the app's and host's whole log.
@@ -536,6 +539,24 @@ try {
     }
     console.log(`first 8 s  lost ${prev.lost - a.lost}, nacks ${prev.nacks - a.nacks}, freezes ${prev.freezes - a.freezes} (${(prev.freezeS - a.freezeS).toFixed(1)} s), ` +
       `${((prev.fdec - a.fdec) / 8).toFixed(1)} fps · each second (kbit/s/frames): ${per.join(' ')}`);
+  }
+
+  if (process.env.PERCH_BENCH_NEWPATH) {
+    const [file, dying, then] = (process.env.PERCH_BENCH_LINKS ?? '').split(' ');
+    await sleep(Number(process.env.PERCH_BENCH_NEWPATH) * 1000);
+    if (file) { writeFileSync(file, dying); await sleep(6000); writeFileSync(file, then); }
+    await page.eval(`(() => { const c = window.__perch.conn; c.renewMs = 0; c._linkState('failed'); })()`);
+    await page.waitFor('window.__perch.conn.renewMs > 0', { what: 'a new path', timeoutMs: 10000 });
+    const size = () => page.eval(`document.getElementById('video').videoWidth`), per = [];
+    let a = await page.eval(STATS);
+    const lost = a.lost, freezeS = a.freezeS;
+    for (let i = 0; i < 15; i++) {
+      await sleep(1000);
+      const b = await page.eval(STATS);
+      per.push(`${Math.round((b.bytes - a.bytes) * 8 / 1000)}/${b.fdec - a.fdec}f@${await size()}`);
+      a = b;
+    }
+    console.log(`new path  after ${await page.eval('Math.round(window.__perch.conn.renewMs)')} ms; then lost ${a.lost - lost}, frozen ${(a.freezeS - freezeS).toFixed(1)} s · each second (kbit/s/frames@width): ${per.join(' ')}`);
   }
 
   if (process.env.PERCH_BENCH_SOAK) await soak(page, Number(process.env.PERCH_BENCH_SOAK));

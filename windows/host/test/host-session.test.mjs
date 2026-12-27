@@ -17,7 +17,7 @@ import { fromB64url, randomBytes } from '../../site/js/shared/bytes.js';
 import { startHost, TEST_ORIGIN, TEST_RP_ID, TEST_SITE } from './fake-app.mjs';
 import { SoftViewer, Refused, parsePairLink } from './soft-viewer.mjs';
 import { CLIP_PART_CHARS, Session } from '../src/session.mjs';
-import { ResolutionGovernor } from '../src/media.mjs';
+import { FpsGovernor, ResolutionGovernor } from '../src/media.mjs';
 import { QUALITY } from '../../site/js/shared/proto.js';
 import { SoftAuthenticator } from './soft-authenticator.mjs';
 
@@ -1710,6 +1710,39 @@ test('a connection that ends before anyone signs in says so in the log', async (
   v.send({ t: 'bye' });
   await ctx.app.waitForLog(/ended before sign-in, though connected directly \([\w-]+, [\d.]+ s after the hello\)/);
   assert.ok(!/never connected/.test(ctx.app.log));
+});
+
+test('a new path, or back in sight after a rest: the speed and the size are found out again; at once only for one in sight', () => {
+  const make = over => {
+    const done = [], hub = { restChanged: () => false, captureChanged: () => done.push('capture'), fpsChanged: () => done.push('fps') };
+    const s = { state: 'ready', now: () => 0, renewFrom: 0, quality: 'balanced', transport: 'direct', viewEdge: 1280, away: false, resting: false, otherPath: false,
+      governor: Object.assign(new ResolutionGovernor(), { cap: 640 }), fpsGovernor: new FpsGovernor(), hub, peer: {}, _send() {}, sendStatus() {},
+      media: { bitrate: { target: 6000, unspent: false }, startAgain: why => { done.push(why); s.media.bitrate.unspent = true; }, askKeyframe: () => done.push('key') }, ...over };
+    Object.setPrototypeOf(s, Session.prototype);
+    return { s, done };
+  };
+  const seen = make();
+  seen.s._pathBack(1);
+  assert.deepEqual([seen.done, seen.s.captureEdge()], [['new path', 'capture'], 1280], 'in sight: the full size at once, with its own whole picture');
+  const same = make({ governor: new ResolutionGovernor() });
+  same.s._pathBack(1);
+  assert.deepEqual(same.done.filter(x => x !== 'fps'), ['new path', 'key'], 'the size it had: a whole picture is asked for');
+  const away = make({ away: true });
+  away.s._pathBack(1);
+  assert.deepEqual(away.done, [], 'out of sight: not yet');
+  away.s._handleReady({ t: 'away', on: false });
+  assert.deepEqual(away.done, ['viewer back', 'capture'], 'but once it is back');
+  const rested = make({ away: true, resting: true });
+  rested.s._handleReady({ t: 'away', on: false });
+  assert.equal(rested.done[0], 'viewer back', 'its link had been cut');
+  assert.equal(rested.s.captureEdge(), 1280);
+  const glance = make({ away: true });
+  glance.s._handleReady({ t: 'away', on: false });
+  assert.deepEqual(glance.done, ['key'], 'a glance elsewhere changes nothing');
+  const fine = make({ away: true, resting: true });
+  fine.s.media.bitrate.unspent = true;
+  fine.s._handleReady({ t: 'away', on: false });
+  assert.deepEqual(fine.done, ['key'], 'nor does a rest, on a link that never ran out');
 });
 
 test('a signed-in viewer whose path died gets a new one, and stays signed in', async (t) => {

@@ -2038,8 +2038,8 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
 
 // A session's start over a pretend link: a first picture of `kb` kB, and a small one every 17 ms from then on. Everything
 // as it is sent and as it gets there, the link's buffer holding `queue` ms.
-function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0, pageAt = 0, smaller = 0 }) {
-  // `pageAt`: another whole picture then. `smaller`: one of so many kB comes 60 ms after the link was found slow.
+function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0, pageAt = 0, smaller = 0, begun = () => {} }) {
+  // `begun`: called once it has. `pageAt`: another whole picture then. `smaller`: one of so many kB comes 60 ms after the link was found slow.
   let slowAt = Infinity;
   const said = [];
   let t = 1000, free = 0, lost = 0, page = 0; // `busy`: how long the page takes over an answer that came at some ms
@@ -2065,6 +2065,7 @@ function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, s
   globalThis.setInterval = () => 1; // (the ticks come from the loop below)
   try {
     m.start();
+    begun(m);
     for (let ms = 0; ms < 2500; ms++) {
       t = 1000 + ms;
       if (ms % 17 === 0) {
@@ -2148,6 +2149,41 @@ test('a link that stands still for a moment, a quiet screen, a page that stops a
   const mute = watched(t, { mute: true });
   assert.deepEqual([mute.target, mute.told, mute.eased], [6000, 6000, null], 'back to what it was after a while');
   assert.ok(mute.says.length === 3 && mute.says[2][0] < 5000, `once, not over and over: ${JSON.stringify(mute.says)}`);
+});
+
+// What a session has come to on a link that died under it.
+function spoil(m) {
+  m.bitrate.onReport({ fractionLost: 0, rtt: 0.01 });
+  m.bitrate.ceiling = 300; m.bitrate.ceilingAt = m.bitrate.lastDecrease = m.now();
+  m.bitrate._set(120);
+  m.watch.rtts = [[m.now(), 10], [m.now(), 11]];
+  Object.assign(m, { linkKbps: 200, opened: true, stillPoor: true, firsts: null });
+}
+
+test('a new path: found out as at the start of a session, whatever the old one had come to', () => {
+  for (const rate of [1000, 3000, 6000, 20_000]) {
+    const fresh = sessionStart({ rate }), again = sessionStart({ rate, begun: m => { spoil(m); m.startAgain('new path'); } });
+    assert.deepEqual([again.target, again.lost, again.said], [fresh.target, fresh.lost, fresh.said], `${rate} kbit/s`);
+  }
+  assert.ok(sessionStart({ rate: 20_000, begun: spoil }).target < 1000, 'going on from there, a fast link is hardly used');
+});
+
+test('a new path: losses on the old one, and its shorter round trip, bring no cut', () => {
+  let t = 1000;
+  const video = fakeSender(1111), told = [], m = new MediaSender({ video, quality: 'balanced', now: () => t, onBitrate: k => told.push(k), echo: () => {} });
+  const rr = (highestSequence, packetsLost, rtt) => { video.rtt = rtt; video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence, packetsLost, fractionLost: 200 }] }); };
+  m.start();
+  const start = m.bitrate.target;
+  for (let i = 0; i < 5; i++) { t += 1000; m.vseq = 1000 + 100 * i; rr(m.vseq, 0, 0.01); }
+  m.vseq = 2000;
+  t += 1000;
+  rr(1800, 330, 0.01);
+  assert.ok(m.bitrate.target < start, 'the old one was dying');
+  m.startAgain('new path');
+  assert.deepEqual([m.bitrate.target, told.at(-1), m.waitingForKeyframe], [start, start, true]);
+  for (let i = 1; i <= 6; i++) { t += 1000; m.vseq += 100; rr(m.vseq - 5, 520, 0.08); }
+  assert.ok(m.bitrate.target >= start, `${m.bitrate.target}: ${m.bitrate.why}`);
+  m.stop();
 });
 
 test('the first picture of a session tells how fast the link is before the rest of it goes: nothing lost on a slow one', () => {

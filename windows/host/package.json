@@ -1,6 +1,6 @@
 {
   "name": "roost-host",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Roost's host process on the PC: rendezvous, WebRTC, sign-in and the local Control Center.",
   "type": "module",

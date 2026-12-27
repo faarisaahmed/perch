@@ -1481,16 +1481,7 @@ export class MediaSender {
     this.droppedAt = -Infinity; // when the pacer last dropped what it held because the link couldn't keep up
     this.recent = [];   // [time, bytes] of video packets sent in the last second
     this.recentBytes = 0;
-    this.bitrate = new BitrateController({
-      preset: QUALITY[this.quality], now, sentKbps: () => this.sentKbps(), receivedKbps: () => this.receivedKbps(), floor: RTP_FLOOR_KBPS,
-      holdingBack: () => this.waitingForKeyframe || now() - this.droppedAt < 1000,
-      onTarget: kbps => {
-        // Why the picture got sharper or blurrier, in host.log: without it a collapse can't be told from a slow link.
-        this.log?.info(`bitrate ${kbps} kbit/s (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)})`);
-        this.encodeAt(kbps);
-      },
-      onHold: why => this.log?.info(`bitrate held at ${this.bitrate.target} kbit/s (${why}; sending ${Math.round(this.sentKbps() ?? 0)})`),
-    });
+    this.bitrate = this._newBitrate();
     this.pacer = new Pacer({
       // (The first pictures of a session going by a poor link remembered are sent faster than that: they are what tells
       // whether the link is still poor, see _probed. Until one says it is: on a 600 kbit/s link each big picture after it,
@@ -1554,11 +1545,55 @@ export class MediaSender {
     this.enabled = true;
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
-    if (this.echo) {
-      this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], first: Infinity, last: 0 };
-      this.echo(0);
-    }
+    this._askFirsts();
     this.askKeyframe('session started');
+  }
+
+  _askFirsts() {
+    if (!this.echo) return;
+    this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], first: Infinity, last: 0 };
+    this.echo(0);
+  }
+
+  _newBitrate() {
+    return new BitrateController({
+      preset: QUALITY[this.quality], now: this.now, sentKbps: () => this.sentKbps(), receivedKbps: () => this.receivedKbps(), floor: RTP_FLOOR_KBPS,
+      holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
+      onTarget: kbps => {
+        // Why the picture got sharper or blurrier, in host.log: without it a collapse can't be told from a slow link.
+        this.log?.info(`bitrate ${kbps} kbit/s (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)})`);
+        this.encodeAt(kbps);
+      },
+      onHold: why => this.log?.info(`bitrate held at ${this.bitrate.target} kbit/s (${why}; sending ${Math.round(this.sentKbps() ?? 0)})`),
+    });
+  }
+
+  // Another link than the one known: a new path (from Wi-Fi to a phone's network), or a page back in sight after a while. As a
+  // session starts with nothing remembered. Going on from what the old one had come to, a phone that left its Wi-Fi was held to
+  // what that carried as it died (1.8 Mbit/s), then cut for losses that were still the old one's, and twice for a "queue" that
+  // was only the new network's longer round trip: 253 kbit/s after 5 s. Back in sight 90 s later it stood at 120, 640 x 416,
+  // and had come to 588 after 20 s (host.log, 27 December 2026). The caller asks for the whole picture to go on from.
+  startAgain(why) {
+    if (!this.enabled) return;
+    const t = this.now(), w = this.watch;
+    clearTimeout(w.timer);
+    this.watch = { n: w.n, sentAt: -Infinity, out: new Map(), rtts: [], took: w.took, worst: w.worst, eased: null, timer: null };
+    this.swift = { kbps: 0, notBefore: 0, rest: SWIFT_REST_MS };
+    this.echoing = this.echoing && { n: this.echoing.n, at: -Infinity, done: true }; // (its number goes on: an old answer may still come)
+    this.opening = this.again = null;
+    this.opened = this.stillPoor = false;
+    this.linkKbps = 0;
+    this.probe = { size: PROBE_BYTES, sent: 0, from: 0 };
+    this.received = [];
+    this.lossBase = null;
+    this.answered = { t, seq: this.vseq }; // what was sent before says nothing of this one
+    this.asked = { t, n: 0, sent: 0 };
+    this.pacer.clear();
+    this.waitingForKeyframe = true;
+    this.bitrate = this._newBitrate();
+    this._askFirsts();
+    this.log?.info(`bitrate ${this.bitrate.target} kbit/s (${why}: starting again)`);
+    this.encodeAt(this.bitrate.target);
   }
 
   _probing() {

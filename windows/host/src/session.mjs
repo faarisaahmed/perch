@@ -84,6 +84,7 @@ export class Session {
     this.backupAttempt = null;  // the backup attempt counted at opaque1, taken back once the password is proven
     this.lastInputAt = 0;
     this.viewEdge = null;       // the longest edge of the picture on the viewer's screen, in its pixels (if it said)
+    this.otherPath = false;     // it got a new path while it was: see _startAgain
     this.away = false;          // the viewer's page is out of sight: no picture sent ('away')
     this.resting = false;       // away for REST_AFTER_MS: the capture may slow down
     this.needKey = false;       // back from away: nothing sent until a keyframe
@@ -749,7 +750,25 @@ export class Session {
     this._send({ t: 'renewed', n });
     this.peer.nudge?.();
     this.sendStatus();
-    if (!this.away) { this.needKey = true; if (!this._unrest()) this.media?.askKeyframe('new path'); }
+    // (Out of sight nothing is sent that could measure it: then, once it is back.)
+    if (this.away) this.otherPath = true;
+    const other = !this.away && this._startAgain('new path');
+    if (!this.away) { this.needKey = true; if (!this._unrest() && !other) this.media?.askKeyframe('new path'); }
+  }
+
+  // The link may be another one now: its speed, and with it the picture's size, found out again (MediaSender.startAgain; over the
+  // relay a new path has a sender of its own). True when that alone brings a new capture, and so a whole picture.
+  _startAgain(why) {
+    if (!this.media?.startAgain) return false;
+    const edge = this.captureEdge(), fps = this.captureFps();
+    this.media.startAgain(why);
+    if (this.guest) return false;
+    this.governor.reset();
+    this._presetRates();
+    if (this.away || this.resting) return false; // (the capture that follows takes the size along)
+    if (this.captureEdge() !== edge) { this.hub.captureChanged(this); return true; }
+    if (this.captureFps() !== fps) this.hub.fpsChanged(this);
+    return false;
   }
 
   _checkSilent() {
@@ -970,10 +989,12 @@ export class Session {
         }
         this.needKey = true;
         const rested = this.resting;
-        this.resting = false;
+        // (Cut before it was away, or as its phone put it to sleep: that link says little about this one.)
+        const other = (this.otherPath || (rested && this.media?.bitrate?.unspent === false)) && this._startAgain('viewer back');
+        this.otherPath = this.resting = false;
         // A capture back at full speed starts with a keyframe of its own. (One asked for as well came from an encoder set for a
         // picture a second, so a big one: 50 ms more on a 4 Mbit/s relay.)
-        if (!rested || !this.hub.restChanged(this)) this.media?.askKeyframe('viewer back');
+        if (!other && (!rested || !this.hub.restChanged(this))) this.media?.askKeyframe('viewer back');
         return;
       }
       case 'update':
