@@ -17,7 +17,7 @@
 // (and jitter) between the relay and both ends (tests/e2e/throttle.mjs), e.g. PERCH_BENCH_RELAY=4000,30 or 0,20,30. A 4th and 5th number: hold everything for so
 // many ms, every so many (Wi-Fi's delay spikes), e.g. 0,20,10,900,8000.
 // A 6th to 8th: carry only so many kbit/s for so many ms, every so many (a dip), e.g. 9000,30,0,0,0,2500,6000,40000.
-// PERCH_BENCH_START=1 also reports the session's first 8 seconds (lost packets, freezes, frames), before any preset
+// PERCH_BENCH_START=1 also reports the session's first 8 seconds (or that many) (lost packets, freezes, frames), before any preset
 // is chosen, and PERCH_BENCH_HINT=<kbit/s> makes the browser remember its link carrying that much last time;
 // PERCH_BENCH_VIEW=<pixels> that it last told this Mac its picture was that big, from this same window.
 // PERCH_BENCH_SCALE=2 makes the page's window a Retina one (1280x800 points, 2560x1600 pixels), so it asks for a picture
@@ -532,14 +532,15 @@ try {
     const a = await page.eval(STATS);
     const per = [];
     let prev = a;
-    for (let i = 0; i < 8; i++) {
+    const secs = Math.max(8, Number(process.env.PERCH_BENCH_START));
+    for (let i = 0; i < secs; i++) {
       await sleep(1000);
       const b = await page.eval(STATS);
-      per.push(`${Math.round((b.bytes - prev.bytes) * 8 / 1000)}/${b.fdec - prev.fdec}f`);
+      per.push(`${Math.round((b.bytes - prev.bytes) * 8 / 1000)}/${b.fdec - prev.fdec}f@${await page.eval(`document.getElementById('video').videoWidth`)}${b.freezeS - prev.freezeS > 0.05 ? `!${(b.freezeS - prev.freezeS).toFixed(1)}` : ''}`);
       prev = b;
     }
-    console.log(`first 8 s  lost ${prev.lost - a.lost}, nacks ${prev.nacks - a.nacks}, freezes ${prev.freezes - a.freezes} (${(prev.freezeS - a.freezeS).toFixed(1)} s), ` +
-      `${((prev.fdec - a.fdec) / 8).toFixed(1)} fps · each second (kbit/s/frames): ${per.join(' ')}`);
+    console.log(`first ${secs} s  lost ${prev.lost - a.lost}, nacks ${prev.nacks - a.nacks}, freezes ${prev.freezes - a.freezes} (${(prev.freezeS - a.freezeS).toFixed(1)} s), ` +
+      `${((prev.fdec - a.fdec) / secs).toFixed(1)} fps · each second (kbit/s/frames@width!seconds frozen): ${per.join(' ')}`);
   }
 
   if (process.env.PERCH_BENCH_NEWPATH) {

@@ -2169,7 +2169,7 @@ test('a new path: found out as at the start of a session, whatever the old one h
 });
 
 // A session cut to `low` kbit/s after it carried 6000, on a link that now carries `rate`: a clean report a second for `secs`.
-function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0 }) {
+function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1 }) {
   let t = 100_000, free = 0, burst = 0;
   const video = fakeSender(1111), backs = [], sizes = [], targets = [], bursts = [];
   video.dtlsTransport = { sendRtp: async payload => { burst += payload.length; free = Math.max(free, t) + payload.length * 8 / rate; } };
@@ -2182,17 +2182,20 @@ function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () =
   m.sentKbps = () => going;
   m.vseq = 1000;
   for (let i = 0; i < 100; i++) m.history[(901 + i) % RESEND_HISTORY] = { pkt: { header: { sequenceNumber: 901 + i }, payload: Buffer.alloc(1000) }, at: t, resentAt: -Infinity };
-  m._tryAfresh(0);
-  Object.assign(m.bitrate, { lastDecrease: t, ceiling: low, ceilingAt: t });
-  m.bitrate._set(low);
-  going = low;
+  if (remembered) m.bitrate.startFrom(remembered);
+  else {
+    m._tryAfresh(0);
+    Object.assign(m.bitrate, { lastDecrease: t, ceiling: low, ceilingAt: t });
+    m.bitrate._set(low);
+  }
+  going = m.bitrate.target * busy;
   const start = t;
   for (; t < start + secs * 1000; t++) {
     for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
     if ((t - start) % 1000 === 999) {
       const lost = loss(t - start, m);
       if (lost) { m.bitrate._set(low); m.bitrate.lastDecrease = t; }
-      going = m.bitrate.target; burst = 0;
+      going = m.bitrate.target * busy; burst = 0;
       m._tryAfresh(lost);
       if (burst) bursts.push([Math.round((t - start) / 1000), burst]);
     }
@@ -2209,6 +2212,19 @@ test('a weak spell that is over: the speed is back in seconds, and the size with
   assert.ok(r.targets.every((x, i) => !i || x[1] <= r.targets[i - 1][1] * 4), 'four times as much at most, then a clean report first');
   assert.ok(r.bursts[0][0] >= 3 && r.bursts.every(b => b[1] <= 25_000), JSON.stringify(r.bursts));
   assert.deepEqual([r.sizes.length, r.sizes[0]?.[1] >= 3000, r.ceiling], [1, true, 0]);
+});
+
+test('a poor link remembered from last time, and nothing wrong with it today: found out in the first seconds', () => {
+  const r = afterWeakSpell({ rate: 20_000, remembered: 300, busy: 0.4 });
+  assert.equal(r.targets[0][1], 255);
+  assert.ok(r.targets.find(x => x[1] >= 3000)?.[0] < 6000, JSON.stringify(r.targets));
+  assert.ok(r.bursts[0][1] <= 9000, JSON.stringify(r.bursts));
+  assert.equal(r.sizes.length, 1);
+  // As poor as remembered: it stays about there, and is asked less and less.
+  const poor = afterWeakSpell({ rate: 300, remembered: 300, busy: 0.4, secs: 60 });
+  assert.ok(poor.target <= 300 && poor.bursts.length <= 5, JSON.stringify([poor.targets, poor.bursts]));
+  // Busy with the first picture: nothing on top of it.
+  assert.deepEqual(afterWeakSpell({ rate: 300, remembered: 300 }).bursts, []);
 });
 
 test('a weak spell over, on a link of 3 Mbit/s: up to about that, and not past it', () => {

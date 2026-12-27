@@ -1468,6 +1468,10 @@ const EASE_SHARE = 0.2, EASE_KBPS = 150, EASE_MORE_MS = 500, EASE_MOST_MS = 4000
 // the target follows, up to AFRESH_STEP times as high; again at the next clean report. Nothing gained, or a cut soon after:
 // the next try waits twice as long. No more bytes than the target takes PROBE_MS for: on a link that really is that slow,
 // one picture a quarter of a second late.
+// The same where a session goes by the viewer's memory of a poor link (ceilingHinted), once it has been clean for
+// AFRESH_FIRST_MS: a phone that remembered 300 kbit/s from its last session's bad end started at 255 and was 22 s in coming to
+// full size, on a link that carried all it was given (host.log, 27 December 2026).
+const AFRESH_FIRST_MS = 1000, AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
 const AFRESH_MS = 3000, AFRESH_UNDER = 0.5, AFRESH_STEP = 4, AFRESH_MAX_MS = 60_000, AFRESH_ANSWER_MS = 2000, AFRESH_SOON_MS = 5000;
 
 // --- the sender ---
@@ -1495,7 +1499,7 @@ export class MediaSender {
     this.opening = null; // the first whole picture of a session, while it tells how fast the link is: see OPEN_BYTES
     this.opened = false;
     this.again = null;   // the last whole picture since, while a slow link is taken at its word: see _againFrom
-    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: 0 }; // see AFRESH_MS
+    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: 0, poorAt: 0 }; // see AFRESH_MS
     this.linkKbps = 0; // what a probe found the link to carry, 0: more than it was sent at, or not known (HELD_UP)
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 }; // what is sent faster than that to find out: see PROBE_BYTES
     this.enabled = false;
@@ -1613,7 +1617,7 @@ export class MediaSender {
     this.opened = this.stillPoor = false;
     this.linkKbps = 0;
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 };
-    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: this.afresh.n };
+    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: this.afresh.n, poorAt: 0 };
     this.received = [];
     this.lossBase = null;
     this.answered = { t, seq: this.vseq }; // what was sent before says nothing of this one
@@ -1801,8 +1805,11 @@ export class MediaSender {
     if (fractionLost !== 0 || b.queueMs >= QUEUE_FULL_MS) return;
     const sent = this.sentKbps() ?? 0;
     if (sent > a.best || t - a.bestAt > BEST_OVER_MS) Object.assign(a, { best: sent, bestAt: t });
-    if (!this.echo || !this.enabled || !b.lastDecrease || b.earlyVerdict) return;
-    if (b.target >= a.best * AFRESH_UNDER) {
+    if (b.lastDecrease) a.poorAt = 0; // (this session's own findings, from here on)
+    else if (b.ceilingHinted && !a.poorAt) a.poorAt = t;
+    if (!this.echo || !this.enabled || !(b.lastDecrease || a.poorAt) || b.earlyVerdict) return;
+    const best = a.poorAt ? b.preset.kbps : a.best;
+    if (b.target >= best * AFRESH_UNDER) {
       // (Up there, and the report after it clean: the size that goes with it at once, not two or three readings later.)
       if (a.rose > a.sized && b.lastDecrease < a.rose) { a.sized = a.rose; this.onSlow(b.target, true); }
       if (t - b.lastDecrease > AFRESH_SOON_MS) a.wait = AFRESH_MS;
@@ -1811,6 +1818,9 @@ export class MediaSender {
     if (a.run && t - a.run.at < AFRESH_ANSWER_MS) return;
     // (A cut soon after it rose: it was too much after all.)
     if (b.lastDecrease > a.rose && b.lastDecrease - a.rose < AFRESH_SOON_MS) { a.rose = -Infinity; a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); }
+    // (Busy with what it was given, a link that is as poor as remembered is still taking the first picture: a burst on top made
+    // the picture stand still for 4-5 s at 300 kbit/s, for 0.3-1.7 without.)
+    if (a.poorAt && (t - a.poorAt < AFRESH_FIRST_MS || sent > b.target * AFRESH_IDLE || b.queueMs >= QUEUE_HINT_MS)) return;
     if (t - b.lastDecrease < a.wait || (t - a.at < a.wait && a.at !== a.rose)) return;
     const transport = this.video.dtlsTransport, last = [];
     for (let i = 0; i < WERIFT_HISTORY; i++) {
@@ -1839,7 +1849,7 @@ export class MediaSender {
     // (The one ahead lost or held up, the two come back together: 24 kB in no time, on a link of 3 Mbit/s. So never less than
     // the whole of it took over an empty round trip.)
     const whole = t - r.at, empty = this.watch.rtts.length ? this._watchBase() : whole / 2;
-    if (this.bitrate.noteAfresh(r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), whole - empty), a.best)) a.at = a.rose = t;
+    if (this.bitrate.noteAfresh(r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), whole - empty), a.poorAt ? this.bitrate.preset.kbps : a.best)) a.at = a.rose = t;
     else a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2);
   }
 
