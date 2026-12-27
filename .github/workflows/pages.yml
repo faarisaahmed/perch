@@ -53,7 +53,7 @@ jobs:
           else
             echo "Mac: the latest release has no Perch.dmg yet; the button opens the releases page"
           fi
-          win="$(gh api "repos/${{ github.repository }}/releases?per_page=50" --jq '[.[] | select((.tag_name | startswith("windows-v")) and (.draft | not) and (.prerelease | not))][0].assets[]? | select(.name == "Roost-Setup.exe") | .browser_download_url' || true)"
+          win="$(gh api "repos/${{ github.repository }}/releases?per_page=50" --jq '[.[] | select((.tag_name | startswith("windows-v")) and (.draft | not) and (.prerelease | not))] | max_by(.tag_name | ltrimstr("windows-v") | split(".") | map(tonumber? // 0)) | .assets[]? | select(.name == "Roost-Setup.exe") | .browser_download_url' || true)"
           if [[ "$win" == https://github.com/* ]]; then
             sed -i -E "s#id=\"dlWin\" href=\"[^\"]*\"#id=\"dlWin\" href=\"$win\"#" _site/windows/index.html
             echo "Windows: $win"

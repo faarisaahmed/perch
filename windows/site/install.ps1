@@ -197,14 +197,17 @@ function Install-Roost {
     }
     try { $release = ConvertFrom-Json $json } catch { Fail "GitHub's answer didn't make sense. Try again later." }
     if (-not $wanted) {
-      # A list, newest first: the first of Roost's own releases that isn't a draft or a pre-release.
+      # The highest version of Roost's own releases that aren't drafts or pre-releases. (GitHub's order won't do: it
+      # sorts a day's releases by tag as text, with 0.2.99 before 0.2.100.)
       $list = $release
       $release = $null
+      $best = $null
       foreach ($r in $list) {
-        if ($r -and $r.PSObject.Properties['tag_name'] -and ([string]$r.tag_name).StartsWith('windows-v') -and
+        if ($r -and $r.PSObject.Properties['tag_name'] -and
+            ([string]$r.tag_name) -match '^windows-v([0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6})$' -and
             -not ($r.PSObject.Properties['draft'] -and $r.draft) -and -not ($r.PSObject.Properties['prerelease'] -and $r.prerelease)) {
-          $release = $r
-          break
+          $v = [version](([string]$r.tag_name) -replace '^windows-v', '')
+          if ($null -eq $best -or $v -gt $best) { $best = $v; $release = $r }
         }
       }
       if (-not $release) { Fail "couldn't find a Roost release yet. Try again later." }

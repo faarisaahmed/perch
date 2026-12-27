@@ -11,7 +11,8 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 
 export const REPO = 'Just-Rice/perch';
-// The newest releases first. Perch's and Roost's are mixed, and "latest" is always Perch's, so Roost picks out its own.
+// Perch's and Roost's releases are mixed, and "latest" is always Perch's, so Roost picks out its own. GitHub's order is
+// not the versions': it sorts a day's releases by tag as text, with 0.2.99 before 0.2.100 (27 December 2026).
 export const RELEASES_API = `https://api.github.com/repos/${REPO}/releases?per_page=50`;
 export const RELEASES_PAGE = `https://github.com/${REPO}/releases`;
 export const TAG_PREFIX = 'windows-';
@@ -108,9 +109,11 @@ export async function checkForUpdate(currentVersion, { fetchImpl = globalThis.fe
     log('updater: GitHub sent something that isn\'t a list of releases');
     return null;
   }
-  // The newest of Roost's own releases (drafts and pre-releases aside).
-  const release = releases.find(r => r && typeof r === 'object' && !r.draft && !r.prerelease
+  // The newest of Roost's own releases (drafts and pre-releases aside), by version, whatever order they come in.
+  const own = releases.filter(r => r && typeof r === 'object' && !r.draft && !r.prerelease
     && typeof r.tag_name === 'string' && r.tag_name.trim().startsWith(TAG_PREFIX));
+  const versionOf = r => parseVersion(r.tag_name.trim().slice(TAG_PREFIX.length));
+  const release = own.filter(versionOf).sort((a, b) => compareVersions(versionOf(b), versionOf(a)))[0] ?? own[0];
   if (!release) {
     log('updater: no Roost release yet');
     return null;

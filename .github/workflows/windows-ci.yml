@@ -263,7 +263,8 @@ jobs:
           $script = (Resolve-Path 'site/install.ps1').Path
           $dir = Join-Path $env:RUNNER_TEMP 'RoostTest\Roost'
           $result = Join-Path $env:LOCALAPPDATA 'Roost\update-result.txt'
-          $tags = @(gh release list -R $env:GITHUB_REPOSITORY -L 30 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | Where-Object { $_ -like 'windows-v*' })
+          $tags = @(gh release list -R $env:GITHUB_REPOSITORY -L 30 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' | Where-Object { $_ -match '^windows-v\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]($_ -replace '^windows-v', '') } -Descending) # GitHub lists 0.2.99 before 0.2.100
           if ($tags.Count -lt 2) { throw 'need two Roost releases' }
           $latest = $tags[0] -replace '^windows-v', ''
           $older = $tags[1] -replace '^windows-v', ''

@@ -86,7 +86,15 @@ test('a PC locked during a session is unlocked from the browser', { skip: !PASSW
     const { result } = await api('totpStart', {});
     secret = fromBase32(result.secret);
     await api('totpConfirm', { code: await code() });
-    const { result: pairing } = await api('pairStart', {});
+    // Roost's setup guide is open here too and makes a link of its own once the code is confirmed, in this one's place
+    // ("no such pairing link", 27 December 2026): open the one that stays (as in app.test.mjs).
+    let { result: pairing } = await api('pairStart', {});
+    for (let same = 0; same < 4;) {
+      await sleep(500);
+      const now = (await api('state')).pairing;
+      same = now?.link === pairing.link ? same + 1 : 0;
+      pairing = now ?? (await api('pairStart', {})).result;
+    }
     page = await openPage(stack, pairing.link.replace('connect.html#', `connect.html?test=1&brokers=${encodeURIComponent(stack.broker.url)}#`), { name: 'lock' });
     await page.waitScreen('pair', { timeoutMs: 20000 });
     await page.click('#btnCreate');

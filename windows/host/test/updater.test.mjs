@@ -99,6 +99,16 @@ test('Perch\'s releases are passed over for the newest of Roost\'s own', async (
   assert.equal(await checkForUpdate('0.1.0', { fetchImpl: fakeFetch([]), log: quiet }), null);
 });
 
+test('the newest is the highest version, not the first in GitHub\'s list', async () => {
+  // As GitHub listed them on 27 December 2026: nobody was offered 0.2.100.
+  const listed = ['v0.5.37', 'v0.5.36', 'windows-v0.2.99', 'windows-v0.2.100', 'windows-nightly', 'v0.5.35', 'windows-v0.2.98']
+    .map(tag_name => release({ tag_name, html_url: `https://github.com/Just-Rice/perch/releases/tag/${tag_name}` }));
+  const found = await checkForUpdate('0.2.99', { fetchImpl: fakeFetch(listed), log: quiet });
+  assert.equal(found?.version, '0.2.100');
+  assert.equal(found.url, 'https://github.com/Just-Rice/perch/releases/tag/windows-v0.2.100');
+  assert.equal(await checkForUpdate('0.2.100', { fetchImpl: fakeFetch(listed), log: quiet }), null);
+});
+
 test('drafts and pre-releases are ignored', async () => {
   assert.equal(await checkForUpdate('0.1.0', { fetchImpl: fakeFetch(one({ prerelease: true })), log: quiet }), null);
   assert.equal(await checkForUpdate('0.1.0', { fetchImpl: fakeFetch(one({ draft: true })), log: quiet }), null);

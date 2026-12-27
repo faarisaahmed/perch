@@ -221,6 +221,12 @@ export class SoftViewer {
     for (const w of this.waiters.splice(0)) { clearTimeout(w.timer); w.reject(err); }
   }
 
+  // How far the connection got, for a wait that ran out.
+  _where() {
+    const pc = this.pc;
+    return `connection ${pc?.connectionState}, route ${pc?.iceConnectionState}, encryption ${pc?.dtlsTransports?.[0]?.state}, channels ${Object.keys(this.channels).join(',') || 'none'}`;
+  }
+
   // The next control message whose type is in `types`.
   next(types, timeoutMs = 10000) {
     const i = this.mailbox.findIndex(m => types.includes(m.t));
@@ -230,7 +236,7 @@ export class SoftViewer {
       const w = { types, resolve, reject };
       w.timer = setTimeout(() => {
         this.waiters = this.waiters.filter(x => x !== w);
-        reject(new Error(`timed out waiting for ${types.join('/')} (got ${this.all.map(m => m.t).join(',') || 'nothing'})`));
+        reject(new Error(`timed out waiting for ${types.join('/')} (got ${this.all.map(m => m.t).join(',') || 'nothing'}; ${this._where()})`));
       }, timeoutMs);
       this.waiters.push(w);
     });
