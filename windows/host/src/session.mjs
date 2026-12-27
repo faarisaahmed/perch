@@ -795,7 +795,7 @@ export class Session {
     if (fz && Array.isArray(msg.fzAgo) && this.media?.gapsAround) {
       const at = msg.fzAgo.slice(0, 5).map(x => n(x, 60000)).filter(x => x !== null).map(ago => {
         const g = this.media.gapsAround(ago);
-        return `${Math.max(0, Math.round((t - ago - this.signedInAt) / 1000))} s in, ${g.came || g.left ? `${g.came} ms without one from the screen, ${g.left} without one leaving` : 'none missing here'}`;
+        return `${Math.max(0, Math.round((t - ago - this.signedInAt) / 1000))} s in, ${g.came || g.left ? `${g.came} ms without one from the screen, ${g.left} without one leaving` : 'none missing here'}${g.echo === undefined ? '' : g.echo === null ? ', no echo back then' : `, an echo took ${g.echo} ms (usually ${g.usual})`}`;
       });
       if (at.length) parts.push(`frozen ${at.join('; ')}`);
     }

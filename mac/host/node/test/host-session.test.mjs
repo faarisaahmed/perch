@@ -1604,6 +1604,9 @@ test('pauses in the screen itself are told apart from freezes', async () => {
   const media = { gapsAround: ago => ({ came: came.longest(10000 - ago - 1500, 10000 - ago + 100), left: left.longest(10000 - ago - 1500, 10000 - ago + 100) }) };
   Session.prototype._seen.call({ now: () => 50000, signedInAt: 38000, log: { info: m => lines.push(m) }, media }, { t: 'seen', s: 20, fps: 50, kbps: 400, fz: 2, fzMs: 400, fzAgo: [9200, 5000, 'x', -1] });
   assert.equal(lines[1], 'viewer showed (20 s): 50 fps, 400 kbit/s, 2 freezes (0.4 s), frozen 3 s in, 220 ms without one from the screen, 225 without one leaving; 7 s in, none missing here');
+  const beside = echo => { Session.prototype._seen.call({ now: () => 50000, signedInAt: 38000, log: { info: m => lines.push(m) }, media: { gapsAround: () => ({ came: 0, left: 0, echo, usual: 11 }) } }, { t: 'seen', s: 20, fps: 50, kbps: 400, fz: 1, fzMs: 200, fzAgo: [9200] }); return lines.at(-1).split('frozen ')[1]; };
+  assert.equal(beside(236), '3 s in, none missing here, an echo took 236 ms (usually 11)');
+  assert.equal(beside(null), '3 s in, none missing here, no echo back then');
 });
 
 test('a viewer out of sight gets no picture, only sound; back, the picture starts again from a keyframe', async (t) => {

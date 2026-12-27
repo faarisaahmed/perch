@@ -1088,6 +1088,20 @@ test('a browser that has all of the first picture and asks for one gets it at on
   }
 });
 
+test('around a freeze: how long an echo took then, beside the usual', () => {
+  let t = 0;
+  const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
+  const echo = (at, ms) => { t = at; const n = 2_000_001 + at; m.watch.out.set(n, { at, bytes: 0 }); t = at + ms; m._watchEcho(n); };
+  for (let at = 0; at < 40_000; at += 500) echo(at, at === 30_000 ? 236 : 11);
+  t = 40_000;
+  const around = ago => { const { echo, usual } = m.gapsAround(ago); return [echo, usual]; };
+  assert.deepEqual(around(9_500), [236, 11], 'the way stood still too');
+  assert.deepEqual(around(5_000), [11, 11], 'it did not');
+  assert.deepEqual(around(38_000), [null, 11], 'too long ago to say');
+  assert.ok(m.watch.took.length <= 61, 'only the last half minute is kept');
+  clearInterval(m.pacer.timer);
+});
+
 test('sender: the first picture, its small first packet twice and the one that needs it last; the ones after as they are', async () => {
   for (const from of [100, 65530]) { // (also where the numbers start over)
     const video = fakeSender(1111);

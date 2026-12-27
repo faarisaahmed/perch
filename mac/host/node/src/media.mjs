@@ -1432,11 +1432,15 @@ export function rttOf(report, ntp = ntpNow()) {
 // goes behind a picture every WATCH_EVERY_MS. One WATCH_LATE_MS late already, not yet back (and the
 // time a picture just sent takes at the target's speed): the encoder gives EASE_SHARE of what goes out, at once, and a second
 // echo goes. The time between the two coming back is the link's for what was sent between them: slower than what goes out,
-// that is the cut, and EASE_KBPS until the link is empty (or once the first is WATCH_STILL_MS later still); else it only stood still for a moment, and all goes on as before.
-// (EASE_KBPS from the first: on a steady 3 Mbit/s link, where one big picture takes 200 ms, 1.3 s stood still instead of 0.2.)
+// that is the cut, and EASE_KBPS until the link is empty (or once the first is EASE_MORE_MS later still); else it only stood still for a moment, and all goes on as before.
+// (EASE_KBPS from the first: on a steady 3 Mbit/s link, where one big picture takes 200 ms, 1.3 s stood still instead of 0.2.
+// And VideoToolbox, told so little, throws pictures away for another 0.53 s once it may give more again. With 35% and EASE_KBPS
+// after 150 ms, each half second a link stood still was two freezes: 22 in 45 s, 10.7 s. A fifth at once, and EASE_KBPS only
+// after 500 ms, leaves no such debt: 26 December 2026.)
+const TOOK_KEPT_MS = 30_000; // (the page reports every 20 s: gapsAround)
 const WATCH_ECHO = 2_000_000, WATCH_EVERY_MS = 150, WATCH_LATE_MS = 250, WATCH_STILL_MS = 150, WATCH_BASE_MS = 20_000, WATCH_KNOWN = 5, WATCH_KNOWN_OVER = 1.25;
 const WATCH_BUSY_KBPS = 400; // sending less than this, a late echo is not our doing
-const EASE_SHARE = 0.35, EASE_KBPS = 150, EASE_MOST_MS = 4000, EASED_MS = 80;
+const EASE_SHARE = 0.2, EASE_KBPS = 150, EASE_MORE_MS = 500, EASE_MOST_MS = 4000, EASED_MS = 80;
 
 // --- the sender ---
 
@@ -1450,7 +1454,7 @@ export class MediaSender {
     this.onKeyframe = onKeyframe;
     this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way
     this.encodeAt = kbps => onBitrate(this.watch?.eased ? Math.min(kbps, this.watch.eased.kbps) : kbps);
-    this.watch = { n: 0, sentAt: -Infinity, out: new Map(), rtts: [], worst: 0, eased: null, timer: null }; // see WATCH_ECHO
+    this.watch = { n: 0, sentAt: -Infinity, out: new Map(), rtts: [], took: [], worst: 0, eased: null, timer: null }; // see WATCH_ECHO
     this.sentBytes = 0;  // of video, ever
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
@@ -1735,7 +1739,7 @@ export class MediaSender {
     if (!this.enabled || !w.out.size || w.eased || sent < WATCH_BUSY_KBPS) return;
     w.eased = { t, first: null, cut: false, sent, allow: this._watchAllow(), kbps: Math.max(EASE_KBPS, Math.round(sent * EASE_SHARE)) };
     const z = w.eased;
-    const more = setTimeout(() => { if (w.eased === z && !z.first) { z.kbps = EASE_KBPS; this.encodeAt(this.bitrate.target); } }, WATCH_STILL_MS);
+    const more = setTimeout(() => { if (w.eased === z && !z.first) { z.kbps = EASE_KBPS; this.encodeAt(this.bitrate.target); } }, EASE_MORE_MS);
     more.unref?.();
     w.timer = setTimeout(() => {
       if (!w.eased.first) w.rtts = []; // nothing came back at all: not again before the page answers as it did
@@ -1754,10 +1758,16 @@ export class MediaSender {
   }
 
   // Around a freeze the page noticed so long ago (it looks once a second): the longest gap between pictures coming from the
-  // app, and between pictures leaving, ms.
+  // app, and between pictures leaving, ms. And the longest an echo took that came back around then (null: none did), beside
+  // what one usually takes: the way there and back stood still too, or it was the viewer's own side.
   gapsAround(agoMs) {
     const t = this.now() - agoMs;
-    return { came: this.cameGaps.longest(t - 1500, t + 100), left: this.leftGaps.longest(t - 1500, t + 100) };
+    const took = this.watch.took, then = took.filter(([at]) => at >= t - 1500 && at <= t + 100).map(([, ms]) => ms);
+    const usual = took.map(([, ms]) => ms).sort((a, b) => a - b)[took.length >> 1];
+    return {
+      came: this.cameGaps.longest(t - 1500, t + 100), left: this.leftGaps.longest(t - 1500, t + 100),
+      echo: then.length ? Math.round(Math.max(...then)) : null, usual: Math.round(usual ?? 0),
+    };
   }
 
   // The longest an echo took since last asked, ms (0: none came back).
@@ -1770,6 +1780,8 @@ export class MediaSender {
     const rtt = t - e.at;
     w.rtts.push([t, rtt]);
     w.worst = Math.max(w.worst, rtt);
+    w.took.push([t, rtt]);
+    while (t - w.took[0][0] > TOOK_KEPT_MS) w.took.shift();
     while (w.rtts.length > WATCH_KNOWN && t - w.rtts[0][0] > WATCH_BASE_MS) w.rtts.shift();
     if (!w.eased) { clearTimeout(w.timer); return; }
     const z = w.eased, late = rtt - this._watchBase();
