@@ -574,12 +574,13 @@ export class Session {
     return this.fpsGovernor.fps;
   }
 
-  // The session's first picture said how slow the link is: a smaller one at once, in place of what is left of it.
+  // The session's first picture said how slow the link is: a smaller one at once, in place of what is left of it. Or a weak spell
+  // is over: the size that goes with the speed found.
   _fitLink(kbps, sure) {
     if (this.guest) return;
     const sized = !this._holdsSize() && this.governor.fitNow(kbps, this.wantedEdge(), sure) !== undefined;
     const timed = this.fpsGovernor.fitNow(kbps, this.governor.need(this.captureEdge())) !== undefined;
-    if (sized) this.log?.info?.(`picture at most ${this.captureEdge()} wide (the first picture says ${kbps} kbit/s)`);
+    if (sized) this.log?.info?.(`picture at most ${this.captureEdge()} wide (the link carries ${kbps} kbit/s)`);
     if (sized) this.hub.captureChanged(this, kbps); else if (timed) this.hub.fpsChanged(this, kbps);
   }
 

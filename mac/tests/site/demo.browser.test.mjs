@@ -856,6 +856,8 @@ test('status notes: locked, view only, slow link, no screen permission', async (
   assert.match(await page.text('#banners'), /Screen & System Audio Recording/);
   await page.shotAll('viewer-banners', { views: { desktop: DESKTOP }, schemes: ['dark'] });
   // "Use Smooth" on the slow note switches quality.
+  // (Shown anew: notes hide by themselves, and on a busy Mac the pictures above take longer than that.)
+  await page.eval(`(() => { const v = window.__perch.viewer; v.banners.hide('slow'); v.slowNoted = false; window.__perch.demoSession.onmessage({ t: 'status', link: 'slow' }); })()`);
   const m0 = await count(page);
   await page.click('#banners [data-id="slow"] .btn');
   await page.waitFor(`window.__perch.demoMessages.slice(${m0}).some(m => m.t === 'quality' && m.preset === 'smooth')`);

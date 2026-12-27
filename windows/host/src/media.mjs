@@ -441,6 +441,23 @@ export class BitrateController {
     return true;
   }
 
+  // Well below what this link has carried before (`best`), and packets have just come through at `kbps` (MediaSender._tryAfresh):
+  // the weak spell is over, or not. True when that raised the target.
+  noteAfresh(kbps, best) {
+    const to = Math.min(kbps * PROVEN_SHARE, this.target * AFRESH_STEP, best, this.preset.kbps);
+    if (to < this.target * 1.25) return false;
+    this.why = `trying again: packets got through at ${kbps < 20000 ? Math.round(kbps) : 'over 20000'}`;
+    // (What they say it carries is a limit again, if a lower one than before. Forgotten, a 3 Mbit/s link read as 3.1 was climbed past at
+    // a quarter a step, to 5.3, and the picture stood still for 4 s.)
+    this.ceiling = kbps * PROVEN_SHARE < Math.min(best, this.preset.kbps) ? kbps : 0;
+    this.ceilingAt = this.now();
+    this.ceilingFor = CEILING_MEMORY_MS;
+    this.ceilingHinted = this.ceilingGuessed = this.ceilingWifi = false;
+    this._set(to);
+    this.lastIncrease = this.now();
+    return true;
+  }
+
   // The link suddenly carries only `kbps`, with `late` ms waiting in it (MediaSender._watchEcho).
   noteDip(kbps, late) {
     if (!(kbps < this.target * 0.8)) return false;
@@ -1462,9 +1479,20 @@ export function rttOf(report, ntp = ntpNow()) {
 // after 150 ms, each half second a link stood still was two freezes: 22 in 45 s, 10.7 s. A fifth at once, and EASE_KBPS only
 // after 500 ms, leaves no such debt: 26 December 2026.)
 const TOOK_KEPT_MS = 30_000; // (the page reports every 20 s: gapsAround)
+const AFRESH_ECHO = 3_000_000;
 const WATCH_ECHO = 2_000_000, WATCH_EVERY_MS = 150, WATCH_LATE_MS = 250, WATCH_STILL_MS = 150, WATCH_BASE_MS = 20_000, WATCH_KNOWN = 5, WATCH_KNOWN_OVER = 1.25;
 const WATCH_BUSY_KBPS = 400; // sending less than this, a late echo is not our doing
 const EASE_SHARE = 0.2, EASE_KBPS = 150, EASE_MORE_MS = 500, EASE_MOST_MS = 4000, EASED_MS = 80;
+
+// After a weak spell of 6 s a home network of 20 Mbit/s was held at what it had carried last, 120 to 450 kbit/s, and climbed from
+// there by a seventh each 1.5 s, or 3% past the limit found: a picture 640 wide at 8 to 30 a second for the next 25 s
+// (tests/e2e/latency.bench.mjs, PERCH_BENCH_SAMEPATH=1, 27 December 2026). So once it has been clean for AFRESH_MS and what goes out is
+// under AFRESH_UNDER of what this link has carried: a few of the last packets once more, back to back, an echo ahead of them
+// and one behind. The browser drops them (it has them), the time between the echoes says how fast they came through, and
+// the target follows, up to AFRESH_STEP times as high; again at the next clean report. Nothing gained, or a cut soon after:
+// the next try waits twice as long. No more bytes than the target takes PROBE_MS for: on a link that really is that slow,
+// one picture a quarter of a second late.
+const AFRESH_MS = 3000, AFRESH_UNDER = 0.5, AFRESH_STEP = 4, AFRESH_MAX_MS = 60_000, AFRESH_ANSWER_MS = 2000, AFRESH_SOON_MS = 5000;
 
 // --- the sender ---
 
@@ -1491,6 +1519,7 @@ export class MediaSender {
     this.opening = null; // the first whole picture of a session, while it tells how fast the link is: see OPEN_BYTES
     this.opened = false;
     this.again = null;   // the last whole picture since, while a slow link is taken at its word: see _againFrom
+    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: 0 }; // see AFRESH_MS
     this.linkKbps = 0; // what a probe found the link to carry, 0: more than it was sent at, or not known (HELD_UP)
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 }; // what is sent faster than that to find out: see PROBE_BYTES
     this.enabled = false;
@@ -1608,6 +1637,7 @@ export class MediaSender {
     this.opened = this.stillPoor = false;
     this.linkKbps = 0;
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 };
+    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: this.afresh.n };
     this.received = [];
     this.lossBase = null;
     this.answered = { t, seq: this.vseq }; // what was sent before says nothing of this one
@@ -1787,6 +1817,56 @@ export class MediaSender {
     this.echo(WATCH_ECHO + w.n);
   }
 
+  // At each report of the browser's: see AFRESH_MS.
+  _tryAfresh(fractionLost) {
+    const a = this.afresh, b = this.bitrate, t = this.now();
+    // (A small queue doesn't count: this little going out makes none, and a network whose round trip has grown by 30 ms looks like one
+    // for the 20 s of RTT_WINDOW_MS.)
+    if (fractionLost !== 0 || b.queueMs >= QUEUE_FULL_MS) return;
+    const sent = this.sentKbps() ?? 0;
+    if (sent > a.best || t - a.bestAt > BEST_OVER_MS) Object.assign(a, { best: sent, bestAt: t });
+    if (!this.echo || !this.enabled || !b.lastDecrease || b.earlyVerdict) return;
+    if (b.target >= a.best * AFRESH_UNDER) {
+      // (Up there, and the report after it clean: the size that goes with it at once, not two or three readings later.)
+      if (a.rose > a.sized && b.lastDecrease < a.rose) { a.sized = a.rose; this.onSlow(b.target, true); }
+      if (t - b.lastDecrease > AFRESH_SOON_MS) a.wait = AFRESH_MS;
+      return;
+    }
+    if (a.run && t - a.run.at < AFRESH_ANSWER_MS) return;
+    // (A cut soon after it rose: it was too much after all.)
+    if (b.lastDecrease > a.rose && b.lastDecrease - a.rose < AFRESH_SOON_MS) { a.rose = -Infinity; a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); }
+    if (t - b.lastDecrease < a.wait || (t - a.at < a.wait && a.at !== a.rose)) return;
+    const transport = this.video.dtlsTransport, last = [];
+    for (let i = 0; i < WERIFT_HISTORY; i++) {
+      const seq = (this.vseq - i) & 0xffff, h = this.history[seq % RESEND_HISTORY];
+      if (h?.pkt.header.sequenceNumber === seq && h.pkt.payload.length > 200) last.push(h.pkt);
+    }
+    if (!transport?.sendRtp || !last.length) return;
+    const size = Math.min(PROBE_BYTES, Math.max(PROOF_BYTES, b.target * PROBE_MS / 8));
+    a.at = t;
+    a.run = { at: t, lead: AFRESH_ECHO + ++a.n, behind: AFRESH_ECHO + ++a.n, bytes: 0, leadAt: 0 };
+    this.echo(a.run.lead);
+    for (let i = 0; a.run.bytes < size; i++) {
+      const pkt = last[i % last.length];
+      a.run.bytes += pkt.payload.length;
+      transport.sendRtp(pkt.payload, pkt.header)?.catch?.(() => {});
+    }
+    this.echo(a.run.behind);
+  }
+
+  _afreshEcho(n) {
+    const a = this.afresh, r = a.run, t = this.now();
+    if (n === r?.lead) { r.leadAt = t; return; }
+    if (n !== r?.behind) return;
+    a.run = null;
+    if (this.bitrate.lastDecrease > r.at) return;
+    // (The one ahead lost or held up, the two come back together: 24 kB in no time, on a link of 3 Mbit/s. So never less than
+    // the whole of it took over an empty round trip.)
+    const whole = t - r.at, empty = this.watch.rtts.length ? this._watchBase() : whole / 2;
+    if (this.bitrate.noteAfresh(r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), whole - empty), a.best)) a.at = a.rose = t;
+    else a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2);
+  }
+
   _watchBase() { return Math.min(...this.watch.rtts.map(r => r[1])); }
 
   // Sending about what this link is known to run out at, it is its own buffer that fills now and then, as ever: with
@@ -1860,6 +1940,7 @@ export class MediaSender {
     // (Without a number it answers "still there?", see Session._checkSilent; and `undefined` is also what no measurement waits for.)
     if (!Number.isFinite(n)) return;
     if (n <= 0) { this._judgeFirst(n); return; }
+    if (n > AFRESH_ECHO) { this._afreshEcho(n); return; }
     if (n > WATCH_ECHO) { this._watchEcho(n); return; }
     if (n === this.arrived) { this.pacer.nextAt = Math.min(this.pacer.nextAt, this.pacer.now() + DECODER_READY_MS); return; }
     if (this._openEcho(n)) return;
@@ -2126,6 +2207,7 @@ export class MediaSender {
           this._judgeAsked();
           if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt });
           else this.bitrate.noteRtt(rtt);
+          this._tryAfresh(fractionLost);
         }
       } else if (p.type === RtcpTransportLayerFeedback.type && p.feedback?.count === GenericNack.count) {
         if ((p.feedback.mediaSourceSsrc ?? this.video.ssrc) === this.video.ssrc) {

@@ -33,6 +33,7 @@
 // PERCH_BENCH_NEWPATH=<seconds>: that long after the first picture the connection loses its path and gets a new one, and each of the 15
 // seconds after it is printed. PERCH_BENCH_LINKS="<file> <link> <link>": the first is written to the file 6 s before, the second then,
 // for something that makes the link what the file says: a phone leaving its Wi-Fi.
+// PERCH_BENCH_SAMEPATH=1: no new path, the link only gets better again.
 // PERCH_BENCH_BACK=1 also times coming back to the page after being away (another tab): 'back' to the first new picture.
 // December 2026: 9-17 ms direct, 64-70 over the relay at 20 ms each way, 131-148 at 4 Mbit/s and 30 ms each way.
 // PERCH_BENCH_LOG=<path> keeps the app's and host's whole log.
@@ -545,18 +546,19 @@ try {
     const [file, dying, then] = (process.env.PERCH_BENCH_LINKS ?? '').split(' ');
     await sleep(Number(process.env.PERCH_BENCH_NEWPATH) * 1000);
     if (file) { writeFileSync(file, dying); await sleep(6000); writeFileSync(file, then); }
-    await page.eval(`(() => { const c = window.__perch.conn; c.renewMs = 0; c._linkState('failed'); })()`);
-    await page.waitFor('window.__perch.conn.renewMs > 0', { what: 'a new path', timeoutMs: 10000 });
+    const same = !!process.env.PERCH_BENCH_SAMEPATH;
+    await page.eval(`(() => { const c = window.__perch.conn; if (${same}) return; c.renewMs = 0; c._linkState('failed'); })()`);
+    if (!same) await page.waitFor('window.__perch.conn.renewMs > 0', { what: 'a new path', timeoutMs: 10000 });
     const size = () => page.eval(`document.getElementById('video').videoWidth`), per = [];
     let a = await page.eval(STATS);
     const lost = a.lost, freezeS = a.freezeS;
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < (same ? 25 : 15); i++) {
       await sleep(1000);
       const b = await page.eval(STATS);
-      per.push(`${Math.round((b.bytes - a.bytes) * 8 / 1000)}/${b.fdec - a.fdec}f@${await size()}`);
+      per.push(`${Math.round((b.bytes - a.bytes) * 8 / 1000)}/${b.fdec - a.fdec}f@${await size()}${b.freezeS - a.freezeS > 0.05 ? `!${(b.freezeS - a.freezeS).toFixed(1)}` : ''}`);
       a = b;
     }
-    console.log(`new path  after ${await page.eval('Math.round(window.__perch.conn.renewMs)')} ms; then lost ${a.lost - lost}, frozen ${(a.freezeS - freezeS).toFixed(1)} s · each second (kbit/s/frames@width): ${per.join(' ')}`);
+    console.log(`new path  after ${same ? '-' : await page.eval('Math.round(window.__perch.conn.renewMs)')} ms; then lost ${a.lost - lost}, frozen ${(a.freezeS - freezeS).toFixed(1)} s · each second (kbit/s/frames@width!seconds frozen): ${per.join(' ')}`);
   }
 
   if (process.env.PERCH_BENCH_SOAK) await soak(page, Number(process.env.PERCH_BENCH_SOAK));

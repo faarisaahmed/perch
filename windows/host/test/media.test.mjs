@@ -2,7 +2,7 @@
 // pacer, bitrate control and the per-session sender.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ResolutionGovernor, FpsGovernor, ladderAtLeast } from '../src/media.mjs';
+import { RESEND_HISTORY, ResolutionGovernor, FpsGovernor, ladderAtLeast } from '../src/media.mjs';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2166,6 +2166,72 @@ test('a new path: found out as at the start of a session, whatever the old one h
     assert.deepEqual([again.target, again.lost, again.said], [fresh.target, fresh.lost, fresh.said], `${rate} kbit/s`);
   }
   assert.ok(sessionStart({ rate: 20_000, begun: spoil }).target < 1000, 'going on from there, a fast link is hardly used');
+});
+
+// A session cut to `low` kbit/s after it carried 6000, on a link that now carries `rate`: a clean report a second for `secs`.
+function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0 }) {
+  let t = 100_000, free = 0, burst = 0;
+  const video = fakeSender(1111), backs = [], sizes = [], targets = [], bursts = [];
+  video.dtlsTransport = { sendRtp: async payload => { burst += payload.length; free = Math.max(free, t) + payload.length * 8 / rate; } };
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t, onSlow: k => sizes.push([t, k]),
+    echo: n => { if (answers) backs.push({ n, at: Math.max(backs.at(-1)?.at ?? 0, Math.max(free, t) + rtt + hold(n)) }); } });
+  m.start();
+  m.firsts = null;
+  m.watch.rtts = [[t, rtt]];
+  let going = before;
+  m.sentKbps = () => going;
+  m.vseq = 1000;
+  for (let i = 0; i < 100; i++) m.history[(901 + i) % RESEND_HISTORY] = { pkt: { header: { sequenceNumber: 901 + i }, payload: Buffer.alloc(1000) }, at: t, resentAt: -Infinity };
+  m._tryAfresh(0);
+  Object.assign(m.bitrate, { lastDecrease: t, ceiling: low, ceilingAt: t });
+  m.bitrate._set(low);
+  going = low;
+  const start = t;
+  for (; t < start + secs * 1000; t++) {
+    for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
+    if ((t - start) % 1000 === 999) {
+      const lost = loss(t - start, m);
+      if (lost) { m.bitrate._set(low); m.bitrate.lastDecrease = t; }
+      going = m.bitrate.target; burst = 0;
+      m._tryAfresh(lost);
+      if (burst) bursts.push([Math.round((t - start) / 1000), burst]);
+    }
+    if (!targets.length || targets.at(-1)[1] !== m.bitrate.target) targets.push([t - start, m.bitrate.target]);
+  }
+  m.stop();
+  return { target: m.bitrate.target, targets, bursts, sizes, ceiling: m.bitrate.ceiling };
+}
+
+test('a weak spell that is over: the speed is back in seconds, and the size with it', () => {
+  const r = afterWeakSpell({ rate: 20_000 });
+  assert.equal(r.target, 6000);
+  assert.ok(r.targets.at(-1)[0] < 8000, `back after ${r.targets.at(-1)[0]} ms: ${JSON.stringify(r.targets)}`);
+  assert.ok(r.targets.every((x, i) => !i || x[1] <= r.targets[i - 1][1] * 4), 'four times as much at most, then a clean report first');
+  assert.ok(r.bursts[0][0] >= 3 && r.bursts.every(b => b[1] <= 25_000), JSON.stringify(r.bursts));
+  assert.deepEqual([r.sizes.length, r.sizes[0]?.[1] >= 3000, r.ceiling], [1, true, 0]);
+});
+
+test('a weak spell over, on a link of 3 Mbit/s: up to about that, and not past it', () => {
+  const r = afterWeakSpell({ rate: 3000 });
+  assert.ok(r.target > 1500 && r.target < 3000 && r.ceiling > 2500 && r.ceiling < 3300, JSON.stringify([r.target, r.ceiling]));
+  // The echo ahead of a burst lost, and sent again 200 ms later: it comes back with the one behind.
+  const late = afterWeakSpell({ rate: 3000, hold: n => (n % 2 ? 200 : 0) });
+  assert.ok(late.targets.every(x => x[1] < 3000), JSON.stringify(late.targets));
+});
+
+test('a link that stays weak is asked less and less, never for more than it takes a quarter of a second for', () => {
+  const r = afterWeakSpell({ rate: 500, low: 450, secs: 120 });
+  assert.deepEqual([r.target, r.sizes], [450, []]);
+  assert.ok(r.bursts.length <= 6 && r.bursts.every(b => b[1] * 8 / 500 < 260), JSON.stringify(r.bursts));
+  const cut = afterWeakSpell({ rate: 20_000, secs: 120, loss: (ms, m) => (m.bitrate.target > 1000 ? 0.4 : 0) });
+  assert.ok(cut.targets.filter(x => x[1] > 1000).length <= 6, `one that says more than it carries: ${JSON.stringify(cut.targets)}`);
+});
+
+test('no try: a target that is not far below, nothing ever cut, a page that does not answer', () => {
+  assert.deepEqual(afterWeakSpell({ rate: 20_000, low: 3500 }).bursts, []);
+  const mute = afterWeakSpell({ rate: 20_000, answers: false });
+  assert.equal(mute.target, 120);
+  assert.deepEqual(afterWeakSpell({ rate: 20_000, before: 200 }).bursts, [], 'one that never carried more');
 });
 
 test('a new path: losses on the old one, and its shorter round trip, bring no cut', () => {
