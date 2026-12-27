@@ -40,6 +40,27 @@ export function addressFromUserHandle(userHandle) {
   return { hostId: h.slice(0, HOST_ID_BYTES), sigKey: h.slice(HOST_ID_BYTES, HOST_ID_BYTES + SIG_KEY_BYTES) };
 }
 
+// A browser sends its half of the encryption handshake (certificate, key, signature, finished) as one datagram, so it is
+// there or lost as a whole, and comes again as a whole. werift sends five, and its server never recovers when only some
+// arrive: one lost on a busy Mac left a test waiting for good ("timed out waiting for hi", 27 December 2026).
+function packHandshake(ice) {
+  if (!ice || ice.packed) return;
+  ice.packed = true;
+  const { send } = ice;
+  let waiting = null;
+  ice.send = function (data) {
+    if (data[0] !== 20 && data[0] !== 22) return send.call(this, data);
+    if (waiting) { waiting.list.push(data); return waiting.sent; }
+    const w = waiting = { list: [data] };
+    w.sent = Promise.resolve().then(() => {
+      waiting = null;
+      const all = Buffer.concat(w.list);
+      return all.length <= 1200 ? send.call(this, all) : Promise.all(w.list.map(d => send.call(this, d)));
+    });
+    return w.sent;
+  };
+}
+
 export class SoftViewer {
   // high: also decode H.264 Constrained High (listed first, as browsers do); otherwise Constrained Baseline only.
   constructor({ brokers, authenticator = null, label = 'Soft viewer', log = () => {}, high = false }) {
@@ -156,6 +177,8 @@ export class SoftViewer {
       },
       headerExtensions: { video: [useSdesMid(), useAbsSendTime()], audio: [useSdesMid()] },
     });
+    const setLocal = pc.setLocalDescription.bind(pc);
+    pc.setLocalDescription = async d => { const r = await setLocal(d); packHandshake(pc.iceTransports[0]?.connection); return r; };
     pc.onDataChannel.subscribe(ch => {
       this.channels[ch.label] = ch;
       if (ch.label === 'control') {
