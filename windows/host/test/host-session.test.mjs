@@ -471,7 +471,7 @@ test('backup sign-in checked at the meeting point: a wrong password is known bef
     const result = await v.open({ route: 'backup', macName, ...(await v.backupEarly('not-the-password')) });
     assert.equal(result, null, 'cancelled before connecting');
     assert.equal(v.earlyReply, true, 'the Mac answered the password with its offer');
-    assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+    assert.ok(Date.now() - t0 < 12_000, `${Date.now() - t0} ms`); // (waiting for a connection takes 15 s; a busy Mac has needed over 5)
   }
   let st;
   for (let i = 0; i < 30; i++) {
