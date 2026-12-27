@@ -405,6 +405,19 @@ enum SelfTest {
         check("keyframe: coarser first unless the link is fast", NewPage.keyframeFloor(pixels: 1280 * 720, kbps: 6000) == 36
               && NewPage.keyframeFloor(pixels: 1280 * 720, kbps: 40_000) == nil)
 
+        // Its warm-up left on a poor link's budget, the encoder threw the next 31 pictures away: a first picture after 4 s.
+        if let poor = try? H264Encoder(width: 1280, height: 720, fps: 60, bitsPerSecond: 255_000), let pb = SyntheticVideoSource(width: 1280, height: 720).makeFrame(index: 0) {
+            let lock = NSLock()
+            var out: [Bool] = []
+            poor.onFrame = { f in lock.withLock { out.append(f.isKeyframe) } }
+            poor.onDrop = { _, _ in lock.withLock { out.append(false) } }
+            poor.warmUp(ptsMicros: 1)
+            poor.encode(pb, ptsMicros: 100_000, forceKeyframe: true)
+            poor.flush()
+            poor.invalidate()
+            check("a poor link's first picture isn't thrown away", out == [true] || !poor.lowLatency, "\(out)")
+        }
+
         let w = 1280, h = 720
         guard let enc = try? H264Encoder(width: w, height: h, fps: 30, bitsPerSecond: 3_000_000, high: true) else { check("new page: encoder", false); return }
         defer { enc.invalidate() }

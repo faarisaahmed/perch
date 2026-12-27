@@ -396,7 +396,7 @@ final class CaptureSession: @unchecked Sendable {
             audio = pipeline
         }
         if synthetic {
-            videoQueue.sync { startPattern() }
+            videoQueue.sync { first.asked = hostMicros(); startPattern() }
             if request.audio { audioQueue.sync { startTone() } }
         } else {
             let cap = ScreenCapturer(videoQueue: videoQueue, audioQueue: audioQueue)

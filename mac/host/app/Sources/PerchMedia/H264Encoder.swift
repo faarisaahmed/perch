@@ -57,6 +57,8 @@ public final class H264Encoder {
 
     private var session: VTCompressionSession?
     private var warming = false
+    private var bitsPerSecond: Int
+    static let warmBitsPerSecond = 3_000_000
 
     /// H.264's coarsest quantiser: no cap beyond the codec's own.
     public static let noQPCap = 51
@@ -68,6 +70,7 @@ public final class H264Encoder {
     public init(width: Int, height: Int, fps: Int, bitsPerSecond: Int, high: Bool = false, hevc: Bool = false, maxQP: Int? = nil) throws {
         self.width = width
         self.height = height
+        self.bitsPerSecond = bitsPerSecond
         let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true] as CFDictionary
         var s: VTCompressionSession?
         var st: OSStatus = noErr
@@ -154,13 +157,20 @@ public final class H264Encoder {
     public func warmUp(ptsMicros: UInt64) {
         guard let s = session, let pb = Self.blackFrame(width: width, height: height) else { return }
         warming = true
+        // At warmBitsPerSecond at least: on a poor link's budget even this black picture is an overdraft, and rate control threw
+        // away the next 31 at 255 kbit/s, 7 at 600, however big: the first real picture, tried again every 100 ms, came out
+        // after 1 to 4 s (a session's first, and the first of each new size; Apple M5, December 2026).
+        let rate = bitsPerSecond
+        if rate < Self.warmBitsPerSecond { setBitRate(Self.warmBitsPerSecond) }
         encode(pb, ptsMicros: ptsMicros, forceKeyframe: true)
         VTCompressionSessionCompleteFrames(s, untilPresentationTimeStamp: .invalid)
+        if rate < Self.warmBitsPerSecond { setBitRate(rate) }
         warming = false
     }
 
     @discardableResult
     public func setBitRate(_ bitsPerSecond: Int) -> OSStatus {
+        self.bitsPerSecond = bitsPerSecond
         guard let s = session else { return -1 }
         return VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: max(bitsPerSecond, 50_000) as CFNumber)
     }

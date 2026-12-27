@@ -14,7 +14,9 @@
 //   * with PERCH_SYNTHETIC_STILL=1, the same noise on every frame and no scrolling: a desktop nobody touches, one big
 //     first picture and next to nothing after it;
 //   * with PERCH_SYNTHETIC_PAGES=1, a still page of finer noise that is another one every 90 pictures: somebody
-//     changing pages or windows, one big picture each time.
+//     changing pages or windows, one big picture each time;
+//   * with PERCH_SYNTHETIC_TEXT=1, a still page as dense as small print: a first picture so big that rate control throws it
+//     away at low rates, which none of the others is.
 import Foundation
 import CoreVideo
 
@@ -26,6 +28,7 @@ public final class SyntheticVideoSource {
     private let busy = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_BUSY"] == "1"
     private let still = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_STILL"] == "1"
     private let pages = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_PAGES"] == "1"
+    private let text = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_TEXT"] == "1"
     private var noise: UInt32 = 0x1234_5678
 
     public init(width: Int, height: Int) {
@@ -53,13 +56,13 @@ public final class SyntheticVideoSource {
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
 
-        let shift = still || pages ? 0 : index * 4
-        if still { noise = 0x1234_5678 }
+        let shift = still || pages || text ? 0 : index * 4
+        if still || text { noise = 0x1234_5678 }
         if pages { noise = 0x1234_5678 &+ UInt32(truncatingIfNeeded: index / 90) &* 7919 }
         let grain = pages ? 8 : 16
         let box = max(min(width, height) / 8, 16)
-        let bx = bounce(still ? 0 : index * 7, range: width - box)
-        let by = bounce(still ? 0 : index * 5, range: height - box)
+        let bx = bounce(still || text ? 0 : index * 7, range: width - box)
+        let by = bounce(still || text ? 0 : index * 5, range: height - box)
         let block = Self.counterBlock(width: width)
         let counter = UInt32(truncatingIfNeeded: index)
         let madeAt = UInt32(truncatingIfNeeded: Int64(Date().timeIntervalSince1970 * 1000))
@@ -72,6 +75,17 @@ public final class SyntheticVideoSource {
             if y < 32 {
                 let bits = y < 16 ? counter : madeAt
                 for x in 0..<width { row[x] = (bits >> UInt32(min(x / block, 31))) & 1 == 1 ? 235 : 16 }
+                continue
+            }
+            if text {
+                // Strokes two pixels wide on every second line, half of its width.
+                if y % 32 >= 12 { memset(row, 40, width); continue }
+                if y % 2 == 1 { memcpy(row, row - yStride, width); continue }
+                for x in stride(from: 0, to: width - 1, by: 2) {
+                    noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5
+                    let v: UInt8 = x < width / 2 && x % 8 < 6 && noise >> 30 == 0 ? 210 : 40
+                    row[x] = v; row[x + 1] = v
+                }
                 continue
             }
             let inBoxRow = y >= by && y < by + box

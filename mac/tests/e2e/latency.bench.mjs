@@ -455,6 +455,7 @@ try {
       ...(process.env.PERCH_TEST_NETEM ? { PERCH_TEST_NETEM: process.env.PERCH_TEST_NETEM } : {}),
       ...(process.env.PERCH_SYNTHETIC_PAGES ? { PERCH_SYNTHETIC_PAGES: process.env.PERCH_SYNTHETIC_PAGES } : {}),
       ...(process.env.PERCH_SYNTHETIC_BUSY ? { PERCH_SYNTHETIC_BUSY: process.env.PERCH_SYNTHETIC_BUSY } : {}),
+      ...(process.env.PERCH_SYNTHETIC_TEXT ? { PERCH_SYNTHETIC_TEXT: process.env.PERCH_SYNTHETIC_TEXT } : {}),
       ...(process.env.PERCH_SYNTHETIC_STILL ? { PERCH_SYNTHETIC_STILL: process.env.PERCH_SYNTHETIC_STILL } : {}),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
