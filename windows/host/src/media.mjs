@@ -106,6 +106,7 @@ const FIRST_ECHOES = 14;    // ... and at most this many
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
 const FIRST_EMPTY_MS = 200; // what a whole first picture left queueing is through by then (_judgeFirstWhole)
 const FIRST_LATE_MS = 30;   // later than the quickest by this much: packets are queueing
+const FIRST_FULL_MS = 250;  // more than this sent and not yet through: the link's buffer overflows, or has (_judgeFirst)
 export const PROOF_BYTES = 4096; // a picture smaller than this says nothing about the link
 // A whole new picture (another page or window: 300 KB at 1080p) sent at 2.5 times the bitrate takes 160 ms to leave at
 // 6 Mbit/s, whatever the link carries. On real Windows the longest pause at a page switch was 350-433 ms that way, 250-300
@@ -1596,6 +1597,7 @@ export class MediaSender {
       };
     }
     this.history = new Array(RESEND_HISTORY); // what werift sent for each sequence number: { pkt, at, resentAt }
+    this.wholeFrom = null;   // the first number of the last whole picture
     this.resendSince = -Infinity;
     this.resendBytes = 0;
     this.subs = [];
@@ -1619,7 +1621,7 @@ export class MediaSender {
 
   _askFirsts() {
     if (!this.echo) return;
-    this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], first: Infinity, last: 0 };
+    this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], first: Infinity, last: 0, sent: this.sentBytes, began: 0 };
     this.echo(0);
   }
 
@@ -1803,6 +1805,7 @@ export class MediaSender {
         this.echo(this.echoing.n);
         return;
       }
+      q.began ||= f.sentFrom;
       q.out.set(-++q.n, { from: f.sentFrom, bytes: f.bytes, sentAt: t, pace: this.pacer.whole(f) ? this.pacer._bytesPerMs(f) * 8 : 0 });
       this.echo(-q.n);
       return;
@@ -2032,11 +2035,15 @@ export class MediaSender {
     this.answered = { t, seq: this.vseq };
     // This late, the link's buffer is about to overflow, or has: what waits here would be lost too, and with it every
     // picture until the viewer misses one and asks (most of a second). A fresh start at the new bitrate instead, once
-    // what is in the buffer is through.
-    if (late >= FIRST_LATE_MS * 3) {
+    // what is in the buffer is through. How late the echo was says how full the buffer was when it left. What has gone out
+    // since the first picture, less what the link took in that time, says how full it is now: read after 270 ms, a 1.5 Mbit/s
+    // link had been sent 105-190 KB, two or three times what it takes, and with the last echo not that late nothing new came
+    // for up to 2 s, until the browser asked (each packet traced, 27 December 2026).
+    const waits = (this.sentBytes - q.sent) * 8 / kbps - (t - q.began);
+    if (late >= FIRST_LATE_MS * 3 || waits >= FIRST_FULL_MS) {
       this.pacer.clear();
       this.waitingForKeyframe = true;
-      this.lastKeyframeAsk = t + late - KEYFRAME_MIN_GAP_MS;
+      this.lastKeyframeAsk = t + Math.max(late, Math.min(waits, FIRST_FULL_MS)) - KEYFRAME_MIN_GAP_MS;
       this.askKeyframe('started again for a slow link');
     }
   }
@@ -2126,6 +2133,7 @@ export class MediaSender {
   // payloadType and ssrc given here are only placeholders. Sequence numbers and timestamps are ours.
   _sendVideoPacket(p, f) {
     f.base ??= (this.vseq + 1) & 0xffff;
+    if (f.keyframe) this.wholeFrom = f.base;
     const seq = p.place === undefined ? (this.vseq + 1) & 0xffff : (f.base + p.place) & 0xffff;
     if (((seq - this.vseq) & 0xffff) < 0x8000) this.vseq = seq; // the highest so far
     const header = new RtpHeader({ payloadType: 96, sequenceNumber: seq, timestamp: f.ts, marker: p.marker, ssrc: 0 });
@@ -2159,6 +2167,9 @@ export class MediaSender {
     if (lost.length) this.missedAt = this.now();
     const transport = this.video.dtlsTransport;
     if (!transport?.sendRtp) return;
+    // Nothing from before the last whole picture, nor while one is awaited: it needs none of it. After a slow link's first
+    // cut that was 45 KB in a quarter of a second, all the link takes in that time, and its buffer overflowed again.
+    if (this.waitingForKeyframe) return;
     // The older ones not while the link is full, or was a moment ago: there the loss is its buffer overflowing, and old packets sent
     // again on top of the new ones (not paced) only overflow it more. On a full 4 Mbit/s link that took the frames that
     // got sent from 2,700-2,960 a run to 1,360-2,160 and the picture from 51-60 fps to 26-43; with only a queue right
@@ -2174,6 +2185,7 @@ export class MediaSender {
     for (const seq of lost) {
       const h = this.history[seq % RESEND_HISTORY];
       if (!h || h.pkt.header.sequenceNumber !== seq || t - h.at > RESEND_MAX_AGE_MS || t - h.resentAt < gap) continue;
+      if (this.wholeFrom !== null && ((seq - this.wholeFrom) & 0xffff) >= 0x8000) continue;
       const bytes = h.pkt.payload.length;
       if (((this.vseq - seq) & 0xffff) < WERIFT_HISTORY) {
         if (this.recentResendBytes + bytes > perSecond * RECENT_RESEND_SHARE) continue;

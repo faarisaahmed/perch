@@ -1293,6 +1293,7 @@ test('sender: packets asked for again are sent from our own history, once a roun
   let t = 10000;
   const m = new MediaSender({ video, quality: 'balanced', now: () => t });
   m.start();
+  m.waitingForKeyframe = false;
   for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(100), marker: i % 10 === 9 }, { ts: i });
   const seqs = video.sent.map(p => p.header.sequenceNumber);
   const nack = lost => video.rtcp({ type: RtcpTransportLayerFeedback.type, feedback: { count: GenericNack.count, mediaSourceSsrc: 1111, lost } });
@@ -2424,6 +2425,50 @@ test('a first session on a slow link: what was lost before its first cut is not 
   assert.equal(m.bitrate.target, target);
   t += 1000; pictures(60); rr(140);
   assert.ok(m.bitrate.target < target, 'lost after it: cut for as ever');
+  m.stop();
+});
+
+test('... also when only what has gone out since says that the link is full, the last answer not that late', () => {
+  // The same first answers, and `kb` sent by then on a link read as 1.5 Mbit/s: more than its buffer holds, or not.
+  const run = kb => {
+    let t = 1000;
+    const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: () => {} });
+    m.start();
+    m.waitingForKeyframe = false;
+    m._measure({ bytes: 16000, sentFrom: t }); m._measure({ bytes: 8000, sentFrom: t }); m._measure({ bytes: 8000, sentFrom: t });
+    m.sentBytes += kb * 1000;
+    t += 20; m.noteEcho(0);
+    t += 1; m.noteEcho(-1);
+    t += 43; m.noteEcho(-2);
+    t += 43; m.noteEcho(-3);
+    const r = { cut: m.bitrate.lastDecrease > 0, again: m.waitingForKeyframe };
+    m.stop();
+    return r;
+  };
+  assert.deepEqual(run(40), { cut: true, again: false }, 'it all fits: only slower from here');
+  assert.deepEqual(run(140), { cut: true, again: true }, '0.6 s of it still waiting: a fresh start');
+});
+
+test('packets a whole picture has replaced are not sent again, nor any while one is awaited', () => {
+  let t = 10000;
+  const video = fakeSender(1111), resent = [];
+  video.rtpCache = [];
+  video.sendRtp = function (p) { this.rtpCache[p.header.sequenceNumber % 128] = p; this.sent.push(p); return Promise.resolve(); };
+  video.dtlsTransport = { sendRtp(_, header) { resent.push(header.sequenceNumber); return Promise.resolve(); } };
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t });
+  m.start();
+  m.waitingForKeyframe = false;
+  const picture = (n, keyframe = false) => { const f = { ts: t, keyframe }; for (let i = 0; i < n; i++) m._sendVideoPacket({ payload: Buffer.alloc(100), marker: i === n - 1 }, f); return video.sent.slice(-n).map(p => p.header.sequenceNumber); };
+  const before = picture(5);
+  m._resend([before[1]]);
+  assert.deepEqual(resent, [before[1]], 'as ever');
+  m.waitingForKeyframe = true;
+  m._resend([before[2]]);
+  assert.deepEqual(resent.slice(1), [], 'one is on its way from the encoder');
+  m.waitingForKeyframe = false;
+  const whole = picture(4, true), after = picture(3);
+  m._resend([before[3], whole[0], whole[2], after[1]]);
+  assert.deepEqual(resent.slice(1), [whole[0], whole[2], after[1]], 'its own and what comes after it, not what it replaced');
   m.stop();
 });
 
