@@ -12,7 +12,7 @@ import { CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../../site/js/s
 import { fingerprintBytes } from '../../site/js/shared/bind.js';
 import { routeOf } from '../../site/js/shared/route.js';
 import { X509Certificate } from 'node:crypto';
-import { netemSend } from './netem.mjs';
+import { netemSend, parseNetem } from './netem.mjs';
 import { patchSrtpRollover } from './srtp-roc.mjs';
 import { patchSrtpKeys } from './srtp-keys.mjs';
 import { patchDtlsKeys } from './dtls-keys.mjs';
@@ -608,6 +608,11 @@ export class HostPeer {
     if (!ice || typeof ice.send !== 'function') throw new Error('werift changed: no ICE connection to send through');
     ice.send = netemSend(ice.send, this.netem);
     this.netemStats = ice.send.stats;
+    const { back, backDelay } = this.netem;
+    if (back || backDelay) {
+      const take = ice.onData.execute.bind(ice.onData);
+      ice.onData.execute = netemSend(async data => take(data), { ...parseNetem('rate=0'), loss: back, delay: backDelay });
+    }
     this.log?.info(`pretend link: ${JSON.stringify(this.netem)}`);
     // Each second it lost anything: how much, and why (its buffer full, a blink, chance), for reading a run's cuts.
     let last = { ...this.netemStats };

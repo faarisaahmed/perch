@@ -416,6 +416,10 @@ viewer → Mac, JSON, coordinates normalized to the shown display (`0..1`, origi
 channel; everything else on `input`. Buttons and scrolls carry their own coordinates, so they never depend on a move
 having arrived:
 
+To a Mac with `twice` in `caps`, everything on `input` is numbered (`q`: 1, 2, 3 …) and sent again, the same, on `pointer` about
+10 ms later. The first copy to arrive counts, in the order of the numbers; what `input` itself brings never waits for an
+earlier number. So a lost packet doesn't hold up typing until it is sent again (160–450 ms).
+
 | Message | Meaning |
 |---|---|
 | `{t:"sys", k}` (input) | one of the Mac's special keys, pressed and let go: `brightnessUp`, `brightnessDown`, `keyboardLightUp`, `keyboardLightDown` (no volume, mute or media keys: a viewer never makes the Mac itself play sound). The app posts them as system-defined events (NX key types), as a Mac keyboard does |

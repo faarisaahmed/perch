@@ -70,6 +70,7 @@ const NEAR_HI_TIMEOUT_MS = 5000;
 const NEAR_WAIT_MS = 400;
 const LOST_AFTER_MS = 8000;            // "disconnected" this long counts as lost
 const POINTER_BACKLOG = 64 * 1024;     // drop pointer moves while this much is still waiting to go out
+const AGAIN_AFTER_MS = 10; // a key or click once more: not in the packet that may just have been lost
 
 // Every way a connection can fail, with a `kind` that ui/messages.js turns into words.
 //   brokers, timeout, refuse {reason, retryAfter}, old-mac, webrtc, lost, bye {reason}, denied {reason, retryAfter,
@@ -368,7 +369,15 @@ export class Connection {
   send(msg) { this._sendOn(CONTROL_CHANNEL, msg); }
   // Bytes waiting to go out on the control channel (big clipboard pictures wait for it to drain).
   controlBacklog() { return this.channels[CONTROL_CHANNEL]?.bufferedAmount ?? 0; }
-  sendInput(msg) { this._sendOn(INPUT_CHANNEL, msg); }
+  // Twice, where the PC knows that: the second a moment later on the channel that doesn't wait for a lost packet. Whichever
+  // comes first counts (Session._numbered in its host).
+  sendInput(msg) {
+    const ch = this.channels[POINTER_CHANNEL];
+    if (!this.pc || !this.caps?.includes('twice') || ch?.readyState !== 'open') { this._sendOn(INPUT_CHANNEL, msg); return; }
+    const numbered = { ...msg, q: this.inputs = (this.inputs ?? 0) + 1 };
+    this._sendOn(INPUT_CHANNEL, numbered);
+    setTimeout(() => { if (ch.readyState === 'open' && ch.bufferedAmount < POINTER_BACKLOG) ch.send(JSON.stringify(numbered)); }, AGAIN_AFTER_MS);
+  }
 
   // Pointer moves go on the unordered channel; if it is backed up, newer moves will replace this one anyway.
   sendPointer(msg) {

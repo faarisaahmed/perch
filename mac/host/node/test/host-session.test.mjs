@@ -1910,3 +1910,35 @@ test('a viewer asking for an update with none to install is told so, and the ses
   assert.match(m.message, /no update/);
   assert.equal((await ctx.app.call('state')).session !== null, true, 'still connected');
 });
+
+test('input that comes twice: the first copy counts, always in order, and nothing waits for what an old path lost', () => {
+  const took = [];
+  const s = Object.assign(Object.create(Session.prototype), { state: 'ready', guest: false, now: () => 0, inputDone: 0, inputEarly: new Map(),
+    inputRate: { take: () => true }, pointerRate: { take: () => true }, stats: { inputRejected: 0, inputForwarded: 0 }, hub: { input: (_, m) => { took.push(m.s ?? m.t); return true; } } });
+  const send = (channel, q, m = { t: 'txt', s: String(q) }) => s._onInput(JSON.stringify({ ...m, q }), channel);
+  const taken = () => took.splice(0);
+  send('input', 1); send('pointer', 1);
+  assert.deepEqual(taken(), ['1'], 'once');
+  send('pointer', 2); send('input', 2);
+  assert.deepEqual(taken(), ['2'], 'the copy first: at once');
+  send('pointer', 4); send('pointer', 5); send('pointer', 4);
+  assert.deepEqual(taken(), [], 'one before them is missing');
+  send('pointer', 3);
+  assert.deepEqual(taken(), ['3', '4', '5'], 'then all in order');
+  send('input', 3); send('input', 4); send('input', 5);
+  assert.deepEqual(taken(), []);
+  // A new path: 6 went down with the old one, 7 came as a copy, 9 on the new one's ordered channel.
+  send('pointer', 7); send('input', 9); send('input', 10);
+  assert.deepEqual(taken(), ['7', '9', '10']);
+  assert.equal(s.inputEarly.size, 0);
+  // Checked as ever, and no way around the checks.
+  send('pointer', 11, { t: 'eval', s: 'x' }); send('input', 11, { t: 'txt', s: 'late' });
+  assert.deepEqual([taken(), s.stats.inputRejected], [[], 1]);
+  s._onInput(JSON.stringify({ t: 'txt', s: 'x' }), 'pointer');
+  s._onInput(JSON.stringify({ t: 'txt', s: 'x', q: -1 }), 'pointer');
+  assert.deepEqual([taken(), s.stats.inputRejected], [[], 3], 'unnumbered, only moves come that way');
+  for (let q = 100; q < 300; q++) send('pointer', q);
+  assert.equal(s.inputEarly.size, 64, 'no more than so many are kept');
+  s.guest = true; send('input', 400);
+  assert.deepEqual(taken(), [], 'someone who only watches types nothing');
+});

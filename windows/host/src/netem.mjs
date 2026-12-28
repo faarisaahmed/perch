@@ -26,9 +26,11 @@
 //   dipEvery=15000
 //   dipAt=15000
 //   blinkLoss=1  the share of packets lost during a blink (0..1): 0.2 every few seconds is Wi-Fi's bursts of loss.
+//   back=0.02    the share of packets from the viewer lost at random (keys, clicks, what it reports), and
+//   backDelay=20 their one-way delay in ms. (All the rest is for what goes to the viewer.)
 export function parseNetem(spec) {
   if (!spec) return null;
-  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, wander: 0, wanderEvery: 2000, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0, blinkLoss: 1, dip: 0, dipFor: 4000, dipEvery: 15000, dipAt: 15000 };
+  const o = { rate: 0, queue: 250, delay: 0, jitter: 0, loss: 0, wander: 0, wanderEvery: 2000, stall: 0, stallEvery: 400, blink: 0, blinkAt: 10000, blinkEvery: 0, blinkLoss: 1, dip: 0, dipFor: 4000, dipEvery: 15000, dipAt: 15000, back: 0, backDelay: 0 };
   for (const part of String(spec).split(',')) {
     const [k, v] = part.split('=').map(s => s.trim());
     if (!k) continue;

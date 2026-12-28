@@ -22,6 +22,7 @@ const ANSWER_TIMEOUT_MS = 15000; // offer sent, no answer yet
 
 export const MAX_CONTROL_BYTES = 64 * 1024;
 export const MAX_INPUT_BYTES = 4096;
+const MAX_EARLY = 64; // input messages kept for one still missing (_numbered)
 export const MAX_CLIP_CHARS = 30000; // clipboard text, either way (the app has the same limit)
 // Clipboard images go in pieces of CLIP_PART_CHARS base64 characters, each in its own control message, followed by the
 // clip-set or clip that names them. At most MAX_CLIP_IMAGE bytes (the app has the same limit).
@@ -108,6 +109,8 @@ export class Session {
     this.controlRate = new RateLimiter(CONTROL_RATE);
     this.clipPartRate = new RateLimiter(CLIP_PART_RATE);
     this.inputRate = new RateLimiter(INPUT_RATE);
+    this.inputDone = 0; // the last numbered input message acted on, see _numbered
+    this.inputEarly = new Map(); // number -> message: copies that came before one still missing
     this.pointerRate = new RateLimiter(POINTER_RATE);
     this.micRate = new RateLimiter({ rate: 120, burst: 120 });
     this.stats = { inputDroppedBeforeSignIn: 0, inputForwarded: 0, inputRejected: 0 };
@@ -1029,10 +1032,31 @@ export class Session {
     if (!(channel === 'pointer' ? this.pointerRate : this.inputRate).take()) { this.stats.inputRejected++; return; }
     let msg;
     try { msg = JSON.parse(data); } catch { this.stats.inputRejected++; return; }
+    if (Number.isSafeInteger(msg?.q) && msg.q > 0) this._numbered(msg, channel);
+    else this._takeInput(msg, channel);
+  }
+
+  _takeInput(msg, channel) {
     const clean = validateInput(msg, channel);
     if (!clean) { this.stats.inputRejected++; return; }
     this.lastInputAt = this.now();
     if (this.hub.input(this, clean)) this.stats.inputForwarded++;
+  }
+
+  // Keys, clicks and scrolling come twice (caps "twice"): on the input channel, which sends a lost packet again and keeps the
+  // order, and a moment later on the pointer channel, which does neither. With 3% of packets lost a key took 160-450 ms instead
+  // of 26, and the one after it as long (latency.bench.mjs, PERCH_BENCH_KEYS, back=0.03, December 2026). Whichever comes first
+  // counts, always in order. What the input channel brings settles it: something still missing then went down with an old path.
+  _numbered(msg, channel) {
+    if (msg.q <= this.inputDone) return;
+    const early = this.inputEarly;
+    if (channel === 'pointer' && msg.q !== this.inputDone + 1) { if (early.size < MAX_EARLY) early.set(msg.q, msg); return; }
+    for (const q of [...early.keys()].filter(q => q < msg.q).sort((a, b) => a - b)) { this._takeInput(early.get(q), 'input'); early.delete(q); }
+    for (let m = msg; m; m = early.get(this.inputDone + 1)) {
+      early.delete(m.q);
+      this.inputDone = m.q;
+      this._takeInput(m, 'input');
+    }
   }
 
   // `extra`: fields sent only when they change (the list of displays and which one is shown).

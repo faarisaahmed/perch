@@ -993,7 +993,7 @@ export class Controller {
   relayIceServers() { return this.relay.iceServers(); }
 
   // Offered to viewers: one-tap sign-in needs the PC's fixed DTLS certificate.
-  get caps() { return [...(this.store.dtlsKeys ? ['quick'] : []), 'fps60', 'view', 'window', 'mic', 'textfocus', 'clipboard', 'clipimg', 'levels', ...(this.curtainAvailable ? ['hide'] : []), 'ack', 'pinch', 'pointer']; }
+  get caps() { return [...(this.store.dtlsKeys ? ['quick'] : []), 'fps60', 'view', 'window', 'mic', 'textfocus', 'twice', 'clipboard', 'clipimg', 'levels', ...(this.curtainAvailable ? ['hide'] : []), 'ack', 'pinch', 'pointer']; }
 
   // The two sound levels as viewers and the app see them; `speakers` is only offered where the app can tap the sound.
   levels() {

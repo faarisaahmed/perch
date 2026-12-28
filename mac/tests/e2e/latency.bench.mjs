@@ -415,6 +415,24 @@ async function measurePageCpu(page, secs = 10) {
     top: [...self].sort((x, y) => y[1] - x[1]).slice(0, 12).map(([k, v]) => `${(v / total * 100).toFixed(2)}% ${k}`) };
 }
 
+// PERCH_BENCH_KEYS=<n>: so many keys typed, one each 130 ms and down for 50, and after each tenth a rest of a second: from the page's
+// key event to the Mac. With PERCH_TEST_NETEM back=0.02: what a lost packet does to typing.
+async function measureKeys(page, n) {
+  await page.eval(`(() => { window.__keyAt = []; for (const k of ['keydown', 'keyup']) addEventListener(k, () => window.__keyAt.push(Date.now()), { capture: true }); })()`);
+  const from = Date.now(), key = { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 };
+  for (let i = 0; i < n; i++) {
+    await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
+    await sleep(50);
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+    await sleep(i % 10 === 9 ? 1000 : 80);
+  }
+  await sleep(2500);
+  const r = await api('test/input-echo'), echoes = (r.result ?? r).filter(e => e.t === 'k' && e.at >= from), at = await page.eval('window.__keyAt');
+  if (echoes.length !== at.length) return console.log(`keys      ${at.length} in the page, ${echoes.length} at the Mac`);
+  const ms = echoes.map((e, i) => e.at - at[i]), up = [...ms].sort((x, y) => x - y);
+  console.log(`keys      page to the Mac, median/p90/p95/p99 ${[0.5, 0.9, 0.95, 0.99].map(p => pct(up, p)).join('/')} ms, worst ${up.at(-1)}, over 100 ms ${ms.filter(x => x > 100).length} of ${ms.length}: ${JSON.stringify(ms.map((x, i) => [i, x]).filter(x => x[1] > 100))}`);
+}
+
 // PERCH_BENCH_MOVES=<n>: so many moves (default 40), and how long each took to reach the page (Chrome's own share).
 async function measureInput(page, n = Number(process.env.PERCH_BENCH_MOVES) || 40) {
   const box = await page.eval(`(() => { const r = document.getElementById('surface').getBoundingClientRect(); return { x: r.left + r.width / 4, y: r.top + r.height / 2 }; })()`);
@@ -601,6 +619,7 @@ try {
     for (const line of perch.log.split('\n')) if (/ bitrate \d+ kbit\/s| capture changed|pretend link/.test(line)) console.log('  host: ' + line.replace(/^.*?(INFO|DEBUG)\s+/, '').slice(0, 160));
   }
   if (process.env.PERCH_BENCH_LOG) writeFileSync(process.env.PERCH_BENCH_LOG, perch.log);
+  if (process.env.PERCH_BENCH_KEYS) await measureKeys(page, Number(process.env.PERCH_BENCH_KEYS));
   if (!process.env.PERCH_BENCH_NO_INPUT) {
     const d = await measureInput(page);
     console.log(d ? `input     mouse move to the Mac: ${pct(d, 0.5)} ms median, ${pct(d, 0.95)} p95, ${d.at(-1)} worst (${d.length} moves)`
