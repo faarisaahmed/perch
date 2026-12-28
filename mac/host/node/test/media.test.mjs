@@ -2061,10 +2061,12 @@ function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, s
 
 // A session under way at 30 pictures a second and `kbps`, over a link of 20 Mbit/s that from the third second on carries `dip` for
 // `forMs` (0: nothing at all). `mute`: the page stops answering then.
-function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room = 0 }) {
+function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room = 0, buffer = 1500, reports = false }) {
   tm.mock.timers.enable({ apis: ['setTimeout'] });
   let t = 1000, free = 0, lost = 0, told = 6000;
-  const backs = [], late = [], says = [], start = 4000, end = start + forMs;
+  const backs = [], late = [], says = [], wholes = [], sentAt = [], start = 4000, end = start + forMs;
+  let whole = false;
+  const video = fakeSender(1111);
   // When `bytes` more are through the link, going in now.
   const through = bytes => {
     let at = Math.max(free, t), bits = bytes * 8;
@@ -2074,10 +2076,12 @@ function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room 
       bits -= rate * (edge - at); at = edge;
     }
   };
-  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, onBitrate: k => { told = k; says.push([t - start, k]); },
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t, onBitrate: k => { told = k; says.push([t - start, k]); },
+    onKeyframe: () => { if (t >= start) { whole = true; wholes.push([t - start, m.bitrate.target, Math.round(free - t)]); } },
     echo: n => { free = through(60); if (!mute || t < start) backs.push({ n, at: free + 60 }); } });
   m._sendVideoPacket = p => {
-    if (free - t > 1500) { lost++; return; }
+    if (t >= start) sentAt.push(t - start);
+    if (free - t > buffer) { lost++; return; }
     free = through(p.payload.length); m.recent.push([t, p.payload.length]); m.recentBytes += p.payload.length; m.sentBytes += p.payload.length;
     late.push([t - start, free + 30 - t]);
   };
@@ -2088,9 +2092,11 @@ function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room 
     m.start();
     m.opening = null; m.opened = true;
     for (; t < 10_000; t++) {
-      if (t % 33 === 0) {
+      if (reports && t % 1000 === 500 && free < t) video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence: 65536 + m.vseq, packetsLost: 0, fractionLost: 0 }] });
+      if (t % 33 === 0 && !m.watch.eased?.held) { // (as pushVideo does)
         const size = Math.round(Math.min(kbps, told) * 33 / 8), n = Math.ceil(size / 1000);
-        m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(Math.round(size / n)) })), bytes: size, keyframe: t < 1034 });
+        m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(Math.round(size / n)) })), bytes: size, keyframe: t < 1034 || whole });
+        whole = false;
       }
       if (room && t === 2000) Object.assign(m.bitrate, { ceiling: room, ceilingAt: t });
       if (t % 5 === 0) m.pacer._tick();
@@ -2098,7 +2104,7 @@ function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room 
       tm.mock.timers.tick(1);
     }
   } finally { globalThis.setInterval = every; }
-  const r = { lost, worst: Math.max(...late.filter(l => l[0] > -500).map(l => l[1])), says: says.filter(s => s[0] > 0), target: m.bitrate.target, eased: m.watch.eased, told };
+  const r = { lost, worst: Math.max(...late.filter(l => l[0] > -500).map(l => l[1])), says: says.filter(s => s[0] > 0), target: m.bitrate.target, eased: m.watch.eased, told, wholes, quiet: Math.max(0, ...sentAt.map((x, i) => x - (sentAt[i - 1] ?? x))) };
   m.pacer.timer = null; m.stop(); tm.mock.timers.reset();
   return r;
 }
@@ -2108,7 +2114,8 @@ test('a link that suddenly carries much less: noticed by echoes before its buffe
   assert.equal(r.lost, 0);
   assert.ok(r.worst < 1300, `the latest picture: ${Math.round(r.worst)} ms`);
   assert.ok(r.says[0][0] < 500 && r.says[0][1] < 1000, `eased at once: ${JSON.stringify(r.says[0])}`);
-  assert.ok(r.says.some(x => x[1] === 150), 'and next to nothing while what waits in the link gets through');
+  assert.ok(r.quiet > 300, `and nothing while what waits in the link gets through: ${r.quiet} ms`);
+  assert.ok(r.wholes.length === 1 && r.wholes[0][2] <= 0, `then one whole picture: ${JSON.stringify(r.wholes)}`);
   assert.ok(r.target > 400 && r.target < 700, `then what the link carries: ${r.target}`);
   assert.deepEqual([r.eased, r.told], [null, r.target], 'and the encoder is told it');
 });
@@ -2124,7 +2131,23 @@ test('a link that stands still for a moment, a quiet screen, a page that stops a
   assert.ok(watched(t, { dip: 0, forMs: 450, room: 1000 }).says.length, 'one it has outgrown says nothing');
   const mute = watched(t, { mute: true });
   assert.deepEqual([mute.target, mute.told, mute.eased], [6000, 6000, null], 'back to what it was after a while');
-  assert.ok(mute.says.length === 3 && mute.says[2][0] < 5000, `once, not over and over: ${JSON.stringify(mute.says)}`);
+  assert.ok(mute.says.length === 2 && mute.says[1][0] < 3500, `once, not over and over: ${JSON.stringify(mute.says)}`);
+});
+
+test('a link that falls to an eighth: nothing more goes into its full buffer, and a whole picture as soon as that is empty', t => {
+  const r = watched(t, { dip: 1000, forMs: 3000, kbps: 6000, buffer: 1200 });
+  assert.equal(r.wholes.length, 1, JSON.stringify(r.wholes));
+  const [at, kbps, waiting] = r.wholes[0];
+  assert.ok(at < 2300 && waiting <= 0, `a whole picture after ${at} ms, ${waiting} ms waiting in the link`);
+  assert.ok(kbps > 600 && kbps <= 1000 && r.target === kbps, `at what the link carries: ${kbps}`);
+  assert.ok(r.lost < 200, `${r.lost} packets lost`);
+  assert.ok(r.quiet > 800, `nothing sent for ${r.quiet} ms`);
+});
+
+test('a page that stops answering on a good link: the picture is back with the browser\'s next report', t => {
+  const r = watched(t, { mute: true, reports: true });
+  assert.deepEqual([r.wholes.length, r.lost, r.target, r.eased], [1, 0, 6000, null], 'once, not at each report');
+  assert.ok(r.wholes[0][0] <= 1500 && r.quiet < 1100, JSON.stringify([r.wholes, r.quiet]));
 });
 
 // What a session has come to on a link that died under it.

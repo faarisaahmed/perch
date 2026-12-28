@@ -1486,16 +1486,25 @@ export function rttOf(report, ntp = ntpNow()) {
 // goes behind a picture every WATCH_EVERY_MS. One WATCH_LATE_MS late already, not yet back (and the
 // time a picture just sent takes at the target's speed): the encoder gives EASE_SHARE of what goes out, at once, and a second
 // echo goes. The time between the two coming back is the link's for what was sent between them: slower than what goes out,
-// that is the cut, and EASE_KBPS until the link is empty (or once the first is EASE_MORE_MS later still); else it only stood still for a moment, and all goes on as before.
-// (EASE_KBPS from the first: on a steady 3 Mbit/s link, where one big picture takes 200 ms, 1.3 s stood still instead of 0.2.
-// And VideoToolbox, told so little, throws pictures away for another 0.53 s once it may give more again. With 35% and EASE_KBPS
-// after 150 ms, each half second a link stood still was two freezes: 22 in 45 s, 10.7 s. A fifth at once, and EASE_KBPS only
-// after 500 ms, leaves no such debt: 26 December 2026.)
+// that is the cut, and nothing more until the link is empty (EASE_HOLD_MS); else it only stood still for a moment, and all goes on as before.
+// (Only 150 kbit/s from the first: on a steady 3 Mbit/s link, where one big picture takes 200 ms, 1.3 s stood still instead of 0.2.
+// And VideoToolbox, told so little, throws pictures away for another 0.53 s once it may give more again. With 35% and 150 kbit/s
+// after 150 ms, each half second a link stood still was two freezes: 22 in 45 s, 10.7 s. A fifth at once leaves no such debt:
+// 26 December 2026.)
 const TOOK_KEPT_MS = 30_000; // (the page reports every 20 s: gapsAround)
 const AFRESH_ECHO = 3_000_000;
 const WATCH_ECHO = 2_000_000, WATCH_EVERY_MS = 150, WATCH_LATE_MS = 250, WATCH_STILL_MS = 150, WATCH_BASE_MS = 20_000, WATCH_KNOWN = 5, WATCH_KNOWN_OVER = 1.25;
 const WATCH_BUSY_KBPS = 400; // sending less than this, a late echo is not our doing
-const EASE_SHARE = 0.2, EASE_KBPS = 150, EASE_MORE_MS = 500, EASE_MOST_MS = 4000, EASED_MS = 80;
+const EASE_SHARE = 0.2, EASE_KBPS = 150, EASE_MOST_MS = 4000; // (EASE_KBPS: never less)
+// Nothing back EASE_HOLD_MS after that either: the buffer is full, and what goes in now is lost, or waits behind pictures with
+// pieces missing. Nothing more is sent, but for an echo; when that is back the link is empty, and a whole picture goes at what
+// it was found to carry. Before, on a link falling from 8 to 1 Mbit/s for 3 s, 90-150 KB more went in, the whole picture came
+// only once the page asked, 2.5 s in, and VideoToolbox, told 150 kbit/s after 500 ms, gave next to nothing for 2 s after that: 1.9
+// to 4.7 s stood still each time (each packet traced, 28 December 2026). The same at once where the two echoes say it carries less:
+// told 150 until the link was empty, VideoToolbox left 2.5 s without a picture on one falling from 20 to 2.
+// (The echo lost, or a page too busy to answer: the browser's own report that the last packet is there says it too. Neither:
+// HOLD_MOST_MS.)
+const EASE_HOLD_MS = 250, HOLD_MOST_MS = 2500;
 
 // After a weak spell of 6 s a home network of 20 Mbit/s was held at what it had carried last, 120 to 450 kbit/s, and climbed from
 // there by a seventh each 1.5 s, or 3% past the limit found: a picture 640 wide at 8 to 30 a second for the next 25 s
@@ -1588,6 +1597,7 @@ export class MediaSender {
     this.totals = { videoPackets: 0, videoFrames: 0, encoded: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
     this.asked = { t: now(), n: 0, sent: 0 }; // see _judgeAsked
     this.recentResendBytes = 0;
+    this.missingBytes = 0; // of video packets asked for again, ever
     // werift sends a packet again each time it is asked for, however often and however full the link: they all go through
     // _resend instead. (Its handler does nothing else with these requests that is used here.)
     const handle = video?.handleRtcpPacket;
@@ -1903,22 +1913,50 @@ export class MediaSender {
     if (!this.enabled || !w.out.size || w.eased || sent < WATCH_BUSY_KBPS) return;
     w.eased = { t, first: null, cut: false, sent, allow: this._watchAllow(), kbps: Math.max(EASE_KBPS, Math.round(sent * EASE_SHARE)) };
     const z = w.eased;
-    const more = setTimeout(() => { if (w.eased === z && !z.first) { z.kbps = EASE_KBPS; this.encodeAt(this.bitrate.target); } }, EASE_MORE_MS);
-    more.unref?.();
-    w.timer = setTimeout(() => {
-      if (!w.eased.first) w.rtts = []; // nothing came back at all: not again before the page answers as it did
-      w.out.clear();
-      this._watchOver();
-    }, EASE_MOST_MS);
-    w.timer.unref?.();
+    const hold = setTimeout(() => { if (w.eased === z && !z.first && this.enabled) this._hold(); }, EASE_HOLD_MS);
+    hold.unref?.();
+    this._watchMost(EASE_MOST_MS);
     this.encodeAt(this.bitrate.target);
     this._watchAsk(t);
   }
 
+  _watchMost(ms) {
+    const w = this.watch;
+    clearTimeout(w.timer);
+    w.timer = setTimeout(() => this._watchGiveUp(), ms);
+    w.timer.unref?.();
+  }
+
+  _watchGiveUp() {
+    const w = this.watch;
+    if (!w.eased.first) w.rtts = []; // nothing came back at all: not again before the page answers as it did
+    w.out.clear();
+    this._watchOver();
+  }
+
   _watchOver() {
+    const held = this.watch.eased?.held;
     clearTimeout(this.watch.timer);
     this.watch.eased = null;
     this.encodeAt(this.bitrate.target);
+    if (!held) return;
+    // (What was lost before is not lost to the new rate.)
+    this.answered = { t: this.now(), seq: this.vseq };
+    this.asked = { t: this.now(), n: 0, sent: this.totals.videoPackets };
+    clearTimeout(this.keyframeTimer);
+    this.keyframeTimer = null;
+    this._keyframeNow('the link is clear again');
+  }
+
+  // See EASE_HOLD_MS.
+  _hold() {
+    const w = this.watch;
+    this.pacer.clear();
+    this.waitingForKeyframe = true;
+    this._watchAsk(this.now());
+    w.eased.held = WATCH_ECHO + w.n;
+    w.eased.last = this.vseq;
+    this._watchMost(HOLD_MOST_MS);
   }
 
   // Around a freeze the page noticed so long ago (it looks once a second): the longest gap between pictures coming from the
@@ -1949,16 +1987,17 @@ export class MediaSender {
     while (w.rtts.length > WATCH_KNOWN && t - w.rtts[0][0] > WATCH_BASE_MS) w.rtts.shift();
     if (!w.eased) { clearTimeout(w.timer); return; }
     const z = w.eased, late = rtt - this._watchBase();
-    if (!z.first) { z.first = { t, bytes: e.bytes }; if (!w.out.size) this._watchAsk(t); return; }
+    if (!z.first) { z.first = { t, bytes: e.bytes, missing: this.missingBytes }; if (!w.out.size) this._watchAsk(t); return; }
     if (!z.judged) {
       z.judged = true;
-      const bytes = e.bytes - z.first.bytes, kbps = bytes * 8 / Math.max(1, t - z.first.t);
+      // (Less what the browser asked for again meanwhile: 1 Mbit/s was read as 1.3 to 1.9 with what its buffer had no room for.)
+      const bytes = e.bytes - z.first.bytes, kbps = Math.max(0, bytes - (this.missingBytes - z.first.missing)) * 8 / Math.max(1, t - z.first.t);
       z.cut = bytes >= PROOF_BYTES && late >= WATCH_STILL_MS && kbps < z.sent && this.bitrate.noteDip(kbps, late);
-      if (z.cut) { z.kbps = EASE_KBPS; this.encodeAt(this.bitrate.target); }
+      if (z.cut && !z.held) this._hold();
       this.log?.info(`an echo ${Math.round(z.first.t - z.t + z.allow)} ms late: ${z.cut ? `the link carries ${Math.round(kbps)} kbit/s now` : 'a moment without the link'}`);
     }
-    if (!z.cut || late < EASED_MS) this._watchOver();
-    else if (!w.out.size) this._watchAsk(t);
+    if (z.held) { if (n === z.held) this._watchOver(); }
+    else this._watchOver();
   }
 
   noteEcho(n) {
@@ -2090,6 +2129,7 @@ export class MediaSender {
   // wait another 1.1 s, at every start (each picture traced on Windows, 24 December 2026). It asks again if that one didn't help.
   askKeyframe(why, stuck = false) {
     const t = this.now();
+    if (this.watch.eased?.held) return false; // (one goes as soon as the link is clear: _watchOver)
     if (stuck && this._refused(t)) {
       this.refusedAt = t;
       this.stuck = true;
@@ -2142,6 +2182,7 @@ export class MediaSender {
     if (!this.enabled) return;
     this.totals.encoded++;
     this.cameGaps.note(this.now());
+    if (this.watch.eased?.held) return;
     if (this.waitingForKeyframe) {
       // Frames before the first keyframe (or after a drop) can't be decoded; skip them and ask again.
       if (!keyframe) { this.askKeyframe('waiting for a keyframe'); return; }
@@ -2266,7 +2307,8 @@ export class MediaSender {
             rtt = this.video.rtt;
           }
           this._noteReceived(r);
-          const fractionLost = this._lossOver(r);
+          if (this.watch.eased?.held && Number.isFinite(r.highestSequence) && ((r.highestSequence - this.watch.eased.last) & 0xffff) < 0x8000) this._watchGiveUp();
+          const fractionLost = this.watch.eased?.held ? null : this._lossOver(r);
           this._judgeAsked();
           if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt });
           else this.bitrate.noteRtt(rtt);
@@ -2293,6 +2335,7 @@ export class MediaSender {
       if (!h || h.asked || h.pkt.header.sequenceNumber !== seq) continue;
       h.asked = true;
       this.asked.n++;
+      this.missingBytes += h.pkt.payload.length;
       const q = this.firsts;
       if (!q) continue;
       q.missed++;
