@@ -584,6 +584,16 @@ enum SelfTest {
         check("input: a pinch begins, changes and ends", e.map(\.kind) == [.magnify(0, .began), .magnify(0.1, .changed), .magnify(0.05, .changed), .magnify(0, .ended)], "\(e)")
         check("input: nothing to end without a pinch", p.plan(["t": "z", "dz": 0, "end": true, "x": 0.3, "y": 0.3]).isEmpty)
         _ = p.plan(["t": "z", "dz": 0.1, "x": 0.3, "y": 0.3])
+        let quitKeys = InputPlanner(bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+        func asksToQuit(_ code: String, _ m: Int, down: Bool = true) -> Bool {
+            quitKeys.plan(["t": "k", "c": code, "k": code, "d": down, "m": m]).contains(where: \.isForceQuit)
+        }
+        let quits = [asksToQuit("MetaLeft", 8), asksToQuit("AltLeft", 12), asksToQuit("Escape", 12), asksToQuit("Escape", 12), asksToQuit("Escape", 12, down: false)]
+        check("input: ⌘⌥Esc asks for the Force Quit window once, however long it is held", quits == [false, false, true, false, false], "\(quits)")
+        check("input: Esc, ⌘Esc and ⌘⌥⇧Esc don't", ![0, 8, 13].contains { m in
+            let q = InputPlanner(bounds: .zero)
+            return q.plan(["t": "k", "c": "Escape", "k": "Escape", "d": true, "m": m]).contains(where: \.isForceQuit)
+        })
         check("input: rel ends a pinch", p.releaseAll().map(\.kind) == [.magnify(0, .ended)] && !p.isHoldingAnything)
         let magnify = InputPoster().events(for: PlannedEvent(.magnify(0.125, .changed), point: CGPoint(x: 580, y: 320))).first.flatMap { NSEvent(cgEvent: $0) }
         check("input: macOS takes it for a trackpad's pinch", magnify?.type == .magnify && magnify?.phase == .changed && abs((magnify?.magnification ?? 0) - 0.125) < 0.001, "\(String(describing: magnify))")

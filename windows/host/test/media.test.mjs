@@ -2466,6 +2466,39 @@ test('a first session on a slow link: what was lost before its first cut is not 
   m.stop();
 });
 
+// A minute of a busy screen on a link of `link` kbit/s, straight to the viewer, its buffer 250 ms long, read off the first
+// pictures as `kbps`: for how long the buffer was full (s), and when the preset's bitrate was reached (s, 0: never).
+function minuteAfterReading(kbps, link) {
+  let t = 10_000, queue = 0, full = 0, preset = 0;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, floor: 120, sentKbps: () => b.target, receivedKbps: () => Math.min(b.target, link) });
+  assert.ok(b.noteMeasured(kbps));
+  const targets = [];
+  for (let i = 1; i <= 600; i++) {
+    t += 100;
+    queue = Math.max(0, queue + 100 * (b.target / link - 1));
+    const lost = queue > 250 ? 1 - link / b.target : 0;
+    if (lost) { full += 0.1; queue = 250; }
+    if (!preset && b.target >= P.balanced.kbps) preset = i / 10;
+    if (i % 10) continue;
+    if (lost) b.onRemb(link * 850);
+    b.onReport({ fractionLost: lost, rtt: (70 + queue) / 1000 });
+    if (b.target !== targets.at(-1)) targets.push(b.target);
+  }
+  return { full, preset, target: b.target, targets };
+}
+
+test('bitrate: once the first pictures\' reading no longer counts, the climb goes past it gently, and the link found there again is held to', () => {
+  for (const link of [950, 1430, 1900, 2850]) {
+    for (const read of [0.92, 0.97, 1.05]) {
+      const r = minuteAfterReading(link * read, link), told = `${link} read as ${Math.round(link * read)}: ${JSON.stringify(r)}`;
+      assert.equal(r.full, 0, `its buffer never fills: ${told}`);
+      assert.ok(r.target > link * 0.7 && r.target < link, `and the link is used: ${told}`);
+    }
+  }
+  const wrong = minuteAfterReading(1400, 50_000);
+  assert.ok(wrong.preset > 0 && wrong.preset < 30, `a hiccup read as a slow link doesn't last: ${JSON.stringify(wrong)}`);
+});
+
 test('a first reading of a poor link is climbed past again; one of a better link is held to', () => {
   const after = (start, kbps, link) => {
     let t = 10_000;

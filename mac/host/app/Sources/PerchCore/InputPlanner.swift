@@ -80,6 +80,13 @@ public struct PlannedEvent: Equatable {
     ]
     static func systemKeyName(_ k: Int32) -> String? { systemKeys.first(where: { $0.value == k })?.key }
 
+    /// ⌘⌥Esc going down (not its repeats, nor with ⇧ or ⌃): the Mac's Force Quit window, which the app opens itself.
+    public var isForceQuit: Bool {
+        guard case .keyDown(0x35, autorepeat: false) = kind else { return false }
+        let all = EventFlags.command | EventFlags.option | EventFlags.shift | EventFlags.control
+        return flags & all == EventFlags.command | EventFlags.option
+    }
+
     /// How --echo-input reports the event, so tests can check exactly what would have been posted.
     public var json: [String: Any] {
         let x = (Double(point.x) * 100).rounded() / 100, y = (Double(point.y) * 100).rounded() / 100

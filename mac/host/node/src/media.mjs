@@ -194,7 +194,7 @@ export const STALL_MS = 450;
 // was sent in one. Below CARRIES of it, it is the link, cut for in full. (Except the first time: nothing is known yet.)
 const CARRIES_OVER_MS = 10000;
 const CARRIES = 0.6;
-const EARLY_CEILING_MS = 10000; // see _knowsCeiling
+const EARLY_CEILING_MS = 10000, EARLY_STEP = 1.1, EARLY_OVER = 1.15; // see _knowsCeiling, _pastEarly
 const PROVEN_USE = 0.85, PROVEN_BACK_MS = 15000; // see _spared, _takeBack
 const GOT_ALL = 0.9; // of what is due, acked: the link kept none of it back (_gotThrough)
 // The first time, it shows soon after: what waited behind a stall arrives all at once. Still queueing SOFT_CHECK_MS after a
@@ -361,6 +361,14 @@ export class BitrateController {
   _knowsCeiling(t) {
     if (this.ceilingAt === this.earlyAt && !this.ceilingGuessed && t - this.ceilingAt > EARLY_CEILING_MS && !this._appLimited()) return false;
     return this.ceiling > 0 && t - this.ceilingAt < this.ceilingFor;
+  }
+
+  // That reading, once it no longer counts: right more often than not, so the climb goes through where it was in small steps,
+  // and the link running out there is it found again. At 25% a second every session on a link of 1 to 3 Mbit/s went well past
+  // it ten seconds in (834, 1140, 1425 kbit/s for a reading of 925), and the picture stood still for 0.7 to 1.6 s
+  // (tests/e2e/latency.bench.mjs, PERCH_BENCH_START=60, 27 December 2026). Not over the relay, whose acks tell in time.
+  _pastEarly(t) {
+    return !this.ceilingMeasured && this.ceiling > 0 && this.ceilingAt === this.earlyAt && t - this.ceilingAt < this.ceilingFor && !this._knowsCeiling(t);
   }
 
   // What this link carried when it last ran out, as the viewer remembers it from its last session (its first 'view'
@@ -581,7 +589,7 @@ export class BitrateController {
     const sent = this.sentKbps(), got = this._gotThrough();
     // A still screen's trickle says nothing about where the link runs out (see _stillScreen): nothing learned.
     if (this._stillScreen()) { this.lastDecrease = t; this._set(kbps); return; }
-    const before = this._knowsCeiling(t) && !this.ceilingHinted && !this.ceilingWifi ? this.ceiling : 0;
+    const before = (this._knowsCeiling(t) || this._pastEarly(t)) && !this.ceilingHinted && !this.ceilingWifi ? this.ceiling : 0;
     // Wi-Fi losing a burst with the link's ceiling found twice: the target comes down, and what is known about the link
     // stays. Remembered in its place, the burst wiped the ceiling found, and the next time the link filled was a first
     // time again: a sawtooth past it every 7 s, as if never found. (One found only once is let go of as before: kept,
@@ -963,6 +971,9 @@ export class BitrateController {
         next = this.target < Math.round(this.ceiling * 0.85) ? Math.min(next, this.ceiling * 0.85)
           : Math.min(next, this.target * (this.ceilingHinted || this.ceilingGuessed ? 1.15 : 1.03));
       }
+    }
+    else if (this._pastEarly(t) && this.target < this.ceiling * EARLY_OVER) {
+      next = Math.min(next, Math.max(this.target * EARLY_STEP, this.ceiling * 0.85));
     }
     if (this.unsure) next = Math.min(next, Math.max(this.target, this.ceiling * UNSURE_OVER));
     // The browser's estimate is a ceiling only while we are really using the link and something backs it up (onRemb).

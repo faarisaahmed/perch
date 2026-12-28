@@ -129,6 +129,7 @@ final class InputHandler: @unchecked Sendable {
         }
         warnedNoPermission = false
         poster.post(plan)
+        if plan.contains(where: \.isForceQuit) { ForceQuit.open() }
     }
 
     func bounds() -> CGRect {
