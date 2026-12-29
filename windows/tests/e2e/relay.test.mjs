@@ -123,7 +123,14 @@ async function assertPlaying(page) {
   assert.ok(await page.eval(`document.getElementById('video').currentTime`) > t0, 'the picture is moving');
   assert.equal(await page.eval(`document.getElementById('video').srcObject.getAudioTracks().length`), 1, 'sound track');
   // The sound really arrives and is decoded, not just a silent track.
-  await page.waitFor(`window.__roost.conn?.media?.stats.audio > 20`, { timeoutMs: 10000, what: 'sound packets over the relay' });
+  const sound = n => page.waitFor(`window.__roost.conn?.media?.stats.audio > ${n}`, { timeoutMs: 10000, what: 'sound packets over the relay' }).catch(async e => {
+    const how = await page.eval(`(() => { const m = window.__roost.conn?.media, a = m?.audio; return JSON.stringify({ stats: m?.stats, sound: !!a, decoder: a?.decoder?.state, opus: !!a?.opus, starting: a?.starting, context: a?.ac?.state }); })()`);
+    throw new Error(`${e.message}: ${how}`);
+  });
+  await sound(20);
+  // ... and goes on when the browser takes the decoder away.
+  const had = await page.eval(`(() => { const m = window.__roost.conn.media; m.audio.decoder?.close(); return m.stats.audio; })()`);
+  await sound(had + 20);
 }
 
 async function assertInputReachesMac(page) {

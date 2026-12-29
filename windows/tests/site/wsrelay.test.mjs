@@ -344,6 +344,47 @@ test('relay sound: after a stall it catches up instead of staying late, with no 
   }
 });
 
+test('relay sound: a decoder that stopped is started again, and one that could not be had is asked for again', async () => {
+  const { RelayMedia } = await import('../../site/js/ui/relaymedia.js');
+  const had = globalThis.AudioDecoder, hadChunk = globalThis.EncodedAudioChunk, made = [];
+  let supported = async () => { throw new Error('not now'); };
+  globalThis.EncodedAudioChunk = class {};
+  globalThis.AudioDecoder = class {
+    static isConfigSupported() { return supported(); }
+    constructor({ error }) { this.state = 'unconfigured'; this.error = error; this.n = 0; made.push(this); }
+    configure() { this.state = 'configured'; }
+    decode() { if (this.state === 'closed') throw new Error('closed'); this.n++; }
+    stop() { this.state = 'closed'; this.error(new Error('taken back')); }
+  };
+  const now = performance.now;
+  let t = 0;
+  performance.now = () => t;
+  try {
+    const said = [], m = Object.create(RelayMedia.prototype);
+    Object.assign(m, { log: s => said.push(s), stats: { audio: 0 }, audio: { decoder: null, opus: null } });
+    m._startDecoder = ((real, first) => function () { if (first) { first = false; return Promise.reject(new Error('no network')); } return real.call(this); })(m._startDecoder, true);
+    supported = async () => ({ supported: true });
+    const packet = async (n = 1) => { for (let i = 0; i < n; i++) { m.audioPackets([{ ptsUs: 0, data: new Uint8Array(1) }]); await new Promise(r => setImmediate(r)); } };
+    m._soundDecoder();
+    await packet(3);
+    assert.equal(made.length, 0, 'not to be had');
+    t += 1000;
+    await packet(4);
+    assert.deepEqual([made.length, m.stats.audio], [1, 3], 'a second later it is, and plays');
+    t += 5000;
+    made[0].stop();
+    await packet(4);
+    assert.deepEqual([made.length, made[1].n, m.stats.audio], [2, 3, 6], 'stopped: another one at once');
+    made[1].stop();
+    await packet(4);
+    assert.equal(made.length, 2, 'not over and over');
+    t += 1000;
+    await packet(2);
+    assert.deepEqual([made.length, made[2].n], [3, 1]);
+    assert.deepEqual(said, ['relay sound unavailable: no network', 'relay sound: taken back', 'relay sound: taken back']);
+  } finally { performance.now = now; globalThis.AudioDecoder = had; globalThis.EncodedAudioChunk = hadChunk; }
+});
+
 test('relay sound: an even stream is played as it came, and one that keeps arriving unevenly keeps its cushion', async () => {
   const tone = k => 0.3 * Math.sin(2 * Math.PI * 220 * k / 48000);
   const even = await playSound(stall(0, 0), tone);

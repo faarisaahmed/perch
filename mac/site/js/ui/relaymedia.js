@@ -43,6 +43,7 @@ const AUDIO_MOST_SPARE_S = 0.15;
 const AUDIO_OFTEN_SPARE_S = 0.25, OFTEN = 4;
 const AUDIO_LEARN_S = 60;
 const AUDIO_PAUSE_S = 0.4;
+const AUDIO_AGAIN_MS = 1000; // a sound decoder that stopped or wasn't to be had: tried again, this often at most
 
 export function relayMediaSupported() {
   return typeof globalThis.VideoDecoder === 'function' && typeof globalThis.EncodedVideoChunk === 'function'
@@ -192,13 +193,25 @@ export class RelayMedia {
     // decoder: WebCodecs' AudioDecoder, or for a browser without one for Opus, `opus` (vendor/opus-decoder.min.js).
     this.audio = { ac, dest, decoder: null, opus: null, playAt: 0, waiting: [], least: Infinity, since: 0, spare: 0,
       hold: AUDIO_SPARE_S, lates: [], cameAt: 0, brought: 0 };
-    this._startDecoder().catch(e => this.log(`relay sound unavailable: ${e.message}`));
+    this._soundDecoder();
     this.stream.addTrack(dest.stream.getAudioTracks()[0]);
     // Browsers start an audio context paused until the person taps, clicks or types, and a paused one plays nothing:
     // the sound came through the relay but was never heard. Start it now if allowed, and on the first touch otherwise.
     this.resume();
     this._onGesture = () => this.resume();
     for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, this._onGesture, true);
+  }
+
+  // Starts the sound's decoder: at first, and again when it is gone. An error closes the browser's own for good (Chrome also
+  // takes it back from a page long out of sight), and every packet after that was thrown away: no sound until the
+  // person connected again.
+  _soundDecoder() {
+    const a = this.audio, t = performance.now();
+    if (!a || a.starting || t - (a.startedAt ?? -Infinity) < AUDIO_AGAIN_MS) return;
+    a.starting = true;
+    a.startedAt = t;
+    a.decoder = null;
+    this._startDecoder().catch(e => this.log(`relay sound unavailable: ${e.message}`)).finally(() => { a.starting = false; });
   }
 
   // The browser's own Opus decoder if it has one; else a WebAssembly build of libopus. Safari (and so every browser on
@@ -401,7 +414,7 @@ export class RelayMedia {
   audioPackets(packets) {
     if (this.closed || !this.audio) return;
     const { decoder, opus } = this.audio;
-    if (!decoder && !opus) return; // not ready yet
+    if (!opus && (!decoder || decoder.state === 'closed')) { this._soundDecoder(); return; } // not ready yet, or gone
     for (const p of packets) {
       try {
         if (opus) {
