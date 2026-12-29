@@ -1123,12 +1123,35 @@ test('spare packets: only where packets are lost, far away, begun on a link that
   a.second(20);
   assert.equal(a.m.sparing, false, 'but do not start on one: what it loses is its buffer overflowing');
   a.end();
-  for (const [what, o] of [['near: asked for again it is there at once', { rtt: 0.012 }], ['a viewer that does not take them', { takes: false }], ['a picture of a packet or two', { kbps: 1200 }]]) {
+  for (const [what, o] of [['near: asked for again it is there at once', { rtt: 0.012 }], ['a viewer that does not take them', { takes: false }], ['next to no bitrate', { kbps: 400 }]]) {
     const r = run(o);
     for (let i = 0; i < 4; i++) { r.m.bitrate.target = o.kbps ?? 6000; r.second(12); }
     assert.deepEqual([r.m.sparing, r.out.length], [false, 0], what);
     r.end();
   }
+});
+
+test('spare packets on a weak link: one for two small pictures, each of their packets in it', () => {
+  let t = 0;
+  const told = [], out = [], video = fakeSender(1);
+  video.rtpCache = [];
+  video.sendRtp = function (p) { p.header.payloadType = 97; p.header.ssrc = 1; this.rtpCache[p.header.sequenceNumber % 128] = p; return Promise.resolve(); };
+  video.dtlsTransport = { sendRtp(payload) { out.push(payload); return Promise.resolve(); } };
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t, onBitrate: k => told.push(k), spares: { type: 100, ssrc: 77 } });
+  m.bitrate.target = 1200;
+  const picture = n => { const f = { ts: t }; for (let i = 0; i < n; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000, i), marker: i === n - 1 }, f); return f.base; };
+  for (let i = 0; i < 30; i++) picture(3);
+  t += 1000; m.bitrate.noteRtt(0.1); m.asked.n += 3; m._judgeAsked();
+  assert.equal(m.sparing, true);
+  assert.equal(told.at(-1), Math.round(1200 * 6 / 7), 'room for one packet in seven');
+  const of = spare => { const near = spare.readUInt16BE(18) & 0x7fff, n = []; for (let i = 0; i < 15; i++) if (near & (1 << (14 - i))) n.push((spare.readUInt16BE(16) + i) & 0xffff); return n; };
+  const first = picture(3);
+  assert.equal(out.length, 0, 'not after the first');
+  picture(3);
+  assert.deepEqual(out.map(of), [Array.from({ length: 6 }, (_, i) => (first + i) & 0xffff)], 'after the second, for both');
+  picture(8);
+  assert.equal(out.length, 2, 'a bigger one has its own');
+  clearInterval(m.pacer.timer);
 });
 
 test('around a freeze: how long an echo took then, beside the usual', () => {
