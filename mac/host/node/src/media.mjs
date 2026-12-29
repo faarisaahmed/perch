@@ -32,7 +32,7 @@ export function absSendTime(ntp = ntpNow()) {
 export const RTP_MTU = 1200;
 // Spare packets (fec.mjs), one for each SPARE_EACH of a picture: a lost one is made up at once, where asking for it again
 // takes a round trip with the picture standing still. Only where that is worth their share of the link: a viewer this far
-// away (SPARE_FAR_MS), packets lost lately though the link isn't full (there, more packets only lose more), and enough
+// away (SPARE_FAR_MS), packets lost lately though the link isn't full (its buffer overflowing loses many in a row), and enough
 // bitrate that a picture is several packets. (20 Mbit/s, 120 ms round trip, 2% lost: 60 pauses over 60 ms in 12 s
 // without, 13 in 14 s with them; tests/e2e/latency.bench.mjs, 29 December 2026.)
 export const SPARE_EACH = 12;
@@ -41,6 +41,8 @@ export const SPARE_FROM_KBPS = 2500;
 export const SPARE_LOSS = 0.003;      // of the packets of the last SPARE_OVER seconds, asked for again: they start,
 export const SPARE_LOSS_GONE = 0.001; // and at less than this they stop
 export const SPARE_OVER = 10;
+// (Once on they stay on a link that looks full: the picture has made room for them, and a delay that changes by 60 ms looks
+// like that, a third of the time on a 12 Mbit/s link with 5 used. 19 pauses in 14 s with them off then, 13 now; 9 pairs.)
 const KEYFRAME_MIN_GAP_MS = 500;
 const RECEIPT_WITH_MS = 5, REFUSED_AGAIN_MS = 1000; // (_refused)
 const ON_ITS_WAY_MS = 250; // a big picture is still on its way to the viewer for this long after its last packet left
@@ -2339,9 +2341,9 @@ export class MediaSender {
     if (this.spareSeconds.length > SPARE_OVER) this.spareSeconds.shift();
     const all = this.spareSeconds.reduce((a, s) => ({ lost: a.lost + s.lost, sent: a.sent + s.sent }), { lost: 0, sent: 0 });
     const share = all.lost / Math.max(1, all.sent), b = this.bitrate, was = this.sparing, had = this.spareShare;
-    this.sparing = !this._linkFull() && !this.watch.eased && (was
+    this.sparing = !this.watch.eased && (was
       ? share >= SPARE_LOSS_GONE && b.baseRtt * 1000 >= SPARE_FAR_MS * 0.75 && b.target >= SPARE_FROM_KBPS * 0.8
-      : share >= SPARE_LOSS && all.lost >= 3 && b.baseRtt * 1000 >= SPARE_FAR_MS && b.target >= SPARE_FROM_KBPS);
+      : !this._linkFull() && share >= SPARE_LOSS && all.lost >= 3 && b.baseRtt * 1000 >= SPARE_FAR_MS && b.target >= SPARE_FROM_KBPS);
     const now = Math.min(0.3, this.spareBytes / Math.max(1, bytes));
     this.spareBytes = 0;
     if (!this.sparing) this.spareShare = 0;

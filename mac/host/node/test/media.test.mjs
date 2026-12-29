@@ -1081,7 +1081,7 @@ test('sender: a share asked for again is not believed for ever when little is be
   clearInterval(m.pacer.timer);
 });
 
-test('spare packets: only where packets are lost, far away, on a link that is not full; the picture leaves room for them', () => {
+test('spare packets: only where packets are lost, far away, begun on a link that is not full; the picture leaves room for them', () => {
   const run = ({ rtt = 0.12, takes = true, kbps = 6000 } = {}) => {
     let t = 0;
     const told = [], out = [], video = fakeSender(1);
@@ -1115,9 +1115,13 @@ test('spare packets: only where packets are lost, far away, on a link that is no
   assert.equal(a.told.at(-1), a.m.bitrate.target, 'and the picture has it all again');
   a.second(20);
   assert.equal(a.m.sparing, true);
-  a.m.bitrate.fullAt = 1e9; // the link is full
+  a.m.bitrate.fullAt = 1e9; // the link is full, or looks it
   a.second(20);
-  assert.equal(a.m.sparing, false, 'full: they would only lose more');
+  assert.equal(a.m.sparing, true, 'they stay: the picture has made room for them');
+  for (let i = 0; i < 11; i++) a.second(0);
+  assert.equal(a.m.sparing, false);
+  a.second(20);
+  assert.equal(a.m.sparing, false, 'but do not start on one: what it loses is its buffer overflowing');
   a.end();
   for (const [what, o] of [['near: asked for again it is there at once', { rtt: 0.012 }], ['a viewer that does not take them', { takes: false }], ['a picture of a packet or two', { kbps: 1200 }]]) {
     const r = run(o);
