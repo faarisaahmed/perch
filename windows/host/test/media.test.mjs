@@ -1334,22 +1334,23 @@ test('sender: packets asked for again are sent from our own history, once a roun
   nack([seqs[200]]);
   assert.deepEqual(video.dtlsTransport.resent, [old, recent, old], 'not once it is older than a second');
   assert.equal(m.totals.resent, 3);
-  // Packets queueing: the link is full, and nothing more is piled on it.
+  // Packets queueing: the link is full, and little more is piled on it.
   for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(100), marker: false }, { ts: i });
   const fresh = video.sent.map(p => p.header.sequenceNumber);
   m.bitrate.noteRtt(0.02); t += 100; m.bitrate.noteRtt(0.12); t += 100; m.bitrate.noteRtt(0.13);
-  nack([fresh.at(-400)]);
-  assert.equal(m.totals.resent, 3, 'not while packets queue');
-  nack([fresh.at(-10)]);
-  assert.equal(m.totals.resent, 4, 'but one just sent is, its picture is still waited for');
+  for (let i = 0; i < 3; i++) { nack([fresh.at(-400)]); t += 130; m.bitrate.noteRtt(0.13); }
+  assert.equal(m.totals.resent, 5, 'while packets queue an older one goes twice, however often it is asked for');
+  for (let i = 0; i < 3; i++) { nack([fresh.at(-10)]); t += 140; m.bitrate.noteRtt(0.13); }
+  assert.equal(m.totals.resent, 8, 'one just sent as often as asked for, its picture is still waited for');
   m.totals.resent = 2;
   // The queue gone, but the link was full a moment ago: not yet either. Three seconds on, again, within a budget.
   m.bitrate.fullAt = t;
   m.bitrate.queues = [0, 0];
   for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: i });
   const big = video.sent.map(p => p.header.sequenceNumber).slice(-600, -200);
+  for (const seq of big) m.history[seq % RESEND_HISTORY].times = 2;
   nack(big);
-  assert.equal(m.totals.resent, 2, 'not within three seconds of the link being full');
+  assert.equal(m.totals.resent, 2, 'nor a third time within three seconds of the link being full');
   t += RESEND_QUIET_MS;
   for (let i = 0; i < 600; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: i });
   nack(video.sent.map(p => p.header.sequenceNumber).slice(-600, -200));
@@ -2575,6 +2576,38 @@ test('... also when only what has gone out since says that the link is full, the
   };
   assert.deepEqual(run(40), { cut: true, again: false }, 'it all fits: only slower from here');
   assert.deepEqual(run(140), { cut: true, again: true }, '0.6 s of it still waiting: a fresh start');
+});
+
+test('a packet asked for again goes twice, 10 ms apart: not on a full link, nor once a whole picture is awaited, within a budget', tm => {
+  tm.mock.timers.enable({ apis: ['setTimeout'] });
+  let t = 10000;
+  const video = fakeSender(1111), resent = [];
+  video.rtpCache = [];
+  video.sendRtp = function (p) { this.rtpCache[p.header.sequenceNumber % 128] = p; this.sent.push(p); return Promise.resolve(); };
+  video.dtlsTransport = { sendRtp(_, header) { resent.push(header.sequenceNumber); return Promise.resolve(); } };
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t });
+  m.start();
+  m.waitingForKeyframe = false;
+  const f = { ts: t };
+  for (let i = 0; i < 100; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, f);
+  const seqs = video.sent.map(p => p.header.sequenceNumber);
+  const after = lost => { resent.length = 0; m._resend(lost); const first = resent.length; tm.mock.timers.tick(10); return [first, resent.length]; };
+  assert.deepEqual(after([seqs[90], seqs[91]]), [2, 4]);
+  assert.deepEqual(resent, [seqs[90], seqs[91], seqs[90], seqs[91]], 'the same ones');
+  assert.equal(m.totals.resent, 2, 'counted once');
+  m.bitrate.fullAt = t;
+  assert.deepEqual(after([seqs[92]]), [1, 1], 'a link that was just full has no room for it');
+  m.bitrate.fullAt = -Infinity;
+  resent.length = 0;
+  m._resend([seqs[93]]);
+  m.waitingForKeyframe = true;
+  tm.mock.timers.tick(10);
+  assert.equal(resent.length, 1, 'a whole picture is on its way instead');
+  m.waitingForKeyframe = false;
+  t += 1000;
+  m.bitrate.target = 800; // a twentieth of it: five packets a second
+  assert.deepEqual(after(seqs.slice(-20)), [20, 25], 'no more than a twentieth of the bitrate');
+  m.stop();
 });
 
 test('packets a whole picture has replaced are not sent again, nor any while one is awaited', () => {
