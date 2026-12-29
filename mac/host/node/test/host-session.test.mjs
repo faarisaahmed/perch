@@ -628,8 +628,9 @@ test('microphone: packets reach the app only from the signed-in owner while it i
 
   // Ending the session stops playback on the Mac.
   await app.call('updateSettings', { micOutput: '' });
+  since = app.commands.length;
   v.send({ t: 'mic', on: true });
-  await sleep(150);
+  assert.equal((await app.waitForCommand(c => c.c === 'mic', { since })).on, true);
   since = app.commands.length;
   v.close();
   assert.equal((await app.waitForCommand(c => c.c === 'mic', { since })).on, false);

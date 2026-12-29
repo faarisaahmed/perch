@@ -130,6 +130,7 @@ const UNSURE_OVER = 1.2, SURE_OVER = 1.25; // see unsure, noteTried
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
 const FIRST_ECHOES = 14;    // ... and at most this many
 const UNTRIED = 0.6;        // no second has carried this much of the target yet (MediaSender._untried)
+const REST_GAPS = 4;         // see _judgeRest
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
 const FIRST_EMPTY_MS = 200; // what a whole first picture left queueing is through by then (_judgeFirstWhole)
 const FIRST_LATE_MS = 30;   // later than the quickest by this much: packets are queueing
@@ -480,6 +481,16 @@ export class BitrateController {
     // second for the whole session.)
     this.ceilingGuessed = kbps < FLOOR_KBPS * 2;
     this._set(to);
+    return true;
+  }
+
+  // The echoes that came after that reading say the link carries less (MediaSender._judgeRest).
+  noteSlower(kbps) {
+    if (!this.earlyVerdict || kbps * MEASURED_SHARE >= this.target * 0.9) return false;
+    this.why = `... at ${Math.round(kbps)}, going by more of them`;
+    this.ceiling = kbps;
+    this.ceilingGuessed = kbps < FLOOR_KBPS * 2;
+    this._set(kbps * MEASURED_SHARE);
     return true;
   }
 
@@ -1720,7 +1731,7 @@ export class MediaSender {
   // `base`: how long an empty round trip takes, ms, when that is known (a screen that starts to move: see _untried).
   _askFirsts(base = 0) {
     if (!this.echo) return;
-    this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], first: Infinity, firstLate: 0, last: 0, sent: this.sentBytes, packets: this.totals.videoPackets, seq: this.vseq, lastAsked: this.vseq, began: 0, missed: 0 };
+    this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], gaps: [], first: Infinity, firstLate: 0, last: 0, sent: this.sentBytes, packets: this.totals.videoPackets, seq: this.vseq, lastAsked: this.vseq, began: 0, missed: 0 };
     if (base) { this.firsts.out.clear(); this.firsts.rtts.push(base); } else this.echo(0);
   }
 
@@ -2223,16 +2234,28 @@ export class MediaSender {
     q.out.delete(n);
     const t = this.now(), rtt = t - e.from;
     const rate = took => (took > 0 ? e.bytes * 8 / took : Infinity);
-    if (e.bytes && q.last) q.rates.push(rate(t - q.last));
+    if (e.bytes && q.last) { q.rates.push(rate(t - q.last)); q.gaps.push([e.bytes, t - q.last]); }
     else if (e.bytes && q.rtts.length) q.first = rate(q.firstLate = rtt - q.rtts[0]);
     if (e.bytes) q.last = t;
     q.rtts.push(rtt);
     this._judgeFirstWhole(q, e, t);
     const late = rtt - Math.min(...q.rtts), rtts = q.rtts.slice(-3);
+    if (this.bitrate.earlyVerdict) { if (late >= FIRST_LATE_MS) this._judgeRest(q); return; }
     if (late < FIRST_LATE_MS || rtts.some((x, i) => i && x <= rtts[i - 1])) return;
     const two = q.rates.slice(-2), kbps = two.length === 2 ? Math.max(...two)
       : q.rates.length && late >= FIRST_LATE_MS * 3 && q.first < q.rates[0] * 1.5 ? q.rates[0] : Infinity;
     if (Number.isFinite(kbps)) this._firstIsSlow(kbps, late);
+  }
+
+  // The verdict rests on two gaps between echoes, and one held up makes the next gap short: a 3 Mbit/s link was read as 5.2,
+  // once in nine scrolls, and the picture stood still for 1.1 s. Up to ten more echoes are on their way by then, and with the link
+  // full all the while, everything that came through in the time it took is what it carries: 2.7 to 2.9 each time. (Less the
+  // longest gap, which may be Wi-Fi holding everything back, and the shortest, after one held up.)
+  _judgeRest(q) {
+    if (q.gaps.length < REST_GAPS) return;
+    let bytes = 0, ms = 0;
+    for (const [b, took] of [...q.gaps].sort((x, y) => x[1] - y[1]).slice(1, -1)) { bytes += b; ms += took; }
+    if (ms > 0) this.bitrate.noteSlower(bytes * 8 / ms);
   }
 
   // A page of text: a big first picture, small ones, then 60 KB of sharpening within 0.2 s. On a 1 Mbit/s link that filled the

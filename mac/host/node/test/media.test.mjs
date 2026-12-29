@@ -2054,23 +2054,24 @@ test('a first session on a slow link: its first pictures say how fast it is, wit
 });
 
 // Reading for a while (small pictures, clean reports), then the screen moves: big pictures over a link of `rate`.
-function thenMoves({ rate, cut = false, best = 0, before = 400 }) {
+// `held`: this echo comes so many ms late.
+function thenMoves({ rate, cut = false, best = 0, before = 400, held = {} }) {
   let t = 1000, free = 0;
   const backs = [], video = fakeSender(1111);
-  const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: n => backs.push({ n, at: Math.max(free, t) + 40 }) });
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: n => backs.push({ n, at: Math.max(free, t) + 40 + (held[n] ?? 0) }) });
   m.start();
   m.watch.rtts = Array.from({ length: 6 }, () => [t, 40]);
   m.sentKbps = () => before;
   t += 8000;
   if (cut) m.bitrate.lastDecrease = t - 5000;
   m.afresh.best = best;
-  let cutAt = 0;
+  let cutAt = 0, first = 0;
   for (let ms = 1; ms <= 800; ms++, t++) {
     if (ms % 17 === 0) { const from = t; free = Math.max(free, t) + 12000 * 8 / rate; m._measure({ bytes: 12000, sentFrom: from }); if (ms > 200) m.sentKbps = () => 4000; }
     for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
-    if (!cutAt && m.bitrate.target < 6000) cutAt = ms;
+    if (!cutAt && m.bitrate.target < 6000) { cutAt = ms; first = m.bitrate.target; }
   }
-  const r = { target: m.bitrate.target, cutAt };
+  const r = { target: m.bitrate.target, cutAt, first };
   m.stop();
   return r;
 }
@@ -2083,6 +2084,15 @@ test('somebody reads, then scrolls: the first pictures of that say how fast a li
   assert.equal(thenMoves({ rate: 50000 }).target, 6000, 'a fast one is left alone');
   assert.equal(thenMoves({ rate: 3000, best: 5000 }).cutAt, 0, 'one that has carried it is not asked again');
   assert.equal(thenMoves({ rate: 3000, before: 2500 }).cutAt, 0, 'nor while the screen has been moving: _watchEcho sees to that');
+});
+
+test('... and when an echo held up made that reading too high, the ones after it put it right', () => {
+  const r = thenMoves({ rate: 3000, held: { [-2]: 12 } });
+  assert.ok(r.first > 3500, `read too high at first: ${r.first}`);
+  assert.ok(r.target > 2000 && r.target < 2700, `then what it carries: ${r.target}`);
+  // One held up later on, as Wi-Fi does, doesn't lower a good reading.
+  const good = thenMoves({ rate: 3000 }), stall = thenMoves({ rate: 3000, held: { [-6]: 25 } });
+  assert.equal(stall.target, good.target);
 });
 
 test('bitrate: where the link ran out is remembered through two minutes of reading, not through two of using it', () => {
