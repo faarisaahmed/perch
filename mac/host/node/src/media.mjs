@@ -130,7 +130,7 @@ const UNSURE_OVER = 1.2, SURE_OVER = 1.25; // see unsure, noteTried
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
 const FIRST_ECHOES = 14;    // ... and at most this many
 const UNTRIED = 0.6;        // no second has carried this much of the target yet (MediaSender._untried)
-const REST_GAPS = 4;         // see _judgeRest
+const REST_GAPS = 4, QUICK_GAPS = 6; // see _judgeRest
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
 const FIRST_EMPTY_MS = 200; // what a whole first picture left queueing is through by then (_judgeFirstWhole)
 const FIRST_LATE_MS = 30;   // later than the quickest by this much: packets are queueing
@@ -533,6 +533,11 @@ export class BitrateController {
     const t = this.now(), before = this.target;
     this._cut(t, kbps * 0.85, `packets queueing ${Math.round(late)} ms, ${Math.round(kbps)} kbit/s getting through`);
     if (this.target >= before) return false;
+    // (Cut as on a still screen, which learns nothing: but this was measured. Left at what the last session remembered, it was climbed
+    // past at 15% a second, and the next scroll stood still like the first.)
+    if (this.ceilingAt !== t) {
+      Object.assign(this, { ceiling: Infinity, ceilingAt: t, ceilingFor: CEILING_MEMORY_MS, ceilingHinted: false, ceilingWifi: false, ceilingFound: false, ceilingGuessed: kbps < FLOOR_KBPS * 2 });
+    }
     this.ceiling = Math.min(this.ceiling || Infinity, Math.max(kbps, this.floor));
     if (measured) this.doubtAt = -Infinity;
     this._full(t);
@@ -1031,7 +1036,9 @@ export class BitrateController {
     // (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=8000, December 2026).
     if (this._knowsCeiling(t)) {
       // (Little being sent, a target above it is no try of the link, only what the next scroll runs into it with.)
-      if (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound || (this._littleSent() && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS))) {
+      // (One remembered from last time too: a link that is better today shows it with its first picture, or in _tryAfresh.)
+      const waits = this._littleSent() && !this.ceilingGuessed && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS;
+      if (waits || (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound))) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
         // (Rounded as the target is: else a target clamped to 2389 for 85% of 2811 counted as below it for ever, and
@@ -2216,7 +2223,7 @@ export class MediaSender {
     q.rtts.push(rtt);
     this._judgeFirstWhole(q, e, t);
     const late = rtt - Math.min(...q.rtts), rtts = q.rtts.slice(-3);
-    if (this.bitrate.earlyVerdict) { if (late >= FIRST_LATE_MS) this._judgeRest(q); return; }
+    if (this.bitrate.earlyVerdict) { this._judgeRest(q, late); return; }
     if (late < FIRST_LATE_MS || rtts.some((x, i) => i && x <= rtts[i - 1])) return;
     const two = q.rates.slice(-2), kbps = two.length === 2 ? Math.max(...two)
       : q.rates.length && late >= FIRST_LATE_MS * 3 && q.first < q.rates[0] * 1.5 ? q.rates[0] : Infinity;
@@ -2227,9 +2234,18 @@ export class MediaSender {
   // once in nine scrolls, and the picture stood still for 1.1 s. Up to ten more echoes are on their way by then, and with the link
   // full all the while, everything that came through in the time it took is what it carries: 2.7 to 2.9 each time. (Less the
   // longest gap, which may be Wi-Fi holding everything back, and the shortest, after one held up.)
-  _judgeRest(q) {
+  // Or they come back as quickly as ever, and all of it together took less time than the reading says: a moment's hold-up, not
+  // the link. A 20 Mbit/s one was read as 3.8, and small pictures can't show otherwise (noteQuicker): it stood at half its bitrate for
+  // the rest of the run, 11 s.
+  _judgeRest(q, late) {
     if (q.gaps.length < REST_GAPS) return;
     let bytes = 0, ms = 0;
+    if (late < FIRST_LATE_MS) {
+      if (q.gaps.length < QUICK_GAPS) return;
+      for (const [b, took] of q.gaps) { bytes += b; ms += took; }
+      this.bitrate.noteQuicker(bytes * 8 / Math.max(1, ms));
+      return;
+    }
     for (const [b, took] of [...q.gaps].sort((x, y) => x[1] - y[1]).slice(1, -1)) { bytes += b; ms += took; }
     if (ms > 0) this.bitrate.noteSlower(bytes * 8 / ms);
   }

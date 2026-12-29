@@ -2118,6 +2118,13 @@ test('... and when an echo held up made that reading too high, the ones after it
   // One held up later on, as Wi-Fi does, doesn't lower a good reading.
   const good = thenMoves({ rate: 3000 }), stall = thenMoves({ rate: 3000, held: { [-6]: 25 } });
   assert.equal(stall.target, good.target);
+  // A fast link that took a moment over two of them was read as a slow one.
+  const quick = thenMoves({ rate: 50000, held: { [-2]: 20, [-3]: 50 } });
+  assert.ok(quick.first < 3000 && quick.target > 4500, `read too low at first, then not: ${JSON.stringify(quick)}`);
+  for (const rate of [1500, 3000]) { // (a slow one that did the same stays slow)
+    const slow = thenMoves({ rate, held: { [-2]: 20, [-3]: 50 } });
+    assert.ok(slow.target < rate, JSON.stringify([rate, slow]));
+  }
 });
 
 test('bitrate: where the link ran out is remembered through two minutes of reading, not through two of using it', () => {
@@ -2128,6 +2135,23 @@ test('bitrate: where the link ran out is remembered through two minutes of readi
     for (let i = 0; i < 180; i++) { t += 1000; b.onReport({ fractionLost: 0, rtt: 0.05 }); }
     assert.equal(b.target <= 3000 * 1.05, knows, `${sent}: ${b.target}`);
   }
+});
+
+test('bitrate: a limit remembered from last time isn\'t climbed past while somebody reads, and one measured as the screen moves takes its place', () => {
+  let t = 1000, sent = 300;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent });
+  b.startFrom(2500);
+  const clean = n => { for (let i = 0; i < n; i++) { t += 1000; b.onReport({ fractionLost: 0, rtt: 0.05 }); } };
+  clean(60);
+  assert.ok(b.target >= 2100 && b.target <= 2500, `read for a minute: ${b.target}`);
+  assert.equal(b.noteDip(1500, 400), true);
+  assert.deepEqual([b.ceiling, b.ceilingHinted], [1500, false], 'measured, though little had been sent');
+  clean(60);
+  assert.ok(b.target <= 1500, `and read again: ${b.target}`);
+  sent = 2400;
+  b.sentKbps = () => b.target;
+  clean(60);
+  assert.ok(b.target > 1500, `in use it is tried again: ${b.target}`);
 });
 
 test('... and a page slow to answer as it starts is taken for that only until a picture has got through quicker', () => {

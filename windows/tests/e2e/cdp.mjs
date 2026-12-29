@@ -59,7 +59,7 @@ export async function launchChrome(options = {}) {
 async function launchOnce({ port = randomPort(), userDataDir, extraArgs = [], baseDir, headed = false } = {}) {
   const dir = userDataDir || mkdtempSync(path.join(baseDir || tmpdir(), 'chrome-prof-'));
   const args = [
-    ...(headed ? [] : ['--headless=new']),
+    ...(headed ? [] : ['--headless=new', '--mute-audio']),
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${dir}`,
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',
