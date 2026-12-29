@@ -17,6 +17,7 @@ import CoreVideo
 import CoreGraphics
 import AudioToolbox
 import IOKit.pwr_mgt
+import PerchCore
 
 public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// A new picture (complete frames only) and its capture time, on the video queue.
@@ -110,7 +111,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let c = SCStreamConfiguration()
         c.width = width
         c.height = height
-        c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        c.minimumFrameInterval = Self.leastGap(fps)
         // Video-range NV12 with BT.709, which is what the encoder signals and what browsers expect.
         c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         c.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
@@ -143,11 +144,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let s = stream, let c = config else { return }
         c.width = width
         c.height = height
-        if let fps { c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps)) }
+        if let fps { c.minimumFrameInterval = Self.leastGap(fps) }
         let whole = CGRect(origin: .zero, size: displayPointSize)
         c.sourceRect = sourceRect ?? whole
         Self.setDetail(c, retina: CGFloat(width) > (sourceRect ?? whole).width)
         try await Self.change("new size or frame rate") { try await s.updateConfiguration(c) }
+    }
+
+    private static func leastGap(_ fps: Int) -> CMTime {
+        CMTime(value: CMTimeValue(CaptureSizing.leastGapMicros(fps: fps)), timescale: 1_000_000)
     }
 
     /// Full Retina detail or the display's size in points. `captureResolution` is macOS 14+; on macOS 13 there is no

@@ -707,6 +707,10 @@ enum SelfTest {
         ]
         let wrong = cases.filter { CaptureSizing.outputSize(pixelWidth: $0.0.0, pixelHeight: $0.0.1, maxEdge: $0.0.2) != $0.1 }
         check("capture size: longest edge, aspect, even, never upscaled", wrong.isEmpty, "\(wrong)")
+        // Every refresh of a 60 Hz screen counts, though it comes a little early; on 120 Hz every second one, not each.
+        let gap60 = CaptureSizing.leastGapMicros(fps: 60), gap30 = CaptureSizing.leastGapMicros(fps: 30)
+        check("capture: no refresh skipped for coming early", gap60 < 16_667 - 2_000 && gap60 > 8_333 + 2_000 && gap30 < 33_333 - 2_000 && gap30 > 25_000 + 2_000
+              && CaptureSizing.leastGapMicros(fps: 0) > 990_000, "\(gap60) \(gap30)")
         let r = CaptureRequest(command: ["c": "capture", "on": true, "maxEdge": 99999, "fps": 0, "kbps": 0, "audio": false, "display": 7])
         check("capture request is clamped", r.maxEdge == 4096 && r.fps == 1 && r.kbps == 100 && !r.audio && r.displayID == 7)
         // Moves say how far they went, for games: worked out from the last position, or as the viewer measured it.

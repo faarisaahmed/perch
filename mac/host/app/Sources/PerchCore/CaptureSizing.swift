@@ -43,6 +43,10 @@ public enum CaptureSizing {
     /// H.264 level 5.2 tops out around 4096 pixels wide; nothing Perch sends needs more.
     public static func clampEdge(_ v: Int) -> Int { min(max(v, 160), 4096) }
     public static func clampFps(_ v: Int) -> Int { min(max(v, 1), 60) }
+    /// The least time between two pictures to ask ScreenCaptureKit for, in microseconds. A little less than 1/fps: asked
+    /// for exactly 1/60 s on a 60 Hz screen, it skips every refresh that comes a hair early (56 pictures a second instead
+    /// of 60, and 29 instead of 30). On a 120 Hz screen the refresh in between is still far too early to count.
+    public static func leastGapMicros(fps: Int) -> Int { 1_000_000 / clampFps(fps) - 2_500 }
     /// VideoToolbox misbehaves with an AverageBitRate of 0, and below ~100 kbit/s nothing is readable anyway.
     public static func clampKbps(_ v: Int) -> Int { min(max(v, 100), 50_000) }
     /// What the sound may take, in kbit/s: 64, or 24 (still clear) while the picture has so little that the sound would
