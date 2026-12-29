@@ -472,6 +472,7 @@ try {
       PERCH_SETUP_PORT: String(setup.port), PERCH_SETUP_KEY: setup.key,
       ...(process.env.PERCH_TEST_NETEM ? { PERCH_TEST_NETEM: process.env.PERCH_TEST_NETEM } : {}),
       ...(process.env.PERCH_SYNTHETIC_PAGES ? { PERCH_SYNTHETIC_PAGES: process.env.PERCH_SYNTHETIC_PAGES } : {}),
+      ...(process.env.PERCH_SYNTHETIC_READING ? { PERCH_SYNTHETIC_READING: process.env.PERCH_SYNTHETIC_READING } : {}),
       ...(process.env.PERCH_SYNTHETIC_BUSY ? { PERCH_SYNTHETIC_BUSY: process.env.PERCH_SYNTHETIC_BUSY } : {}),
       ...(process.env.PERCH_SYNTHETIC_TEXT ? { PERCH_SYNTHETIC_TEXT: process.env.PERCH_SYNTHETIC_TEXT } : {}),
       ...(process.env.PERCH_SYNTHETIC_STILL ? { PERCH_SYNTHETIC_STILL: process.env.PERCH_SYNTHETIC_STILL } : {}),
@@ -549,6 +550,19 @@ try {
   }
   if (process.env.PERCH_BENCH_START) {
     await page.eval(`(() => { const v = document.getElementById('video'), g = window.__gaps = []; let last = 0; const on = t => { if (last) g.push(t - last); last = t; v.requestVideoFrameCallback(on); }; v.requestVideoFrameCallback(on); })()`);
+    // Reading, then scrolling (PERCH_SYNTHETIC_READING): how old each picture is when it is shown, from the time in it, and
+    // whether it is of the scrolling: the white box is in the corner only while the screen is still.
+    if (process.env.PERCH_SYNTHETIC_READING) await page.eval(`(() => {
+      const v = document.getElementById('video'), c = new OffscreenCanvas(32, 2), g = c.getContext('2d', { willReadFrequently: true }), out = window.__ages = [];
+      const on = () => {
+        const w = v.videoWidth, h = v.videoHeight;
+        g.drawImage(v, 0, 24, w, 1, 0, 0, 32, 1); g.drawImage(v, 8, 36, 4, 4, 0, 1, 1, 1);
+        const px = g.getImageData(0, 0, 32, 2).data; let made = 0;
+        for (let b = 0; b < 32; b++) if (px[b * 4] > 128) made += 2 ** b;
+        out.push([performance.now(), (Date.now() - made) | 0, px[128] > 200 ? 0 : 1]);
+        v.requestVideoFrameCallback(on);
+      };
+      v.requestVideoFrameCallback(on); })()`);
     const a = await page.eval(STATS);
     const per = [];
     let prev = a;
@@ -561,6 +575,21 @@ try {
     }
     const gaps = await page.eval('window.__gaps'), over = ms => gaps.filter(g => g > ms);
     console.log(`pauses    over 60 ms ${over(60).length}, 100 ms ${over(100).length}, 150 ms ${over(150).length}; ${Math.round(over(60).reduce((n, g) => n + g, 0))} ms in all · spare packets ${prev.fec - a.fec}, of no use ${prev.fecOut - a.fecOut}`);
+    if (process.env.PERCH_SYNTHETIC_READING) {
+      const all = await page.eval('window.__ages'), runs = [];
+      for (const r of all) {
+        if (!r[2]) continue;
+        const run = runs.at(-1);
+        if (run && r[0] - run.at(-1)[0] < 2000) run.push(r); else runs.push([r]);
+      }
+      for (const run of runs) {
+        const t0 = run[0][0], say = part => {
+          const ages = part.map(r => r[1]).sort((x, y) => x - y), gap = Math.max(0, ...part.map(r => r[0] - (all[all.indexOf(r) - 1] ?? r)[0]));
+          return `${part.length} pictures, ${ages[ages.length >> 1] ?? '-'} ms old (worst ${ages.at(-1) ?? '-'}), longest pause ${Math.round(gap)}`;
+        };
+        console.log(`scroll    first second: ${say(run.filter(r => r[0] - t0 < 1000))}; the rest: ${say(run.filter(r => r[0] - t0 >= 1000))}`);
+      }
+    }
     console.log(`first ${secs} s  lost ${prev.lost - a.lost}, nacks ${prev.nacks - a.nacks}, freezes ${prev.freezes - a.freezes} (${(prev.freezeS - a.freezeS).toFixed(1)} s), ` +
       `${((prev.fdec - a.fdec) / secs).toFixed(1)} fps · each second (kbit/s/frames@width!seconds frozen): ${per.join(' ')}`);
   }
@@ -587,7 +616,7 @@ try {
   if (process.env.PERCH_BENCH_SOAK) await soak(page, Number(process.env.PERCH_BENCH_SOAK));
 
   const results = [];
-  for (const preset of process.env.PERCH_BENCH_SOAK ? [] : PRESETS) {
+  for (const preset of process.env.PERCH_BENCH_SOAK || process.env.PERCH_SYNTHETIC_READING ? [] : PRESETS) {
     const c0 = cpuSeconds(), w0 = Date.now();
     const r = await measure(page, preset);
     const c1 = cpuSeconds(), w = (Date.now() - w0) / 1000;

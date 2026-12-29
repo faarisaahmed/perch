@@ -129,6 +129,7 @@ const ROOM_SHARE = 0.75, ROOM_STEP = 1.5; // see noteRoom
 const UNSURE_OVER = 1.2, SURE_OVER = 1.25; // see unsure, noteTried
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
 const FIRST_ECHOES = 14;    // ... and at most this many
+const UNTRIED = 0.6;        // no second has carried this much of the target yet (MediaSender._untried)
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
 const FIRST_EMPTY_MS = 200; // what a whole first picture left queueing is through by then (_judgeFirstWhole)
 const FIRST_LATE_MS = 30;   // later than the quickest by this much: packets are queueing
@@ -389,7 +390,27 @@ export class BitrateController {
   // (tests/e2e/latency.bench.mjs, December 2026). With the screen moving, a link that is slow soon says so again.)
   _knowsCeiling(t) {
     if (this.ceilingAt === this.earlyAt && !this.ceilingGuessed && t - this.ceilingAt > EARLY_CEILING_MS && !this._appLimited()) return false;
-    return this.ceiling > 0 && t - this.ceilingAt < this.ceilingFor;
+    return this.ceiling > 0 && this._ceilingAge(t) < this.ceilingFor;
+  }
+
+  // How long ago the link ran out, less the time since in which little was sent: that says nothing about it. Counted, a link's
+  // limit was forgotten by somebody who read for two minutes, and the next scroll went past it as if for the first time.
+  // (Not for one held for less, as it may have been a weak moment.)
+  _ceilingAge(t) {
+    const idle = this.idle?.of === this.ceilingAt && this.ceilingFor >= CEILING_MEMORY_MS ? this.idle.ms : 0;
+    return t - this.ceilingAt - idle;
+  }
+
+  _littleSent() {
+    const sent = this.sentKbps();
+    return sent !== null && sent < this.target * STILL_OFFERED;
+  }
+
+  // At each report.
+  _noteIdle(t) {
+    if (this.idle?.of !== this.ceilingAt) this.idle = { of: this.ceilingAt, at: this.ceilingAt, ms: 0 };
+    if (this._littleSent()) this.idle.ms += t - this.idle.at;
+    this.idle.at = t;
   }
 
   // That reading, once it no longer counts: right more often than not, so the climb goes through where it was in small steps,
@@ -397,7 +418,7 @@ export class BitrateController {
   // it ten seconds in (834, 1140, 1425 kbit/s for a reading of 925), and the picture stood still for 0.7 to 1.6 s
   // (tests/e2e/latency.bench.mjs, PERCH_BENCH_START=60, 27 December 2026). Not over the relay, whose acks tell in time.
   _pastEarly(t) {
-    return !this.ceilingMeasured && this.ceiling > 0 && this.ceilingAt === this.earlyAt && t - this.ceilingAt < this.ceilingFor && !this._knowsCeiling(t);
+    return !this.ceilingMeasured && this.ceiling > 0 && this.ceilingAt === this.earlyAt && this._ceilingAge(t) < this.ceilingFor && !this._knowsCeiling(t);
   }
 
   // What this link carried when it last ran out, as the viewer remembers it from its last session (its first 'view'
@@ -447,7 +468,7 @@ export class BitrateController {
   noteMeasured(kbps) {
     const to = kbps * MEASURED_SHARE;
     // (What carries the target is no slow link: a 4 Mbit/s one was cut to 2.6 for 3.2 getting through of the 3 asked for.)
-    if (kbps >= this.target * 0.95 || this.lastDecrease || this._clamp(to) >= this.target) return false;
+    if (kbps >= this.target * 0.95 || this.spent || this._clamp(to) >= this.target) return false;
     const t = this.now();
     this.why = `the first pictures got through at ${Math.round(kbps)}`;
     this.cutFrom = this.target;
@@ -570,6 +591,9 @@ export class BitrateController {
 
   // Nothing in this session, nor the viewer's memory of the last, says where the link runs out.
   get unspent() { return !this.lastDecrease && !this.ceiling; }
+
+  // It has been cut, and knows what for. (A cut on a still screen learns nothing about the link: see _cut.)
+  get spent() { return !!this.lastDecrease && !!this.ceiling; }
 
   // The rate the link last ran out at, while it is remembered (kbit/s), or 0.
   get room() { return this._knowsCeiling(this.now()) ? Math.round(this.ceiling) : 0; }
@@ -895,6 +919,7 @@ export class BitrateController {
       this._noteCarried(t);
       this._checkSoftCut(t);
     }
+    if (this.ceiling > 0) this._noteIdle(t);
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
     if (this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this._full(t);
@@ -994,7 +1019,8 @@ export class BitrateController {
     // on an 8 Mbit/s link, and the queue each time put the picture's delay at 122-135 ms p95
     // (tests/e2e/latency.bench.mjs, PERCH_TEST_NETEM rate=8000, December 2026).
     if (this._knowsCeiling(t)) {
-      if (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound)) {
+      // (Little being sent, a target above it is no try of the link, only what the next scroll runs into it with.)
+      if (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound || (this._littleSent() && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS))) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
         // (Rounded as the target is: else a target clamped to 2389 for 85% of 2811 counted as below it for ever, and
@@ -1691,10 +1717,11 @@ export class MediaSender {
     this.askKeyframe('session started');
   }
 
-  _askFirsts() {
+  // `base`: how long an empty round trip takes, ms, when that is known (a screen that starts to move: see _untried).
+  _askFirsts(base = 0) {
     if (!this.echo) return;
     this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], first: Infinity, firstLate: 0, last: 0, sent: this.sentBytes, packets: this.totals.videoPackets, seq: this.vseq, lastAsked: this.vseq, began: 0, missed: 0 };
-    this.echo(0);
+    if (base) { this.firsts.out.clear(); this.firsts.rtts.push(base); } else this.echo(0);
   }
 
   _newBitrate() {
@@ -1866,13 +1893,24 @@ export class MediaSender {
     this.echo(this.echoing.n);
   }
 
+  // Somebody reads, then scrolls: the session's first pictures were small ones and said nothing, and nothing since has shown that
+  // the link carries the target. The pictures now are its first real ones, and are judged as those are. Without it, on a
+  // 3 Mbit/s link each scroll began with pictures 0.4 s old and then stood still for 1.3 to 1.7 s, until the browser
+  // asked (tests/e2e/latency.bench.mjs, PERCH_SYNTHETIC_READING=1, 29 December 2026).
+  _untried(t) {
+    const q = this.firsts, b = this.bitrate;
+    return !!q && t - q.at > FIRST_MS && !b.ceiling && this.watch.rtts.length >= WATCH_KNOWN
+      && this.afresh.best < b.target * UNTRIED && (this.sentKbps() ?? 0) < b.target * STILL_OFFERED;
+  }
+
   // While going by the viewer's memory of a poor link: a message right behind a picture big enough to tell comes back once
   // the picture is through, so the link carries at least the picture in that time (over the relay, the acks say it).
   _measure(f) {
     const early = this.bitrate.earlyVerdict; // (the first pictures' reading is held to what comes after it: noteQuicker)
-    if (!this.echo || (this.bitrate.lastDecrease && !early) || f.bytes < PROOF_BYTES) return;
+    if (!this.echo || (this.bitrate.spent && !early) || f.bytes < PROOF_BYTES) return;
     const t = this.now();
     if (!this.bitrate.ceilingHinted && !early) {
+      if (this._untried(t)) this._askFirsts(this._watchBase());
       const q = this.firsts;
       if (!q || q.n >= FIRST_ECHOES || t - q.at > FIRST_MS) {
         if (!this.pacer.whole(f) || !this.bitrate.unspent || t < this.swift.notBefore || (this.echoing && t - this.echoing.at < 1000)) return;
@@ -2203,7 +2241,7 @@ export class MediaSender {
   // was sent asked for again, the first picture's echo is enough, if late; or, if there is none, what has come through by now.
   _judgeMissing() {
     const q = this.firsts, t = this.now();
-    if (!q?.began || t - q.at > FIRST_MS || this.bitrate.ceilingHinted || this.bitrate.lastDecrease) return;
+    if (!q?.began || t - q.at > FIRST_MS || this.bitrate.ceilingHinted || this.bitrate.spent) return;
     const share = q.missed / Math.max(1, this.totals.videoPackets - q.packets);
     if (q.missed < FIRST_MISSED || share < FIRST_MISSED_SHARE) return;
     if (q.firstLate >= FIRST_LATE_MS * 3) this._firstIsSlow(q.first, q.firstLate);

@@ -16,7 +16,8 @@
 //   * with PERCH_SYNTHETIC_PAGES=1, a still page of finer noise that is another one every 90 pictures: somebody
 //     changing pages or windows, one big picture each time;
 //   * with PERCH_SYNTHETIC_TEXT=1, a still page as dense as small print: a first picture so big that rate control throws it
-//     away at low rates, which none of the others is.
+//     away at low rates, which none of the others is;
+//   * with PERCH_SYNTHETIC_READING=1, eight seconds of STILL and three of BUSY, over and over: somebody who reads and scrolls.
 import Foundation
 import CoreVideo
 
@@ -25,8 +26,10 @@ public final class SyntheticVideoSource {
     public let height: Int
     private var pool: CVPixelBufferPool?
 
-    private let busy = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_BUSY"] == "1"
-    private let still = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_STILL"] == "1"
+    private let alwaysBusy = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_BUSY"] == "1"
+    private let alwaysStill = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_STILL"] == "1"
+    private let reading = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_READING"] == "1"
+    private var readingSince: Date?
     private let pages = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_PAGES"] == "1"
     private let text = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_TEXT"] == "1"
     private var noise: UInt32 = 0x1234_5678
@@ -56,6 +59,13 @@ public final class SyntheticVideoSource {
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
 
+        var scrolls = false
+        if reading {
+            let since = readingSince ?? Date()
+            readingSince = since
+            scrolls = Date().timeIntervalSince(since).truncatingRemainder(dividingBy: 11) >= 8
+        }
+        let busy = alwaysBusy || scrolls, still = alwaysStill || (reading && !scrolls)
         let shift = still || pages || text ? 0 : index * 4
         if still || text { noise = 0x1234_5678 }
         if pages { noise = 0x1234_5678 &+ UInt32(truncatingIfNeeded: index / 90) &* 7919 }
