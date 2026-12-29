@@ -5,6 +5,7 @@
 // burst that would overflow router buffers. A bitrate controller listens to what the browser reports back (packet
 // loss in receiver reports, its bandwidth estimate in REMB) and tells the app's encoder to aim higher or lower.
 // Audio is small and steady (one Opus packet every 20 ms), so it skips the pacer.
+import { plain, shares, spareFor } from './fec.mjs';
 import { RtpHeader, RtpPacket, RtcpRrPacket, RtcpSrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback,
   GenericNack } from 'werift';
 import { QUALITY, DEFAULT_QUALITY, EDGE_LADDER, EDGE_NEEDS_KBPS } from '../../../site/js/shared/proto.js';
@@ -29,6 +30,17 @@ export function absSendTime(ntp = ntpNow()) {
   return Buffer.from([v >> 16, (v >> 8) & 0xff, v & 0xff]);
 }
 export const RTP_MTU = 1200;
+// Spare packets (fec.mjs), one for each SPARE_EACH of a picture: a lost one is made up at once, where asking for it again
+// takes a round trip with the picture standing still. Only where that is worth their share of the link: a viewer this far
+// away (SPARE_FAR_MS), packets lost lately though the link isn't full (there, more packets only lose more), and enough
+// bitrate that a picture is several packets. (20 Mbit/s, 120 ms round trip, 2% lost: 60 pauses over 60 ms in 12 s
+// without, 13 in 14 s with them; tests/e2e/latency.bench.mjs, 29 December 2026.)
+export const SPARE_EACH = 12;
+export const SPARE_FAR_MS = 40;
+export const SPARE_FROM_KBPS = 2500;
+export const SPARE_LOSS = 0.003;      // of the packets of the last SPARE_OVER seconds, asked for again: they start,
+export const SPARE_LOSS_GONE = 0.001; // and at less than this they stop
+export const SPARE_OVER = 10;
 const KEYFRAME_MIN_GAP_MS = 500;
 const RECEIPT_WITH_MS = 5, REFUSED_AGAIN_MS = 1000; // (_refused)
 const ON_ITS_WAY_MS = 250; // a big picture is still on its way to the viewer for this long after its last packet left
@@ -1533,17 +1545,24 @@ const AFRESH_MS = 3000, AFRESH_UNDER = 0.5, AFRESH_STEP = 4, AFRESH_MAX_MS = 60_
 // One per viewer session. Nothing goes out until start() (called once the viewer has signed in).
 export class MediaSender {
   constructor({ video, audio, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {},
-    onSlow = () => {}, echo = null, ask = null, nudge = () => {}, now = () => Date.now() }) {
+    onSlow = () => {}, echo = null, ask = null, nudge = () => {}, spares = null, now = () => Date.now() }) {
     this.video = video;   // werift RTCRtpSender (or anything with sendRtp, ssrc and the feedback events)
     this.audio = audio;
     this.log = log;
     this.onKeyframe = onKeyframe;
     this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way
-    this.encodeAt = kbps => onBitrate(this.watch?.eased ? Math.min(kbps, this.watch.eased.kbps) : kbps);
+    // (The spare packets are part of the bitrate: the picture gets that much less.)
+    this.encodeAt = kbps => {
+      const to = this.watch?.eased ? Math.min(kbps, this.watch.eased.kbps) : kbps;
+      onBitrate(this.sparing ? Math.round(to * (1 - this.spareShare)) : to);
+    };
     this.watch = { n: 0, sentAt: -Infinity, out: new Map(), rtts: [], took: [], worst: 0, eased: null, timer: null }; // see WATCH_ECHO
     this.sentBytes = 0;  // of video, ever
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
+    this.spares = spares; // { type, ssrc }: how this viewer takes spare packets (fec.mjs), or null
+    this.spareSeq = randomU16();
+    this._noSpares();
     this.ask = ask;       // (answered) asks the viewer's browser whether it is there, see ASK_EVERY_MS; or null
     this.nudge = nudge;   // sends again at once what the viewer has not confirmed
     this.swift = { kbps: 0, notBefore: 0, rest: SWIFT_REST_MS }; // see SWIFT_MS
@@ -1605,8 +1624,8 @@ export class MediaSender {
     // encoded: every frame the encoder gave while sending, sent or not (dropped by the pacer, or before a keyframe).
     this.cameGaps = new Gaps();
     this.leftGaps = new Gaps();
-    this.totals = { videoPackets: 0, videoFrames: 0, encoded: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0 };
-    this.asked = { t: now(), n: 0, sent: 0 }; // see _judgeAsked
+    this.totals = { videoPackets: 0, videoFrames: 0, encoded: 0, audioPackets: 0, keyframes: 0, plis: 0, resent: 0, spares: 0 };
+    this.asked = { t: now(), n: 0, sent: 0, bytes: 0 }; // see _judgeAsked
     this.recentResendBytes = 0;
     this.missingBytes = 0; // of video packets asked for again, ever
     // werift sends a packet again each time it is asked for, however often and however full the link: they all go through
@@ -1683,7 +1702,8 @@ export class MediaSender {
     this.received = [];
     this.lossBase = null;
     this.answered = { t, seq: this.vseq }; // what was sent before says nothing of this one
-    this.asked = { t, n: 0, sent: 0 };
+    this.asked = { t, n: 0, sent: this.totals.videoPackets, bytes: this.sentBytes };
+    this._noSpares();
     this.pacer.clear();
     this.waitingForKeyframe = true;
     this.bitrate = this._newBitrate();
@@ -2013,7 +2033,7 @@ export class MediaSender {
     if (!held) return;
     // (What was lost before is not lost to the new rate.)
     this.answered = { t: this.now(), seq: this.vseq };
-    this.asked = { t: this.now(), n: 0, sent: this.totals.videoPackets };
+    this.asked = { t: this.now(), n: 0, sent: this.totals.videoPackets, bytes: this.sentBytes };
     clearTimeout(this.keyframeTimer);
     this.keyframeTimer = null;
     this._keyframeNow('the link is clear again');
@@ -2298,10 +2318,56 @@ export class MediaSender {
     // that copy is the one to send again.
     const sent = this.video.rtpCache?.[seq % WERIFT_HISTORY];
     this.history[seq % RESEND_HISTORY] = sent?.header?.sequenceNumber === seq ? { pkt: sent, at: this.now(), resentAt: -Infinity, times: 0 } : undefined;
+    if (this.sparing && p.place === undefined && sent?.header?.sequenceNumber === seq) this._spare(f, sent, p.marker);
     if (p.setsAgain) {
       const h = this.history[f.base % RESEND_HISTORY];
       if (h?.pkt.header.sequenceNumber === f.base) this.video.dtlsTransport?.sendRtp?.(h.pkt.payload, h.pkt.header)?.catch?.(() => {});
     }
+  }
+
+  _noSpares() {
+    this.sparing = false;
+    this.spareShare = 0;     // of what is sent, theirs
+    this.spareBytes = 0;     // since the last judgement
+    this.spareSeconds = [];  // the last SPARE_OVER: { lost, sent }
+  }
+
+  // Once a second: whether this link needs them (`lost` of `sent` packets were asked for again in it).
+  _judgeSpares(lost, sent, bytes) {
+    if (!this.spares) return;
+    this.spareSeconds.push({ lost, sent });
+    if (this.spareSeconds.length > SPARE_OVER) this.spareSeconds.shift();
+    const all = this.spareSeconds.reduce((a, s) => ({ lost: a.lost + s.lost, sent: a.sent + s.sent }), { lost: 0, sent: 0 });
+    const share = all.lost / Math.max(1, all.sent), b = this.bitrate, was = this.sparing, had = this.spareShare;
+    this.sparing = !this._linkFull() && !this.watch.eased && (was
+      ? share >= SPARE_LOSS_GONE && b.baseRtt * 1000 >= SPARE_FAR_MS * 0.75 && b.target >= SPARE_FROM_KBPS * 0.8
+      : share >= SPARE_LOSS && all.lost >= 3 && b.baseRtt * 1000 >= SPARE_FAR_MS && b.target >= SPARE_FROM_KBPS);
+    const now = Math.min(0.3, this.spareBytes / Math.max(1, bytes));
+    this.spareBytes = 0;
+    if (!this.sparing) this.spareShare = 0;
+    else if (!was) this.spareShare = 1 / (SPARE_EACH + 1);
+    else if (Math.abs(now - had) > 0.03) this.spareShare = now;
+    if (this.sparing !== was) this.log?.info(this.sparing ? `spare packets on: ${(share * 100).toFixed(1)}% lost, ${Math.round(b.baseRtt * 1000)} ms away` : `spare packets off: ${(share * 100).toFixed(1)}% lost`);
+    if (this.sparing !== was || this.spareShare !== had) this.encodeAt(b.target);
+  }
+
+  _linkFull() { return this.bitrate.queueMs >= QUEUE_HINT_MS || this.now() - this.bitrate.fullAt < RESEND_QUIET_MS; }
+
+  // (They aren't in `recent`: what is sent is compared with what the browser says arrived of the picture's own stream.)
+  _spare(f, sent, last) {
+    const { sendTime } = this._extensionIds();
+    (f.plain ??= []).push(plain(sent.serialize(), sendTime));
+    if (!last) return;
+    for (const group of shares(f.plain, SPARE_EACH)) {
+      const header = new RtpHeader({ payloadType: this.spares.type, sequenceNumber: this.spareSeq = (this.spareSeq + 1) & 0xffff, timestamp: sent.header.timestamp, marker: false, ssrc: this.spares.ssrc });
+      if (sendTime) Object.assign(header, { extension: true, extensionProfile: 0xbede, extensions: [{ id: sendTime, payload: absSendTime() }] });
+      const payload = spareFor(group);
+      this.sentBytes += payload.length;
+      this.spareBytes += payload.length;
+      this.totals.spares++;
+      this.video.dtlsTransport?.sendRtp?.(payload, header)?.catch?.(() => {});
+    }
+    f.plain = null;
   }
 
   // The browser says these went missing: sent again from here (straight to the transport, as they were), each at most
@@ -2323,7 +2389,7 @@ export class MediaSender {
     // within RECENT_RESEND_SHARE: the picture they belong to is still being waited for.
     // And never more than RESEND_SHARE of the bitrate: Wi-Fi's bursts needed under 1%.
     const t = this.now();
-    const full = this.bitrate.queueMs >= QUEUE_HINT_MS || t - this.bitrate.fullAt < RESEND_QUIET_MS;
+    const full = this._linkFull();
     if (t - this.resendSince >= 1000) { this.resendSince = t; this.resendBytes = 0; this.recentResendBytes = 0; this.twiceBytes = 0; }
     const perSecond = this.bitrate.target * 1000 / 8;
     const gap = Math.max(20, (this.bitrate.rtt || 0) * 1000);
@@ -2344,7 +2410,7 @@ export class MediaSender {
       h.times++;
       this.totals.resent++;
       transport.sendRtp(h.pkt.payload, h.pkt.header)?.catch?.(() => {});
-      if (full || this.watch.eased || this.twiceBytes + bytes > perSecond * RESEND_SHARE) continue;
+      if (full || this.sparing || this.watch.eased || this.twiceBytes + bytes > perSecond * RESEND_SHARE) continue;
       this.twiceBytes += bytes;
       twice.push(h.pkt);
     }
@@ -2440,7 +2506,8 @@ export class MediaSender {
     // 640x360, on a link long clean again. Seen in 2 of 2 sessions looked at, 26 December 2026.)
     if (t - this.asked.t < 1000 || sent < LOSS_MIN_PACKETS) return;
     this.bitrate.noteAskedAgain(Math.min(1, this.asked.n / sent));
-    this.asked = { t, n: 0, sent: this.totals.videoPackets };
+    this._judgeSpares(this.asked.n, sent, this.sentBytes - this.asked.bytes);
+    this.asked = { t, n: 0, sent: this.totals.videoPackets, bytes: this.sentBytes };
   }
 
   // The share of packets lost since the last judgement, once at least LOSS_MIN_PACKETS more have been expected over at

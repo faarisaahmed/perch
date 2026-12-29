@@ -189,7 +189,7 @@ const STATS = `(async () => {
       proc: r.totalProcessingDelay, asm: r.totalAssemblyTime, asmn: r.framesAssembledFromMultiplePackets,
       bytes: r.bytesReceived, dropped: r.framesDropped, lost: r.packetsLost, nacks: r.nackCount, plis: r.pliCount,
       decoder: r.decoderImplementation, power: r.powerEfficientDecoder,
-      freezes: r.freezeCount, freezeS: r.totalFreezesDuration, fdec: r.framesDecoded, kf: r.keyFramesDecoded,
+      fec: r.fecPacketsReceived, fecOut: r.fecPacketsDiscarded, freezes: r.freezeCount, freezeS: r.totalFreezesDuration, fdec: r.framesDecoded, kf: r.keyFramesDecoded,
       qpSum: r.qpSum,
     });
     if (r.type === 'candidate-pair' && r.nominated) out.rtt = r.currentRoundTripTime;
@@ -548,6 +548,7 @@ try {
     for (const [at, what] of rows) { last = at; console.log(`  +${(at - first).toFixed(0).padStart(4)} ms  ${what}`); }
   }
   if (process.env.PERCH_BENCH_START) {
+    await page.eval(`(() => { const v = document.getElementById('video'), g = window.__gaps = []; let last = 0; const on = t => { if (last) g.push(t - last); last = t; v.requestVideoFrameCallback(on); }; v.requestVideoFrameCallback(on); })()`);
     const a = await page.eval(STATS);
     const per = [];
     let prev = a;
@@ -558,6 +559,8 @@ try {
       per.push(`${Math.round((b.bytes - prev.bytes) * 8 / 1000)}/${b.fdec - prev.fdec}f@${await page.eval(`document.getElementById('video').videoWidth`)}${b.freezeS - prev.freezeS > 0.05 ? `!${(b.freezeS - prev.freezeS).toFixed(1)}` : ''}`);
       prev = b;
     }
+    const gaps = await page.eval('window.__gaps'), over = ms => gaps.filter(g => g > ms);
+    console.log(`pauses    over 60 ms ${over(60).length}, 100 ms ${over(100).length}, 150 ms ${over(150).length}; ${Math.round(over(60).reduce((n, g) => n + g, 0))} ms in all · spare packets ${prev.fec - a.fec}, of no use ${prev.fecOut - a.fecOut}`);
     console.log(`first ${secs} s  lost ${prev.lost - a.lost}, nacks ${prev.nacks - a.nacks}, freezes ${prev.freezes - a.freezes} (${(prev.freezeS - a.freezeS).toFixed(1)} s), ` +
       `${((prev.fdec - a.fdec) / secs).toFixed(1)} fps · each second (kbit/s/frames@width!seconds frozen): ${per.join(' ')}`);
   }

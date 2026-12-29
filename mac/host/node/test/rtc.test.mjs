@@ -13,14 +13,17 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const lines = (sdp, re) => sdp.split(/\r?\n/).filter(l => re.test(l));
 const section = (sdp, kind) => sdp.split(/\r?\nm=/).find(s => s.startsWith(kind)) ?? '';
 
-test('the offer: H.264 only (Constrained High, as itself and as High, then Constrained Baseline) with nack, pli and REMB, sendonly; Opus both ways (for the microphone); one data section; host candidates only', async () => {
+test('the offer: H.264 only (and spare packets for it) (Constrained High, as itself and as High, then Constrained Baseline) with nack, pli and REMB, sendonly; Opus both ways (for the microphone); one data section; host candidates only', async () => {
   const peer = new HostPeer({ iceServers: [], iceLoopback: true });
   try {
     const sdp = await peer.createOffer();
     assert.equal(peer.offerSdp, sdp);
     const video = section(sdp, 'video');
     const pts = video.split('\n')[0].trim().split(' ').slice(3);
-    assert.equal(pts.length, 3, 'three video codecs: H.264 Constrained High under both its labels, then Constrained Baseline');
+    assert.equal(pts.length, 4, 'three video codecs: H.264 Constrained High under both its labels, then Constrained Baseline; and the spare packets');
+    assert.match(video, new RegExp(`a=rtpmap:${pts[3]} flexfec-03/90000`));
+    assert.match(video, new RegExp(`a=ssrc-group:FEC-FR ${peer.videoSender.ssrc} ${peer.spareSsrc}\\r?\\n`));
+    assert.equal(peer.spares, null, 'none before the viewer has said it takes them');
     const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     for (const [pt, fmtp] of [[pts[0], VIDEO_FMTP_HIGH], [pts[1], VIDEO_FMTP_HIGH_PLAIN], [pts[2], VIDEO_FMTP]]) {
       assert.match(video, new RegExp(`a=rtpmap:${pt} [hH]264/90000`));

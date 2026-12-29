@@ -7,12 +7,13 @@
 // answer texts are kept because the sign-in proofs are bound to them (site/js/shared/bind.js).
 import { crc32c, RTCPeerConnection, RTCSctpTransport, Connection, createSelfSignedCertificate, SignatureAlgorithm, HashAlgorithm,
   NamedCurveAlgorithm, useH264, useOPUS, useNACK, usePLI, useREMB, useSdesMid, useAbsSendTime,
-  RTCRtpHeaderExtensionParameters, SrtpSession } from 'werift';
+  RTCRtpCodecParameters, RTCRtpHeaderExtensionParameters, SrtpSession } from 'werift';
 import { CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../../../site/js/shared/proto.js';
 import { fingerprintBytes } from '../../../site/js/shared/bind.js';
 import { routeOf } from '../../../site/js/shared/route.js';
-import { X509Certificate } from 'node:crypto';
+import { X509Certificate, randomBytes } from 'node:crypto';
 import { netemSend, parseNetem } from './netem.mjs';
+import { SPARE_CODEC, offerSpares, spareType } from './fec.mjs';
 import { patchSrtpRollover } from './srtp-roc.mjs';
 import { patchSrtpKeys } from './srtp-keys.mjs';
 import { patchDtlsKeys } from './dtls-keys.mjs';
@@ -508,7 +509,9 @@ export function peerConfig({ iceServers = [], iceLoopback = false, dtlsKeys = nu
     iceServers: iceServers.map(s => ({ ...s })),
     codecs: {
       video: [VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, VIDEO_FMTP]
-        .map(parameters => useH264({ rtcpFeedback: [useNACK(), usePLI(), useREMB()], parameters })),
+        .map(parameters => useH264({ rtcpFeedback: [useNACK(), usePLI(), useREMB()], parameters }))
+        // Spare packets (fec.mjs), for a browser that takes them.
+        .concat(new RTCRtpCodecParameters({ ...SPARE_CODEC, clockRate: 90000 })),
       audio: [useOPUS({ parameters: OPUS_FMTP })],
     },
     // abs-send-time lets the browser's bandwidth estimator (the source of REMB) measure delay changes.
@@ -572,6 +575,7 @@ export class HostPeer {
     openAtOnce(this.pc.sctpTransport, Object.values(this.channels));
     sendWithCookie(this.pc.sctpTransport.sctp);
     deliverAll(this.pc.sctpTransport.sctp);
+    this.spareSsrc = randomBytes(4).readUInt32BE() || 1; // the stream of spare packets
     this.offerSdp = null;
     this.answerSdp = null;
     this.closed = false;
@@ -580,6 +584,8 @@ export class HostPeer {
   get videoSender() { return this.videoTransceiver.sender; }
   // The H.264 profile agreed with this viewer (known once its answer is in).
   get videoProfile() { return profileOf(this.videoTransceiver.sender.codec); }
+  // How this viewer takes spare packets (fec.mjs), or null: it doesn't.
+  get spares() { const type = spareType(this.answerSdp); return type ? { type, ssrc: this.spareSsrc } : null; }
   get audioSender() { return this.audioTransceiver.sender; }
   get connectionState() { return this.pc.connectionState; }
 
@@ -598,7 +604,7 @@ export class HostPeer {
     if (this.netem) this._pretendLink();
     const complete = await waitForGathering(this.pc, timeoutMs);
     if (!complete) this.log?.warn('ICE gathering did not finish in time; sending the candidates found so far');
-    this.offerSdp = this.pc.localDescription.sdp;
+    this.offerSdp = this._offered();
     this._holdEarlyDtls();
     this.onOffer?.(this.offerSdp);
     return this.offerSdp;
@@ -706,8 +712,10 @@ export class HostPeer {
   async renewOffer({ timeoutMs = GATHER_TIMEOUT_MS } = {}) {
     await this.pc.setLocalDescription(await this.pc.createOffer({ iceRestart: true }));
     await waitForGathering(this.pc, timeoutMs);
-    return this.pc.localDescription.sdp;
+    return this._offered();
   }
+
+  _offered() { return offerSpares(this.pc.localDescription.sdp, this.videoSender.ssrc, this.spareSsrc); }
 
   // Resolves once the new path carries. (werift's own connect() does nothing while DTLS is up, so after a restart no path was
   // ever chosen and nothing sent from here left; December 2026.)

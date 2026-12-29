@@ -1081,6 +1081,52 @@ test('sender: a share asked for again is not believed for ever when little is be
   clearInterval(m.pacer.timer);
 });
 
+test('spare packets: only where packets are lost, far away, on a link that is not full; the picture leaves room for them', () => {
+  const run = ({ rtt = 0.12, takes = true, kbps = 6000 } = {}) => {
+    let t = 0;
+    const told = [], out = [], video = fakeSender(1);
+    video.rtpCache = [];
+    video.sendRtp = function (p) {
+      p.header.payloadType = 97; p.header.ssrc = 1;
+      this.rtpCache[p.header.sequenceNumber % 128] = p; this.sent.push(p); return Promise.resolve();
+    };
+    video.dtlsTransport = { sendRtp(payload, header) { out.push({ payload, header }); return Promise.resolve(); } };
+    const m = new MediaSender({ video, quality: 'balanced', now: () => t, onBitrate: k => told.push(k), spares: takes ? { type: 100, ssrc: 77 } : null });
+    m.bitrate.target = kbps;
+    const second = asked => {
+      for (let f = 0; f < 60; f++) for (let i = 0; i < 10; i++) m._sendVideoPacket({ payload: Buffer.alloc(1200, f), marker: i === 9 }, m.f = i ? m.f : { ts: f });
+      t += 1000; m.bitrate.noteRtt(rtt); m.asked.n += asked; m._judgeAsked();
+    };
+    return { m, second, told, out, video, end: () => clearInterval(m.pacer.timer) };
+  };
+  const a = run();
+  a.second(0);
+  assert.deepEqual([a.m.sparing, a.out.length], [false, 0], 'nothing lost: none');
+  a.second(12);
+  assert.equal(a.m.sparing, true, '1% lost');
+  assert.ok(a.told.at(-1) < 6000 * 0.95 && a.told.at(-1) > 6000 * 0.88, `the picture gets ${a.told.at(-1)} of 6000`);
+  a.second(0);
+  assert.equal(a.out.length, 60, 'one a picture of ten packets');
+  assert.deepEqual([a.out[0].header.payloadType, a.out[0].header.ssrc, (a.out[1].header.sequenceNumber - a.out[0].header.sequenceNumber) & 0xffff], [100, 77, 1], 'in their own stream');
+  const n = a.video.sent.map(p => p.header.sequenceNumber);
+  assert.ok(n.every((x, i) => !i || ((x - n[i - 1]) & 0xffff) === 1), 'the picture\'s own numbers go on without a gap');
+  for (let i = 0; i < 11; i++) a.second(0);
+  assert.equal(a.m.sparing, false, 'ten seconds with nothing lost: no more');
+  assert.equal(a.told.at(-1), a.m.bitrate.target, 'and the picture has it all again');
+  a.second(20);
+  assert.equal(a.m.sparing, true);
+  a.m.bitrate.fullAt = 1e9; // the link is full
+  a.second(20);
+  assert.equal(a.m.sparing, false, 'full: they would only lose more');
+  a.end();
+  for (const [what, o] of [['near: asked for again it is there at once', { rtt: 0.012 }], ['a viewer that does not take them', { takes: false }], ['a picture of a packet or two', { kbps: 1200 }]]) {
+    const r = run(o);
+    for (let i = 0; i < 4; i++) { r.m.bitrate.target = o.kbps ?? 6000; r.second(12); }
+    assert.deepEqual([r.m.sparing, r.out.length], [false, 0], what);
+    r.end();
+  }
+});
+
 test('around a freeze: how long an echo took then, beside the usual', () => {
   let t = 0;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
