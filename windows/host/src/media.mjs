@@ -478,13 +478,13 @@ export class BitrateController {
   }
 
   // The link suddenly carries only `kbps`, with `late` ms waiting in it (MediaSender._watchEcho).
-  noteDip(kbps, late) {
+  noteDip(kbps, late, measured = true) {
     if (!(kbps < this.target * 0.8)) return false;
     const t = this.now(), before = this.target;
     this._cut(t, kbps * 0.85, `packets queueing ${Math.round(late)} ms, ${Math.round(kbps)} kbit/s getting through`);
     if (this.target >= before) return false;
     this.ceiling = Math.min(this.ceiling || Infinity, Math.max(kbps, this.floor));
-    this.doubtAt = -Infinity; // (measured)
+    if (measured) this.doubtAt = -Infinity;
     this._full(t);
     return true;
   }
@@ -1520,6 +1520,14 @@ const EASE_SHARE = 0.2, EASE_KBPS = 150, EASE_MOST_MS = 4000; // (EASE_KBPS: nev
 // (The echo lost, or a page too busy to answer: the browser's own report that the last packet is there says it too. Neither:
 // HOLD_MOST_MS.)
 const EASE_HOLD_MS = 250, HOLD_MOST_MS = 2500;
+// No signal at all for a moment (a lift, a tunnel): the echoes sent meanwhile are lost, and the data channel sends them again up to
+// a second after the signal is back, the picture waiting for them: 2.1-2.2 s for each 1.5 s without (latency.bench.mjs, blink=1500,
+// 29 December 2026). So from the first late echo on, the connection's own question (STUN, which the browser answers by itself) goes
+// every ASK_EVERY_MS. Answered as fast as ever, nothing waits on the way: on with the picture at once. Answered late, the buffer
+// is full, and the echoes say how much the link carries; what was lost of them goes again at once.
+// (While nothing is answered, nothing that is sent arrives: so it is held for longer then.)
+// (ASK_AHEAD_MS: the browser answers a question sooner than its page an echo.)
+const ASK_EVERY_MS = 100, ASK_LATE_MS = 50, ASK_AHEAD_MS = 30, FULL_GUESS_KBPS = 1000, HOLD_ASKED_MS = 10_000;
 
 // After a weak spell of 6 s a home network of 20 Mbit/s was held at what it had carried last, 120 to 450 kbit/s, and climbed from
 // there by a seventh each 1.5 s, or 3% past the limit found: a picture 640 wide at 8 to 30 a second for the next 25 s
@@ -1549,7 +1557,7 @@ const AFRESH_MS = 3000, AFRESH_UNDER = 0.5, AFRESH_STEP = 4, AFRESH_MAX_MS = 60_
 // One per viewer session. Nothing goes out until start() (called once the viewer has signed in).
 export class MediaSender {
   constructor({ video, audio, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {},
-    onSlow = () => {}, echo = null, now = () => Date.now() }) {
+    onSlow = () => {}, echo = null, ask = null, nudge = () => {}, now = () => Date.now() }) {
     this.video = video;   // werift RTCRtpSender (or anything with sendRtp, ssrc and the feedback events)
     this.audio = audio;
     this.log = log;
@@ -1560,6 +1568,8 @@ export class MediaSender {
     this.sentBytes = 0;  // of video, ever
     this.now = now;
     this.echo = echo;     // (n) sends the viewer a message it sends straight back (noteEcho), or null
+    this.ask = ask;       // (answered) asks the viewer's browser whether it is there, see ASK_EVERY_MS; or null
+    this.nudge = nudge;   // sends again at once what the viewer has not confirmed
     this.swift = { kbps: 0, notBefore: 0, rest: SWIFT_REST_MS }; // see SWIFT_MS
     this.echoing = null;  // the one on its way: { n, at, bytes, from }
     this.answered = null; // the first pictures' cut, until what was sent before it is past: see _lossOver
@@ -1958,6 +1968,51 @@ export class MediaSender {
     this._watchMost(EASE_MOST_MS);
     this.encodeAt(this.bitrate.target);
     this._watchAsk(t);
+    this._askOn(z);
+  }
+
+  // See ASK_EVERY_MS.
+  _askOn(z) {
+    if (!this.ask || !this.enabled || this.watch.eased !== z) return;
+    this._askOnce(z);
+    setTimeout(() => this._askOn(z), ASK_EVERY_MS).unref?.();
+  }
+
+  _askOnce(z) {
+    const q = { at: this.now(), bytes: this.sentBytes };
+    this.ask?.(() => this._askedBack(z, q));
+  }
+
+  _askedBack(z, q) {
+    const w = this.watch, t = this.now();
+    if (!this.enabled || w.eased !== z) return;
+    q.back = t;
+    if (t - q.at - this._watchBase() >= ASK_LATE_MS + this.bitrate.noiseMs) z.queued ??= { t, bytes: q.bytes, missing: this.missingBytes };
+    if (z.queued || z.first) { setTimeout(() => this._askedLate(z, q), ASK_AHEAD_MS).unref?.(); return; }
+    this.log?.info(`nothing came back for ${Math.round(t - z.t + z.allow)} ms: the link is there again`);
+    this.nudge();
+    if (!z.held && q.at - z.t > ASK_EVERY_MS * 1.5) this._hold(); // (two questions lost: so are the last pictures, and a whole one is sooner than all of those again)
+    this._watchOver();
+  }
+
+  // An answer with a queue on the way, or after an echo: those sent before the question have had the time to be back too.
+  _askedLate(z, q) {
+    const w = this.watch;
+    if (!this.enabled || w.eased !== z) return;
+    if (!(q.at < z.nudged) && [...w.out.values()].some(e => e.at <= q.at)) { z.nudged = this.now(); this.nudge(); } // (lost)
+    if (!z.queued) { this._watchOver(); return; }
+    // All that waited is through. No echo said how fast: lost, as the buffer was full. (Sent again, they come together, which
+    // says nothing: taken for a fast link, one that fell from 8 to 1 Mbit/s got everything again and stood still twice as long.)
+    // The questions say it then, or it is a guess. (A fifth of what went out was one too: 211 and 377 on a link of 1000.) Too low: see SHOWN_MS.
+    if (!z.held || q.at < z.heldAt) return;
+    if (!z.judged) {
+      const from = z.queued, through = q.bytes - from.bytes - (this.missingBytes - from.missing);
+      const kbps = through >= PROOF_BYTES ? Math.min(z.sent, through * 8 / Math.max(1, q.back - from.t)) : Math.max(z.kbps, Math.min(z.sent / 2, FULL_GUESS_KBPS));
+      this.shown = [];
+      z.cut = this.bitrate.noteDip(kbps, q.back - q.at - this._watchBase(), false);
+      this.log?.info(`the echoes were lost in a full link: it carries about ${Math.round(kbps)} kbit/s now`);
+    }
+    this._watchOver();
   }
 
   _watchMost(ms) {
@@ -1996,7 +2051,9 @@ export class MediaSender {
     this._watchAsk(this.now());
     w.eased.held = WATCH_ECHO + w.n;
     w.eased.last = this.vseq;
-    this._watchMost(HOLD_MOST_MS);
+    w.eased.heldAt = this.now();
+    this._askOnce(w.eased);
+    this._watchMost(this.ask ? HOLD_ASKED_MS : HOLD_MOST_MS);
   }
 
   // Around a freeze the page noticed so long ago (it looks once a second): the longest gap between pictures coming from the
@@ -2027,6 +2084,7 @@ export class MediaSender {
     while (w.rtts.length > WATCH_KNOWN && t - w.rtts[0][0] > WATCH_BASE_MS) w.rtts.shift();
     if (!w.eased) { clearTimeout(w.timer); return; }
     const z = w.eased, late = rtt - this._watchBase();
+    if (e.at < z.nudged) return; // (sent again: when it came says nothing)
     if (!z.first) { z.first = { t, bytes: e.bytes, missing: this.missingBytes }; if (!w.out.size) this._watchAsk(t); return; }
     if (!z.judged) {
       z.judged = true;

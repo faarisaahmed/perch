@@ -4,8 +4,8 @@ import { SoftViewer } from './soft-viewer.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-export async function connect({ tamperAnswer } = {}) {
-  const host = new HostPeer({ iceServers: [], iceLoopback: true });
+export async function connect({ tamperAnswer, netem = null } = {}) {
+  const host = new HostPeer({ iceServers: [], iceLoopback: true, netem });
   const viewer = new SoftViewer({ brokers: [] });
   const pc = viewer._peer();
   const offer = await host.createOffer();

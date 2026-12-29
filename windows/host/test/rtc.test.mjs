@@ -6,6 +6,7 @@ import dgram from 'node:dgram';
 import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
 import { HostPeer, retrySooner, deliverAll, joinInAnyOrder, finishWithNext, goOnceChosen, fixFeedbackRouting, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
+import { parseNetem } from '../src/netem.mjs';
 import { ICE_SERVERS } from '../../site/js/shared/proto.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -99,6 +100,26 @@ test('a werift viewer connects; channels have the right labels and reliability; 
   } finally {
     await host.close();
     await pc.close();
+  }
+});
+
+test('the viewer\'s browser can be asked whether it is there, over the pretend link too', async () => {
+  for (const netem of [null, parseNetem('delay=80'), parseNetem('blink=60000,blinkAt=0')]) {
+    const { host, pc } = await connect(netem?.blink ? {} : { netem });
+    try {
+      assert.equal(await waitConnected(host), 'connected');
+      if (netem?.blink) { host.netem = netem; host._pretendLink(); }
+      let took = null;
+      const at = performance.now();
+      host.ask(() => { took = performance.now() - at; });
+      for (let i = 0; i < 40 && took === null; i++) await sleep(10);
+      if (netem?.blink) { assert.equal(took, null, 'no signal, no answer'); continue; }
+      assert.ok(took !== null && took >= (netem ? 78 : 0), `answered after ${took} ms`);
+    } finally {
+      await host.close();
+      await pc.close();
+    }
+    host.ask(() => assert.fail('asked after the end'));
   }
 });
 

@@ -99,6 +99,8 @@ function waitOn(c) {
   return true;
 }
 
+const ASK_WAIT_MS = 3000; // see HostPeer.ask
+
 export function applyWeriftPatches() {
   const ice = Connection.prototype;
   if (!ice.__perchNoDefaultStun) {
@@ -606,7 +608,8 @@ export class HostPeer {
   _pretendLink() {
     const ice = this.pc.iceTransports?.[0]?.connection;
     if (!ice || typeof ice.send !== 'function') throw new Error('werift changed: no ICE connection to send through');
-    ice.send = netemSend(ice.send, this.netem);
+    const { send } = ice;
+    ice.send = netemSend(data => data.go ? data.go() : send(data), this.netem); // (go: a question of ask())
     this.netemStats = ice.send.stats;
     const { back, backDelay } = this.netem;
     if (back || backDelay) {
@@ -674,6 +677,22 @@ export class HostPeer {
     // (Its message came signed and over this very path, which is as good as an answer to "are you there".)
     if (c?.consentFresh === false && c.nominated && (c.state === 'connected' || c.state === 'completed')) c.queryConsent();
     if (s?.timer3Handle) { clearTimeout(s.timer3Handle); s.timer3Expired(); }
+  }
+
+  // Asks the browser whether it is there, once, on the path in use; `answered` is called when it says so, which it does by
+  // itself, whatever its page is busy with. (The same question werift asks every 5 s, so nothing new to a browser.)
+  ask(answered) {
+    const c = this.pc.iceTransports?.[0]?.connection, pair = c?.nominated;
+    if (!pair || !c.remotePassword || (c.state !== 'connected' && c.state !== 'completed')) return;
+    const { localUsername, remoteUsername, iceControlling } = c;
+    let { protocol } = pair;
+    if (this.netem) {
+      const real = protocol;
+      protocol = Object.create(real, { sendStun: { value: async (m, addr) => c.send({ length: m.bytes.length, go: () => real.sendStun(m, addr) }) } });
+    }
+    const request = c.buildRequest({ nominate: false, localUsername, remoteUsername, iceControlling, localCandidate: pair.localCandidate });
+    protocol.request(request, pair.remoteAddr, Buffer.from(c.remotePassword, 'utf8'), { retransmissions: 0, responseTimeout: ASK_WAIT_MS })
+      .then(() => { if (!this.closed) answered(); }, () => {});
   }
 
   // How long a viewer that answers nothing is waited for, beyond werift's 30 s (0: not at all).

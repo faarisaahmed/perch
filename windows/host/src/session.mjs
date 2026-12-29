@@ -532,6 +532,8 @@ export class Session {
       onKeyframe: () => this.hub.keyframe(this),
       onBitrate: kbps => this.hub.bitrate(this, kbps),
       echo: this.guest ? null : n => this._send({ t: 'echo', n }),
+      ask: this.peer.ask ? answered => this.peer.ask(answered) : null,
+      nudge: () => this.peer.nudge?.(),
       // (The frame rate is chosen again: 60 at once where the link has room, not after four readings two seconds apart.)
       onRoom: () => {
         if (this.guest) return;

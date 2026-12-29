@@ -2086,11 +2086,21 @@ function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, s
 }
 
 // A session under way at 30 pictures a second and `kbps`, over a link of 20 Mbit/s that from the third second on carries `dip` for
-// `forMs` (0: nothing at all). `mute`: the page stops answering then.
-function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room = 0, buffer = 1500, reports = false }) {
+// `forMs` (0: nothing at all). `mute`: the page stops answering then. `gone`: what is sent in that time is lost, an echo goes again
+// after 400 ms, 800, then each second, or when told to. `asks`: the browser can be asked whether it is there.
+// `full`: an echo has no room in a full buffer either.
+function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room = 0, buffer = 1500, reports = false, gone = false, asks = false, full = false }) {
   tm.mock.timers.enable({ apis: ['setTimeout'] });
   let t = 1000, free = 0, lost = 0, told = 6000;
   const backs = [], late = [], says = [], wholes = [], sentAt = [], start = 4000, end = start + forMs;
+  const answers = [], asked = [], nothing = () => gone && t >= start && t < end;
+  let unsent = [], again = Infinity, wait = 400;
+  const echo = n => {
+    if (nothing() || unsent.length || (full && free - t > buffer)) { unsent.push(n); if (again === Infinity) again = t + wait; return; } // (in order: none overtakes a lost one)
+    free = through(60);
+    if (!mute || t < start) backs.push({ n, at: free + 60 });
+  };
+  const resend = () => { const all = unsent; unsent = []; wait = Math.min(1000, wait * 2); again = Infinity; for (const n of all) echo(n); };
   let whole = false;
   const video = fakeSender(1111);
   // When `bytes` more are through the link, going in now.
@@ -2104,10 +2114,11 @@ function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room 
   };
   const m = new MediaSender({ video, quality: 'balanced', now: () => t, onBitrate: k => { told = k; says.push([t - start, k]); },
     onKeyframe: () => { if (t >= start) { whole = true; wholes.push([t - start, m.bitrate.target, Math.round(free - t)]); } },
-    echo: n => { free = through(60); if (!mute || t < start) backs.push({ n, at: free + 60 }); } });
+    echo, nudge: resend,
+    ask: asks ? answered => { asked.push(t - start); if (nothing() || free - t > buffer) return; free = through(100); answers.push({ answered, at: free + 60 }); } : null });
   m._sendVideoPacket = p => {
     if (t >= start) sentAt.push(t - start);
-    if (free - t > buffer) { lost++; return; }
+    if (nothing() || free - t > buffer) { lost++; return; }
     free = through(p.payload.length); m.recent.push([t, p.payload.length]); m.recentBytes += p.payload.length; m.sentBytes += p.payload.length;
     late.push([t - start, free + 30 - t]);
   };
@@ -2124,13 +2135,15 @@ function watched(tm, { dip = 20_000, forMs = 0, kbps = 2500, mute = false, room 
         m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(Math.round(size / n)) })), bytes: size, keyframe: t < 1034 || whole });
         whole = false;
       }
+      if (t >= again) resend();
+      for (const a of answers.filter(a => a.at <= t)) { answers.splice(answers.indexOf(a), 1); a.answered(); }
       if (room && t === 2000) Object.assign(m.bitrate, { ceiling: room, ceilingAt: t });
       if (t % 5 === 0) m.pacer._tick();
       for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
       tm.mock.timers.tick(1);
     }
   } finally { globalThis.setInterval = every; }
-  const r = { lost, worst: Math.max(...late.filter(l => l[0] > -500).map(l => l[1])), says: says.filter(s => s[0] > 0), target: m.bitrate.target, eased: m.watch.eased, told, wholes, quiet: Math.max(0, ...sentAt.map((x, i) => x - (sentAt[i - 1] ?? x))) };
+  const r = { lost, worst: Math.max(...late.filter(l => l[0] > -500).map(l => l[1])), says: says.filter(s => s[0] > 0), target: m.bitrate.target, eased: m.watch.eased, told, wholes, asked, quiet: Math.max(0, ...sentAt.map((x, i) => x - (sentAt[i - 1] ?? x))) };
   m.pacer.timer = null; m.stop(); tm.mock.timers.reset();
   return r;
 }
@@ -2174,6 +2187,35 @@ test('a page that stops answering on a good link: the picture is back with the b
   const r = watched(t, { mute: true, reports: true });
   assert.deepEqual([r.wholes.length, r.lost, r.target, r.eased], [1, 0, 6000, null], 'once, not at each report');
   assert.ok(r.wholes[0][0] <= 1500 && r.quiet < 1100, JSON.stringify([r.wholes, r.quiet]));
+});
+
+test('no signal for a moment: the picture goes on as soon as the browser can be asked again, not when the lost echoes have gone again', t => {
+  for (const forMs of [700, 1500, 2900, 5000]) {
+    const r = watched(t, { dip: 0, forMs, gone: true, asks: true }), before = watched(t, { dip: 0, forMs, gone: true });
+    assert.equal(r.wholes.length, 1, JSON.stringify([forMs, r.wholes]));
+    assert.ok(r.wholes[0][0] >= forMs && r.wholes[0][0] <= forMs + 170, `${forMs} ms without: a whole picture after ${r.wholes[0][0]}`);
+    const was = before.wholes.at(-1)[0];
+    assert.ok(was > r.wholes[0][0] || was < forMs, `sooner than before, when it came later, or was sent while there was no signal: ${was}`);
+    assert.deepEqual([r.target, r.told, r.eased], [6000, 6000, null], 'as much as before');
+    assert.ok(r.asked.length <= forMs / 100 + 1 && r.asked.at(-1) <= forMs + 100, `asked ${r.asked.length} times, and no more once it is back`);
+  }
+  assert.deepEqual(watched(t, { asks: true }).asked, [], 'a good link is not asked');
+});
+
+test('... a link that carries less is still measured by the echoes, and a page too busy to answer costs nothing', t => {
+  for (const o of [{ dip: 700, forMs: 5000 }, { dip: 1000, forMs: 3000, kbps: 6000, buffer: 1200 }, { dip: 500, forMs: 5000, room: 2600 }]) {
+    const r = watched(t, { ...o, asks: true }), was = watched(t, o);
+    assert.ok(Math.abs(r.target - was.target) < 100 && r.target < 1050, `${JSON.stringify(o)}: ${r.target}, without asking ${was.target}`);
+    assert.ok(r.wholes.length === 1 && r.wholes[0][0] <= was.wholes[0][0] + 50 && r.wholes[0][2] <= 0, JSON.stringify([r.wholes, was.wholes]));
+  }
+  // The echoes lost in a buffer that is full before the first is late: cut all the same, and once.
+  for (const buffer of [200, 400, 800]) {
+    const r = watched(t, { dip: 1000, forMs: 5000, kbps: 6000, buffer, full: true, asks: true });
+    assert.ok(r.target > 600 && r.target <= 1200 && r.wholes.length === 1 && r.wholes[0][2] <= 10, JSON.stringify([buffer, r.target, r.wholes, r.says]));
+  }
+  const mute = watched(t, { mute: true, asks: true });
+  assert.deepEqual([mute.target, mute.told, mute.eased, mute.wholes.length], [6000, 6000, null, 0]);
+  assert.ok(mute.quiet < 100, `nothing held back: ${mute.quiet} ms`);
 });
 
 // What a session has come to on a link that died under it.
