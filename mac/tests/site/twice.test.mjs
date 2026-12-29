@@ -28,3 +28,22 @@ test('... only once to a computer that does not know that, and by the relay, whi
     assert.deepEqual([c.channels.input.sent, c.channels.pointer.sent], [[{ t: 'rel' }], []]);
   }
 });
+
+test('the steps of signing in go twice too, numbered; once signed in, or when long, once', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const c = linked({ live: false }), { pointer } = c.channels, control = c.channels.control = channel();
+  c.send({ t: 'pair1' }); c.send({ t: 'code', code: '1' });
+  assert.deepEqual([control.sent, pointer.sent], [[{ cq: 1, t: 'pair1' }, { cq: 2, t: 'code', code: '1' }], []]);
+  t.mock.timers.tick(20);
+  assert.deepEqual(pointer.sent, control.sent);
+  assert.ok(JSON.stringify(pointer.sent[0]).startsWith('{"cq":'), 'how the host tells it from input');
+  c.send({ t: 'x', s: 'y'.repeat(9000) }); t.mock.timers.tick(20);
+  assert.deepEqual([control.sent.at(-1).cq, pointer.sent.length], [3, 2], 'long: numbered, once');
+  c.live = true; c.send({ t: 'keyframe' }); t.mock.timers.tick(20);
+  assert.deepEqual([control.sent.at(-1), pointer.sent.length], [{ t: 'keyframe' }, 2]);
+  for (const o of [{ caps: [] }, { pc: null }]) {
+    const old = linked({ live: false, ...o }); old.channels.control = channel();
+    old.send({ t: 'pair1' }); t.mock.timers.tick(20);
+    assert.deepEqual([old.channels.control.sent, old.channels.pointer.sent], [[{ t: 'pair1' }], []]);
+  }
+});

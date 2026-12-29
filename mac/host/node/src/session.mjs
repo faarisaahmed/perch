@@ -109,6 +109,7 @@ export class Session {
     this.controlRate = new RateLimiter(CONTROL_RATE);
     this.clipPartRate = new RateLimiter(CLIP_PART_RATE);
     this.inputRate = new RateLimiter(INPUT_RATE);
+    this.controlDone = 0; // the last numbered step of signing in acted on, see _onControl
     this.inputDone = 0; // the last numbered input message acted on, see _numbered
     this.inputEarly = new Map(); // number -> message: copies that came before one still missing
     this.pointerRate = new RateLimiter(POINTER_RATE);
@@ -245,7 +246,8 @@ export class Session {
 
   // --- control channel ---
 
-  _onControl(data) {
+  // `copy`: a step of signing in that came a second time, on the pointer channel (_onInput).
+  _onControl(data, copy = false) {
     if (this.state === 'ended') return;
     if (typeof data !== 'string' || data.length > MAX_CONTROL_BYTES) return this._protocol('control message too big or not text');
     // Pieces of a clipboard image come many at once; they have their own allowance, for a signed-in viewer only.
@@ -254,6 +256,13 @@ export class Session {
     let msg;
     try { msg = JSON.parse(data); } catch { return this._protocol('control message is not JSON'); }
     if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return this._protocol('control message has no type');
+    // Numbered (cq): each counts once, whichever way it came first. A copy counts only as the very next one: anything else waits
+    // for the control channel, which brings them all, in order.
+    if (copy && msg.cq !== this.controlDone + 1) return;
+    if (Number.isSafeInteger(msg.cq) && msg.cq > 0) {
+      if (msg.cq <= this.controlDone) return;
+      this.controlDone = msg.cq;
+    }
     // Handlers wait on crypto; run them one at a time, in order.
     let running = false;
     this.chain = this.chain.then(() => { running = this.state === 'ready'; return this._handle(msg); }).catch(e => {
@@ -1021,6 +1030,8 @@ export class Session {
 
   _onInput(data, channel) {
     this.heard = true;
+    // A lost step of signing in took 0.6-1.4 s to be sent again by the browser (5% lost, December 2026), so they come twice too.
+    if (channel === 'pointer' && typeof data === 'string' && data.startsWith('{"cq":')) { if (this.state !== 'ready') this._onControl(data, true); return; }
     if (this.guest) return; // view only, always
     if (this.state !== 'ready') {
       this.stats.inputDroppedBeforeSignIn++;

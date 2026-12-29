@@ -2783,3 +2783,28 @@ test('over the relay: a limit found in a dip is tried again soon; one the link a
   assert.equal(always.b.dipAt, 0);
   assert.equal(always.b.dipFor, 10000);
 });
+
+test('sound goes twice, the same packet 10 ms later: not on a link with little room, nor while it slows down, nor after the end', tm => {
+  tm.mock.timers.enable({ apis: ['setTimeout'] });
+  const audio = fakeSender(2222), again = [];
+  audio.rtpCache = [];
+  audio.sendRtp = function (p) { this.rtpCache[p.header.sequenceNumber % 128] = p; this.sent.push(p); return Promise.resolve(); };
+  audio.dtlsTransport = { sendRtp: (payload, header) => { again.push([header.sequenceNumber, payload]); return Promise.resolve(); } };
+  const m = new MediaSender({ video: fakeSender(1111), audio, quality: 'balanced', now: () => 0 });
+  m.start();
+  let n = 0;
+  const say = () => { m.pushAudio({ ptsUs: 1e6 + 20000 * n, data: Buffer.alloc(80, ++n) }); return audio.sent.at(-1); };
+  m.bitrate.target = 3000;
+  const p = say();
+  tm.mock.timers.tick(9);
+  assert.equal(again.length, 0, 'not at once: what loses one packet loses the next');
+  tm.mock.timers.tick(1);
+  assert.deepEqual(again, [[p.header.sequenceNumber, p.payload]], 'under the same number, so the browser plays it once');
+  m.bitrate.target = 500; say(); tm.mock.timers.tick(20);
+  assert.equal(again.length, 1, 'little room: once');
+  m.bitrate.target = 3000; m.watch.eased = {}; say(); tm.mock.timers.tick(20);
+  assert.equal(again.length, 1, 'a link that is slowing down: once');
+  m.watch.eased = null; say(); m.stop(); tm.mock.timers.tick(20);
+  assert.equal(again.length, 1, 'over');
+  assert.equal(audio.sent.length, 4);
+});

@@ -1942,3 +1942,30 @@ test('input that comes twice: the first copy counts, always in order, and nothin
   s.guest = true; send('input', 400);
   assert.deepEqual(taken(), [], 'someone who only watches types nothing');
 });
+
+test('steps of signing in that come twice: each once, in order, and none by the side door once signed in', async () => {
+  const did = [], ended = [];
+  const s = Object.assign(Object.create(Session.prototype), { state: 'hi', guest: false, controlDone: 0, inputDone: 0, inputEarly: new Map(), chain: Promise.resolve(),
+    controlRate: { take: () => true }, clipPartRate: { take: () => true }, inputRate: { take: () => true }, pointerRate: { take: () => true },
+    stats: { inputRejected: 0, inputForwarded: 0, inputDroppedBeforeSignIn: 0 }, now: () => 0, hub: { input: () => { throw new Error('input'); } },
+    _handle: async m => { did.push(m.n); }, _protocol: why => { ended.push(why); } });
+  const text = (cq, n = cq) => JSON.stringify({ cq, t: 'code', n });
+  const copy = (...a) => s._onInput(text(...a), 'pointer'), real = (...a) => s._onControl(text(...a));
+  const done = async () => { await s.chain; return did.splice(0); };
+  copy(1); real(1); copy(1);
+  assert.deepEqual(await done(), [1], 'the copy first: once');
+  real(2); copy(2);
+  assert.deepEqual(await done(), [2], 'the copy last: once (a wrong code never counts twice)');
+  copy(4); copy(5);
+  assert.deepEqual(await done(), [], 'one before them is missing: left to the control channel');
+  copy(3); real(3); real(4); real(5);
+  assert.deepEqual(await done(), [3, 4, 5]);
+  s._onControl(JSON.stringify({ t: 'code', n: 'plain' }));
+  assert.deepEqual(await done(), ['plain'], 'not numbered, as from older pages: as ever');
+  for (const cq of ['6', 6.5, null, -1]) copy(cq, 'odd');
+  assert.deepEqual(await done(), []);
+  s._onInput(JSON.stringify({ t: 'code', cq: 6, n: 'x' }), 'pointer');
+  assert.deepEqual([await done(), s.stats.inputDroppedBeforeSignIn], [[], 1], 'input before signing in: dropped');
+  for (const state of ['ready', 'ended']) { s.state = state; copy(6); assert.deepEqual(await done(), [], state); }
+  assert.deepEqual(ended, []);
+});

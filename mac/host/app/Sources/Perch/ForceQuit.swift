@@ -9,6 +9,8 @@ enum ForceQuit {
     /// The menu item's action, the same in every language.
     static let action = "_forceQuitPanelRequested:"
     private static let answerWithin: Float = 0.7
+    /// It took 325-344 ms on a busy Mac.
+    private static let shownWithin: TimeInterval = 1.5
     private static let queue = DispatchQueue(label: "perch.force-quit", qos: .userInitiated)
 
     static func open() {
@@ -16,11 +18,18 @@ enum ForceQuit {
             // (Open already, or the lock screen, which is loginwindow's too.)
             guard !loginwindowShows() else { return }
             let t = Date()
+            var tries = 3
             for app in candidates() {
                 guard let item = menuItem(of: app.processIdentifier),
                       AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { continue }
-                Log.shared.info("Force Quit window asked for through \(app.localizedName ?? "an app")'s menu, \(Int(Date().timeIntervalSince(t) * 1000)) ms")
-                return
+                let name = app.localizedName ?? "an app"
+                if appears(within: shownWithin) {
+                    Log.shared.info("Force Quit window open, through \(name)'s menu, \(Int(Date().timeIntervalSince(t) * 1000)) ms")
+                    return
+                }
+                Log.shared.warn("Force Quit window asked for through \(name)'s menu, but it didn't come")
+                tries -= 1
+                if tries == 0 { return }
             }
             Log.shared.warn("couldn't open the Force Quit window: no app's Apple menu answered")
         }
@@ -41,6 +50,15 @@ enum ForceQuit {
         guard let bar = get(app, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
         guard let apple = children(bar as! AXUIElement).first, let menu = children(apple).first else { return nil }
         return children(menu).first { get($0, kAXIdentifierAttribute) as? String == action }
+    }
+
+    private static func appears(within: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(within)
+        while Date() < end {
+            if loginwindowShows() { return true }
+            usleep(50_000)
+        }
+        return false
     }
 
     private static func loginwindowShows() -> Bool {

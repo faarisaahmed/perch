@@ -420,6 +420,9 @@ To a Mac with `twice` in `caps`, everything on `input` is numbered (`q`: 1, 2, 3
 10 ms later. The first copy to arrive counts, in the order of the numbers; what `input` itself brings never waits for an
 earlier number. So a lost packet doesn't hold up typing until it is sent again (160–450 ms).
 
+Until signed in, the viewer's `control` messages do the same with `cq` (always the first field): the copy on `pointer` counts only
+as the very next number, and never once signed in. Longer than 8 KB: numbered, but sent once.
+
 | Message | Meaning |
 |---|---|
 | `{t:"sys", k}` (input) | one of the Mac's special keys, pressed and let go: `brightnessUp`, `brightnessDown`, `keyboardLightUp`, `keyboardLightDown` (no volume, mute or media keys: a viewer never makes the Mac itself play sound). The app posts them as system-defined events (NX key types), as a Mac keyboard does |

@@ -71,6 +71,7 @@ const NEAR_WAIT_MS = 400;
 const LOST_AFTER_MS = 8000;            // "disconnected" this long counts as lost
 const POINTER_BACKLOG = 64 * 1024;     // drop pointer moves while this much is still waiting to go out
 const AGAIN_AFTER_MS = 10; // a key or click once more: not in the packet that may just have been lost
+const COPY_MOST = 8 * 1024; // a step of signing in longer than this goes once
 
 // Every way a connection can fail, with a `kind` that ui/messages.js turns into words.
 //   brokers, timeout, refuse {reason, retryAfter}, old-mac, webrtc, lost, bye {reason}, denied {reason, retryAfter,
@@ -367,7 +368,15 @@ export class Connection {
     for (const m of this.mailbox.splice(0)) this._dispatch(m);
   }
 
-  send(msg) { this._sendOn(CONTROL_CHANNEL, msg); }
+  // The steps of signing in go twice, as keys and clicks do (sendInput): a lost one took the browser 0.6-1.4 s to send again.
+  send(msg) {
+    const ch = this.channels[POINTER_CHANNEL];
+    if (this.live || !this.pc || !this.caps?.includes('twice') || ch?.readyState !== 'open') { this._sendOn(CONTROL_CHANNEL, msg); return; }
+    const numbered = { cq: this.steps = (this.steps ?? 0) + 1, ...msg };
+    this._sendOn(CONTROL_CHANNEL, numbered);
+    const text = JSON.stringify(numbered);
+    if (text.length < COPY_MOST) setTimeout(() => { if (ch.readyState === 'open') ch.send(text); }, AGAIN_AFTER_MS);
+  }
   // Bytes waiting to go out on the control channel (big clipboard pictures wait for it to drain).
   controlBacklog() { return this.channels[CONTROL_CHANNEL]?.bufferedAmount ?? 0; }
   // Twice, where the Mac knows that: the second a moment later on the channel that doesn't wait for a lost packet. Whichever

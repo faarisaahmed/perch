@@ -1474,6 +1474,10 @@ const TOOK_KEPT_MS = 30_000; // (the page reports every 20 s: gapsAround)
 const AFRESH_ECHO = 3_000_000;
 const WATCH_ECHO = 2_000_000, WATCH_EVERY_MS = 150, WATCH_LATE_MS = 250, WATCH_STILL_MS = 150, WATCH_BASE_MS = 20_000, WATCH_KNOWN = 5, WATCH_KNOWN_OVER = 1.25;
 const WATCH_BUSY_KBPS = 400; // sending less than this, a late echo is not our doing
+// Each packet of sound goes twice, the second 10 ms later: nobody asks for a lost one again, and each was a hole of 20 ms the
+// browser made up: 39 of 39 with 3% lost (latency.bench.mjs, PERCH_BENCH_SOUND, December 2026). It keeps 40-50 ms of sound
+// waiting, so the copy is in time, and drops the one it has. 80 kbit/s more: not on a link that has little.
+const SOUND_AGAIN_MS = 10, SOUND_AGAIN_KBPS = 800;
 const EASE_SHARE = 0.2, EASE_KBPS = 150, EASE_MOST_MS = 4000; // (EASE_KBPS: never less)
 // Nothing back EASE_HOLD_MS after that either: the buffer is full, and what goes in now is lost, or waits behind pictures with
 // pieces missing. Nothing more is sent, but for an echo; when that is back the link is empty, and a whole picture goes at what
@@ -2292,6 +2296,11 @@ export class MediaSender {
     const header = new RtpHeader({ payloadType: 111, sequenceNumber: this.aseq, timestamp: ts, marker, ssrc: 0 });
     this.totals.audioPackets++;
     this.audio.sendRtp(new RtpPacket(header, Buffer.from(data))).catch?.(() => {});
+    if (this.bitrate.target < SOUND_AGAIN_KBPS || this.watch.eased) return;
+    // (werift's own copy, with its SSRC and payload type filled in, as for the pictures.)
+    const seq = this.aseq, sent = this.audio.rtpCache?.[seq % WERIFT_HISTORY];
+    if (sent?.header?.sequenceNumber !== seq) return;
+    setTimeout(() => { if (this.enabled) this.audio?.dtlsTransport?.sendRtp?.(sent.payload, sent.header)?.catch?.(() => {}); }, SOUND_AGAIN_MS).unref?.();
   }
 
   _onRtcp(p) {

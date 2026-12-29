@@ -397,7 +397,7 @@ test('no number is used twice under the same keys, from the handshake on: the br
 });
 
 test('setting up waits at least the round trip ICE measured before it sends again', async () => {
-  for (const [rtt, least, most] of [[undefined, 0.4, 0.4], [0.02, 0.4, 0.4], [0.62, 0.9, 1.2], [5, 3, 3]]) {
+  for (const [rtt, least, most] of [[undefined, 0.4, 0.4], [0.02, 0.2, 0.2], [0.08, 0.2, 0.25], [0.62, 0.9, 1.2], [5, 3, 3]]) {
     const sctp = { start: async () => {}, updateRto() {}, timer1Expired() {}, timer3Expired() {}, stateChanged: { connected: { subscribe() {} } } };
     retrySooner(sctp, () => rtt);
     await sctp.start();

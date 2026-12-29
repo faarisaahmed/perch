@@ -330,10 +330,10 @@ export function finishWithNext(dtls) {
 // and a little. No answer again: twice as long, up to the second it was, so a link that got slower than that is not sent
 // everything twice for good (an answer to something sent twice says nothing about the round trip).
 // Setting up takes two messages of this side and then the channels' openings, and the browser's own try is not taken by
-// werift: with 5% lost, one connection in four stood still for a second or more there. So those two go again after 0.4 s,
-// or the round trip ICE measured and a little, whichever is longer, then ever later; and the time they took, a round trip
+// werift: with 5% lost, one connection in four stood still for a second or more there. So those two go again after the
+// round trip ICE measured and a little (0.4 s if it didn't), at least 0.2 s, then ever later; and the time they took, a round trip
 // at least, is the first measure for what follows.
-const ANSWER_HELD_S = 0.25, SETUP_FIRST_S = 0.4, RETRY_MOST_S = 1, SETUP_MOST_S = 3;
+const ANSWER_HELD_S = 0.25, SETUP_FIRST_S = 0.4, SETUP_KNOWN_S = 0.2, RETRY_MOST_S = 1, SETUP_MOST_S = 3;
 export function retrySooner(sctp, roundTrip = () => undefined) {
   for (const f of ['start', 'updateRto', 'timer1Expired', 'timer3Expired']) if (typeof sctp?.[f] !== 'function') throw new Error(`werift changed: ${f} is missing`);
   if (sctp.__roostRetry) return;
@@ -343,7 +343,7 @@ export function retrySooner(sctp, roundTrip = () => undefined) {
   sctp.start = function (...a) {
     from ??= performance.now();
     const s = roundTrip();
-    if (s > 0) sctp.rto = Math.min(SETUP_MOST_S, Math.max(SETUP_FIRST_S, 1.5 * s + 0.1));
+    if (s > 0) sctp.rto = Math.min(SETUP_MOST_S, Math.max(SETUP_KNOWN_S, 1.5 * s + 0.1));
     return start.apply(this, a);
   };
   sctp.stateChanged.connected.subscribe(() => {
