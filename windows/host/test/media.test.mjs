@@ -1510,6 +1510,27 @@ test('sender: what arrived while the link was full is known after a pause in sen
   m.stop();
 });
 
+test('back from a crawl: the speed climbs on past the first reading, the size with it, not while a lot goes out', () => {
+  let t = 100_000, shown = 0, going = 14;
+  const sizes = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, echo: () => {}, onSlow: k => { sizes.push(k); return true; } });
+  m.start(); m.enabled = true; m.opening = null; m.firsts = null;
+  const b = m.bitrate;
+  m.sentKbps = () => going; b.sentKbps = () => going; b.provenSince = () => shown;
+  const clean = () => { t += 1100; b.onReport({ fractionLost: 0, rtt: 0.08 }); m._tryAfresh(0); };
+  b._set(3000); going = 2900; b._cut(t += 1000, 1000, 'full'); b._cut(t += 1000, 150, 'full');
+  going = 140; m._tryAfresh(0.5); sizes.length = 0;
+  t += 4000; shown = 1500; b._takeBack(t); shown = 0;
+  assert.equal(b.target, 1275);
+  going = 1200;
+  for (let i = 0; i < 3; i++) clean();
+  assert.deepEqual(sizes, [], 'not in a scroll');
+  going = 14;
+  for (let i = 0; i < 8; i++) clean();
+  assert.ok(b.target > 2200, `${b.target}`);
+  assert.ok(sizes.length >= 1 && sizes.length <= 4 && sizes.at(-1) > 1750, `${sizes}`);
+  m.stop();
+});
+
 test('a link that crawls is followed down in one step, one that pauses by halves as before', () => {
   const run = (every, count) => {
     let t = 10_000, seq = 1000;

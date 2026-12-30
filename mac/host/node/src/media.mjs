@@ -652,6 +652,9 @@ export class BitrateController {
     const proof = this.provenSince(this.lastDecrease), to = Math.min(this.preset.maxKbps, this.cutFrom, proof * PROVEN_USE);
     if (to <= this.target * 1.1) return false;
     if (this.ceiling && proof > this.ceiling) this.ceiling = Math.min(proof, Math.max(this.cutFrom, this.ceiling));
+    // (It left at a crawl: that is what it was sent at, and the link's limit still unknown. Held to it while little went out, a link of 3 Mbit/s
+    // stood at 1.1 to 1.3, and its picture 960 wide, for the rest of the half minute.)
+    if (this.target < FLOOR_KBPS) this.ceilingGuessed = true;
     this.why = `a picture got through at ${Math.round(proof)}: the cut went too far`;
     this.softCut = this.cutTrial = null;
     this.lastIncrease = t;
@@ -1693,6 +1696,10 @@ const AFRESH_IDLE = 0.7; // ... and while less than this share of the target goe
 // (A real fall in that time shows as loss, or as an echo WATCH_LATE_MS late.)
 const SHOWN_MS = 10_000;
 const AFRESH_MS = 3000, AFRESH_UNDER = 0.5, AFRESH_STEP = 4, AFRESH_MAX_MS = 60_000, AFRESH_ANSWER_MS = 2000, AFRESH_SOON_MS = 5000;
+// After a fall to under FLOOR_KBPS the size comes back with the speed, at the first clean report where little goes out (no scroll that would
+// stand still for it), FELL_FOR_MS long. By ResolutionGovernor.update's readings a phone's link of 3 Mbit/s, back at 2 after 2 to 5 s,
+// had its picture small for 12 to 17 (WebKit, 30 December 2026).
+const FELL_FOR_MS = 30_000, FELL_QUIET = 0.4, FELL_STEP = 1.25;
 
 // --- the sender ---
 
@@ -1732,7 +1739,7 @@ export class MediaSender {
     this.haste = 1;      // times the target: how fast a whole picture leaves on a link that crawls, see HURRY_EVERY_MS
     this.hurried = null; // that picture
     this.again = null;   // the last whole picture since, while a slow link is taken at its word: see _againFrom
-    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: 0, poorAt: 0, doubted: -Infinity }; // see AFRESH_MS
+    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: 0, poorAt: 0, doubted: -Infinity, fellAt: -Infinity, fit: 0 }; // see AFRESH_MS
     this.linkKbps = 0; // what a probe found the link to carry, 0: more than it was sent at, or not known (HELD_UP)
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 }; // what is sent faster than that to find out: see PROBE_BYTES
     this.enabled = false;
@@ -1861,7 +1868,7 @@ export class MediaSender {
     this.opened = this.stillPoor = false;
     this.linkKbps = 0;
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 };
-    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: this.afresh.n, poorAt: 0, doubted: -Infinity };
+    this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: this.afresh.n, poorAt: 0, doubted: -Infinity, fellAt: -Infinity, fit: 0 };
     this.shown = [];
     this.received = [];
     this.lossBase = null;
@@ -2086,6 +2093,9 @@ export class MediaSender {
   // At each report of the browser's: see AFRESH_MS.
   _tryAfresh(fractionLost) {
     const a = this.afresh, b = this.bitrate, t = this.now();
+    if (b.target < FLOOR_KBPS && b.cutFrom >= FLOOR_KBPS * 1.5) { a.fellAt = t; a.fit = FLOOR_KBPS; }
+    else if (fractionLost === 0 && t - a.fellAt < FELL_FOR_MS && b.target >= a.fit * FELL_STEP && t - b.lastDecrease > 1000
+      && b.queueMs < QUEUE_HINT_MS && (this.sentKbps() ?? 0) < b.target * FELL_QUIET) { a.fit = b.target; this.onSlow(b.target, true); }
     // (A small queue doesn't count: this little going out makes none, and a network whose round trip has grown by 30 ms looks like one
     // for the 20 s of RTT_WINDOW_MS.)
     if (fractionLost !== 0) return;
