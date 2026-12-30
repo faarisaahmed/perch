@@ -1590,6 +1590,24 @@ test('sender: with packets queueing, loss is the buffer overflowing and is judge
   m.stop();
 });
 
+test('picture size: a larger one asked for by the viewer is given as far as the link has room, the rest when it has', () => {
+  // 1280 on the screen of a phone, then turned: 1920 would do. At 2 Mbit/s it stays, and comes once there is room.
+  const g = new ResolutionGovernor({ fps: 30 });
+  assert.equal(g.grow(1980, 1920, 1280), true);
+  assert.equal(g.cap, 1280);
+  for (let i = 0; i < 20; i++) assert.equal(g.update(1980, 1920, { kbps: 800, fps: 30 }), undefined);
+  const up = Array.from({ length: 12 }, () => g.update(6000, 1920, { kbps: 800, fps: 30 }));
+  assert.equal(up.filter(x => x === null).length, 1, 'in one step');
+  // Part of the way, where that fits; all of it on a good link; and never smaller than it was.
+  const part = new ResolutionGovernor(), good = new ResolutionGovernor(), poor = new ResolutionGovernor();
+  assert.deepEqual([part.grow(2500, 1920, 1280), part.cap], [true, 1600]);
+  assert.deepEqual([good.grow(4000, 1920, 1280), good.cap], [false, null]);
+  assert.deepEqual([poor.grow(500, 1920, 1280), poor.cap], [true, 1280]);
+  // A limit already lower stays.
+  poor.cap = 960;
+  assert.deepEqual([poor.grow(4000, 1920, 960), poor.cap], [false, 960]);
+});
+
 test('picture size: steps down when the link can\'t carry it, back up without flapping, never past the viewer\'s screen', () => {
   assert.equal(ladderAtLeast(1170), 1280);
   assert.equal(ladderAtLeast(1920), 1920);
@@ -2746,6 +2764,24 @@ test('a weak spell that is over: the speed is back in seconds, and the size with
   assert.ok(r.targets.every((x, i) => !i || x[1] <= r.targets[i - 1][1] * 4), 'four times as much at most, then a clean report first');
   assert.ok(r.bursts[0][0] >= 3 && r.bursts.every(b => b[1] <= 25_000), JSON.stringify(r.bursts));
   assert.deepEqual([r.sizes.length, r.sizes[0]?.[1] >= 3000, r.ceiling], [1, true, 0]);
+});
+
+test('held under a limit that two hiccups made look like the link: looked at again after 20 s, and a link that is that slow left alone', () => {
+  const twice = [[100, 0, m => {
+    const b = m.bitrate, t = m.now();
+    Object.assign(b, { ceiling: 1863, ceilingAt: t, lastDecrease: t, ceilingFound: true, cutFrom: 2054, earlyAt: 0 });
+    b._set(1621);
+    m.afresh.best = 1900; // (what went out before: half of it is under what it is held at, so that alone is no reason to look)
+  }]];
+  const r = afterWeakSpell({ rate: 3000, before: 1900, secs: 40, busy: 0.3, cuts: twice }), up = r.targets.find(x => x[0] > 1000 && x[1] > 1750);
+  assert.ok(up && up[0] > 20_000 && up[0] < 26_000, JSON.stringify(r.targets));
+  assert.ok(r.target <= 3000 && r.sizes.length > 0, JSON.stringify([r.target, r.sizes]));
+  // Not while a scroll fills it.
+  assert.deepEqual(afterWeakSpell({ rate: 3000, before: 1900, secs: 40, busy: 0.9, cuts: twice }).bursts, []);
+  // As slow as it looked: a few packets, less and less often, and it stays where it is.
+  const slow = afterWeakSpell({ rate: 1863, before: 1900, secs: 115, busy: 0.3, cuts: twice });
+  assert.ok(slow.target === 1621 && !slow.rests.length, JSON.stringify([slow.targets, slow.rests]));
+  assert.ok(slow.bursts.length > 0 && slow.bursts.length <= 5 && slow.bursts.every(b => b[1] * 8 / 1863 <= 40), JSON.stringify(slow.bursts));
 });
 
 test('a poor link remembered from last time, and nothing wrong with it today: found out in the first seconds', () => {

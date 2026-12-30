@@ -924,6 +924,9 @@ export class Session {
             this._presetRates();
           }
         }
+        if (!first && this.media && !this.guest && !this._holdsSize() && this.captureEdge() > before && this.governor.grow(this.media.bitrate.target, this.wantedEdge(), before)) {
+          this.log?.info?.(`picture at most ${this.captureEdge()} wide (${this.wantedEdge()} asked for, the link carries ${this.media.bitrate.target} kbit/s)`);
+        }
         // The first one is what the PC waits for before starting the picture (controller.mjs, FIRST_VIEW_WAIT_MS).
         if (first || this.captureEdge() !== before || this.drawsPointer !== drew) this.hub.captureChanged(this);
         return;

@@ -1095,6 +1095,19 @@ test('a viewer that says it reports its screen size at once gets its first pictu
   assert.equal(app.commands.slice(signIn).filter(c => c.c === 'capture' && c.on).length, 1, 'and no second start');
 });
 
+test('a phone turned on a slow link keeps its picture size: the larger one waits until the link has room', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app } = ctx;
+  const signIn = app.commands.length;
+  const { v, end } = await passkey(t, ctx, { answerExtra: { view: 1 }, codeExtra: { view: { edge: 1170, kbps: 2000 } } });
+  assert.equal(end.t, 'ready');
+  const first = await app.waitForCommand(c => c.c === 'capture' && c.on, { since: signIn });
+  assert.equal(first.maxEdge, 1280);
+  v.send({ t: 'view', edge: 1900 });
+  await sleep(500);
+  assert.ok(app.commands.slice(signIn).filter(c => c.c === 'capture' && c.on).every(c => c.maxEdge <= 1280), 'not 1920 for two readings and back');
+});
+
 test('a screen size sent with the sign-in (as last time) starts the picture the moment it completes, at that size and link', async (t) => {
   const ctx = await pairedHost(t);
   const { app } = ctx;
