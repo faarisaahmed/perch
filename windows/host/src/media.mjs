@@ -1475,10 +1475,14 @@ const PILED_UP = 4, DECODER_READY_MS = 60, ARRIVED_MS = 600, ONE_BY_ONE_MS = 5;
 // times) into one of 70 to 250, what its buffer had no room for was lost, and with it the picture: none for 5 to 20 s and more after a
 // good link had fallen that far (WebKit, 30 December 2026). And it is thought to be on its way for as long as it takes, a bit over.
 const CRAWL_LEAST_KBPS = 60, CRAWL_OVER = 1.3, CRAWL_MORE_MS = 500;
+// But the link may be fast again by then: at 120 kbit/s one picture took 3 s to leave, and a phone's link of 3 Mbit/s that had been at 250 for
+// 5 s stood still for 1.4 to 4.5 s instead of 1.1 (WebKit, 30 December 2026). So while one leaves, the connection's own question (STUN)
+// goes every HURRY_EVERY_MS: back in time, nothing waits on the way, and the pace doubles; late or not back, it is the target's again.
+const HURRY_EVERY_MS = 200, HURRY_LATE_MS = 60, HURRY_MOST = 8;
 
 export class Pacer {
-  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, capKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0, testing = () => false }) {
-    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, capKbps, roomKbps, patient, testing });
+  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, capKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0, testing = () => false, haste = () => 1 }) {
+    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, capKbps, roomKbps, patient, testing, haste });
     this.queue = [];   // frames: {packets, next, bytes, keyframe, at, ts}
     this.tokens = 0;   // bytes we may still send now
     this.last = now();
@@ -1507,7 +1511,7 @@ export class Pacer {
   _bytesPerMs(f = this.queue[0]) {
     const cap = f ? this.capKbps(f) : 0;
     if (cap) return cap / 8;
-    if (f && this.crawls() && !this.testing(f) && this.whole(f)) return Math.max(CRAWL_LEAST_KBPS, this.rateKbps()) / 8;
+    if (f && this.crawls() && !this.testing(f) && this.whole(f)) return Math.max(CRAWL_LEAST_KBPS, this.rateKbps()) * this.haste() / 8;
     const rate = Math.max(FLOOR_KBPS, this.rateKbps());
     const whole = !!f && this.whole(f), room = whole || f?.behind ? this.roomKbps(f) : 0;
     if (!whole && !room) return rate * this.burst / 8;
@@ -1749,6 +1753,8 @@ export class MediaSender {
     this.leads = 0;
     this.opening = null; // the first whole picture of a session, while it tells how fast the link is: see OPEN_BYTES
     this.opened = false;
+    this.haste = 1;      // times the target: how fast a whole picture leaves on a link that crawls, see HURRY_EVERY_MS
+    this.hurried = null; // that picture
     this.again = null;   // the last whole picture since, while a slow link is taken at its word: see _againFrom
     this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: 0, poorAt: 0, doubted: -Infinity }; // see AFRESH_MS
     this.linkKbps = 0; // what a probe found the link to carry, 0: more than it was sent at, or not known (HELD_UP)
@@ -1774,9 +1780,10 @@ export class MediaSender {
       // whether the link is still poor, see _probed. Until one says it is: on a 600 kbit/s link each big picture after it,
       // sent at 4 Mbit/s, filled the buffer, and the picture stood still for 2.6 s in 20 instead of 0.8.)
       rateKbps: () => (this._probing() ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
-      send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._openFrom(f); this._againFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); this._openSent(p.payload.length, f); this._againSent(p.payload.length, f); },
+      send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._openFrom(f); this._againFrom(f); this._hurryFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); this._openSent(p.payload.length, f); this._againSent(p.payload.length, f); },
       patient: () => !!this.opening || this.pacer.crawls() || this.bitrate.earlyVerdict || (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease),
       capKbps: f => this._openCap(f),
+      haste: () => this.haste,
       testing: f => this.bitrate.earlyVerdict && !!this.echo && !(this.again?.of === f && this.again.sent >= PROBE_BYTES), // (_againFrom)
       roomKbps: f => {
         // (Only until this session has found its own limit. With pages held to that as well, a 3 Mbit/s link lost less, and
@@ -1973,6 +1980,34 @@ export class MediaSender {
     if (this.again?.of === f || !this.echo || this.opening || f.next > 1 || !this.bitrate.earlyVerdict || !this.pacer.whole(f)) return;
     this.again = { of: f, sent: 0, lead: LEAD_ECHO + ++this.leads, leadAt: 0, from: this.now() };
     this.echo(this.again.lead);
+  }
+
+  // See HURRY_EVERY_MS.
+  _hurryFrom(f) {
+    if (this.hurried === f || !this.ask || !this.pacer.crawls() || !this.pacer.whole(f)) return;
+    this.hurried = f;
+    this.haste = 1;
+    this._hurryAsk(f);
+  }
+
+  _hurryAsk(f) {
+    const base = this._watchBase();
+    if (this.hurried !== f || !this.enabled || !Number.isFinite(base) || !this.pacer.crawls() || this.pacer.queue[0] !== f) {
+      if (this.hurried === f) this.haste = 1;
+      return;
+    }
+    const at = this.now();
+    let back = false;
+    this.ask(() => {
+      if (back || this.hurried !== f) return;
+      back = true;
+      const late = this.now() - at - base > HURRY_LATE_MS + this.bitrate.noiseMs;
+      this.haste = late ? 1 : Math.min(HURRY_MOST, this.haste * 2);
+    });
+    setTimeout(() => {
+      if (!back && this.hurried === f) { back = true; this.haste = 1; }
+      this._hurryAsk(f);
+    }, Math.max(HURRY_EVERY_MS, base + HURRY_LATE_MS * 2)).unref?.();
   }
 
   _againSent(bytes, f) {

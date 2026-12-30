@@ -2050,6 +2050,36 @@ test('a very slow link: a whole picture leaves as fast as the link is, keeps tho
   m.pacer.timer = null; m.stop();
 });
 
+test('a whole picture that leaves slowly speeds up while nothing queues on the way, and not where the link is that slow', tm => {
+  // 40 KB at 120 kbit/s: 2.7 s. `kbps`: what the link carries now.
+  const took = kbps => {
+    tm.mock.timers.enable({ apis: ['setTimeout'] });
+    let t = 1000, free = 0, gone = 0, most = 0;
+    const backs = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, ask: answered => backs.push({ answered, at: Math.max(free, t) + 40 }) });
+    m.enabled = true; m.opening = null; m.opened = true; m.waitingForKeyframe = false;
+    m.bitrate.target = 120; m.watch.rtts = [[t, 40]];
+    m._sendVideoPacket = p => { free = Math.max(free, t) + p.payload.length * 8 / kbps; most = Math.max(most, free - t); };
+    m.pacer.now = () => t; m.pacer.last = t;
+    const every = globalThis.setInterval;
+    globalThis.setInterval = () => 1;
+    try {
+      m.pacer.push({ packets: Array.from({ length: 40 }, () => ({ payload: Buffer.alloc(1000) })), bytes: 40_000, keyframe: true });
+      while (m.pacer.queue.length && t < 9000) {
+        t++; tm.mock.timers.tick(1);
+        for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); b.answered(); }
+        if (t % 5 === 0) m.pacer._tick();
+      }
+      gone = t - 1000;
+    } finally { globalThis.setInterval = every; tm.mock.timers.reset(); }
+    m.pacer.timer = null; m.stop();
+    return [gone, Math.round(most)];
+  };
+  const [fast] = took(3000), [slow, waits] = took(130);
+  assert.ok(fast < 1300, `${fast} ms`);
+  assert.ok(slow > 1800 && slow < 3000, `${slow} ms`);
+  assert.ok(waits < 700, `${waits} ms of it in the link at most`);
+});
+
 test('a whole picture that has come is not asked for again half a second later, unless the viewer asked', tm => {
   tm.mock.timers.enable({ apis: ['setTimeout'] });
   const aus = clip(), frame = i => ({ keyframe: aus[i].keyframe, ptsUs: i * 33333, data: Buffer.concat(aus[i].nals.flatMap(n => [Buffer.of(0, 0, 0, 1), n])) });
