@@ -7,7 +7,7 @@
 // answer texts are kept because the sign-in proofs are bound to them (site/js/shared/bind.js).
 import { crc32c, RTCPeerConnection, RTCSctpTransport, Connection, createSelfSignedCertificate, SignatureAlgorithm, HashAlgorithm,
   NamedCurveAlgorithm, useH264, useOPUS, useNACK, usePLI, useREMB, useSdesMid, useAbsSendTime,
-  RTCRtpCodecParameters, RTCRtpHeaderExtensionParameters, SrtpSession } from 'werift';
+  RTCRtpCodecParameters, RTCRtpHeaderExtensionParameters, SrtpSession, GenericNack } from 'werift';
 import { CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../../site/js/shared/proto.js';
 import { fingerprintBytes } from '../../site/js/shared/bind.js';
 import { routeOf } from '../../site/js/shared/route.js';
@@ -159,6 +159,17 @@ export function fixFeedbackRouting(router) {
   };
   router.__perchFeedbackRouting = true;
 }
+
+// werift 0.25.0 reads a request for lost packets to the end of the message, not to its own: the browser's estimate of the link behind it
+// in the same message was taken for some forty more packet numbers ("RE" of its REMB for 21061), in three of four requests
+// on a lossy link (16 sessions traced, 30 December 2026). Those that had just been sent counted as lost, and went again.
+export function fixNackLength() {
+  if (GenericNack.__perchLength) return;
+  const read = GenericNack.deSerialize;
+  GenericNack.deSerialize = (data, header) => read.call(GenericNack, data.subarray(0, header.length * 4), header);
+  GenericNack.__perchLength = true;
+}
+fixNackLength();
 
 // And per connection: werift 0.25.0 numbers the last message of the encryption handshake like those before it (8, in all 122
 // handshakes with Chrome traced), though it is the first under the new keys, and then counts from 1 again: the eighth message after that had a

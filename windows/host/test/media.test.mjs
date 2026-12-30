@@ -6,7 +6,7 @@ import { RESEND_HISTORY, ResolutionGovernor, FpsGovernor, ladderAtLeast } from '
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback, GenericNack } from 'werift';
+import { H264RtpPayload, RtcpRrPacket, RtcpPayloadSpecificFeedback, RtcpTransportLayerFeedback, GenericNack, ReceiverEstimatedMaxBitrate, RtcpPacketConverter } from 'werift';
 import { splitAnnexB, groupAccessUnits, packetizeAccessUnit, depacketize, nalType, NAL } from '../src/h264.mjs';
 import { Pacer, BitrateController, VideoClock, AudioClock, MediaSender, FLOOR_KBPS, RTP_MTU, LOSS_MIN_PACKETS, LOSS_WINDOW_MS, RESEND_MAX_AGE_MS, RESEND_QUIET_MS, RESEND_SHARE, RECENT_RESEND_SHARE, RTP_FLOOR_KBPS,
   CEILING_MEMORY_MS, LINK_SLOW_AFTER_MS, LINK_GOOD_AFTER_MS, QUEUE_FULL_MS, rttOf, absSendTime, PLAYOUT_DELAY_URI,
@@ -485,6 +485,14 @@ test('bitrate: over the relay it climbs quickly only as far as pictures have bee
   assert.ok(relay(60000).s < 8, `seen to carry it all: ${relay(60000).s} s`);
   const part = relay(20000); // 70% of it: 14 Mbit/s
   assert.ok(part.leaps === 1 && part.s < relay(0).s && part.s > 10, `quickly to 14 Mbit/s, then as ever: ${part.leaps} leaps, ${part.s} s`);
+});
+
+test('a request for lost packets with the browser\'s estimate behind it, in one message: only what it asks for', () => {
+  const nack = new RtcpTransportLayerFeedback({ feedback: new GenericNack({ senderSsrc: 1, mediaSourceSsrc: 1111, lost: [50397, 50399, 50426, 65535] }) });
+  const remb = new RtcpPayloadSpecificFeedback({ feedback: new ReceiverEstimatedMaxBitrate({ senderSsrc: 1, mediaSsrc: 0, ssrcNum: 1, brExp: 4, brMantissa: 200_000, ssrcFeedbacks: [1111] }) });
+  const got = RtcpPacketConverter.deSerialize(Buffer.concat([nack.serialize(), remb.serialize(), nack.serialize()]));
+  assert.deepEqual(got.filter(p => p.type === RtcpTransportLayerFeedback.type).map(p => p.feedback.lost), [[50397, 50399, 50426, 65535], [50397, 50399, 50426, 65535]]);
+  assert.equal(Number(got.find(p => p.type === RtcpPayloadSpecificFeedback.type).feedback.bitrate), 200_000 * 2 ** 4);
 });
 
 test('bitrate: backs off on loss and on REMB, creeps up when clean, stays within the floor and the ceiling', () => {
