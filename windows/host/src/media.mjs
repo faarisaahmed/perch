@@ -309,7 +309,7 @@ export class BitrateController {
   // says it got (the Worker relay's acks), or null: while packets queue, that is the link's speed.
   constructor({ preset = QUALITY[DEFAULT_QUALITY], now = () => Date.now(), onTarget = () => {}, sentKbps = () => null,
     deliveredKbps = () => null, dueKbps = () => null, provenKbps = () => null, provenSince = () => 0, receivedKbps = () => null, startAt = 0,
-    onHold = () => {}, holdingBack = () => false, offeredKbps = () => null, stalled = () => false, floor = FLOOR_KBPS } = {}) {
+    onHold = () => {}, holdingBack = () => false, offeredKbps = () => null, stalled = () => false, crawlKbps = () => null, floor = FLOOR_KBPS } = {}) {
     this.now = now;
     this.floor = floor;     // never below this
     // offeredKbps: what the encoder gave to be sent over the last second, frames dropped included (the relay's), or null.
@@ -319,6 +319,7 @@ export class BitrateController {
     // receivedKbps: what the browser's reports say arrived over WebRTC (packets received times their size), or null.
     // Used as deliveredKbps is for where the link ran out, but not as a measured ceiling to be held under (the relay's).
     this.receivedKbps = receivedKbps;
+    this.crawlKbps = crawlKbps; // what a link that has become very slow brings, steadily (MediaSender._crawlKbps), or null
     this.provenSince = provenSince; // ... or since a time, for a while longer; 0: none
     this.earlyAt = NaN;             // when a ceiling was read off the first acks (noteMeasured)
     this.cutFrom = 0;               // where the target was before the cuts of the last PROVEN_BACK_MS
@@ -801,6 +802,12 @@ export class BitrateController {
   // only how little had been sent, and how fast the newest pictures got through says more. A screen that just began to move has sent much and had next to none of it acked, and that little was taken for the link: a
   // relay session was cut 2543 -> 679 -> 310 kbit/s in four seconds for 138 getting through of 2313 sent, at a 91 ms
   // round trip, and took two minutes to climb back (host.log, December 2026).
+  // A cut goes to half at most (or `share`), as what says it may be wrong: but straight to what a link that crawls brings.
+  _halfOr(share = 0.5) {
+    const least = this.target * share, crawl = least > FLOOR_KBPS ? this.crawlKbps() : null;
+    return crawl === null ? least : Math.min(least, crawl);
+  }
+
   _gotThrough() {
     const got = this.deliveredKbps();
     if (got === null) return this.receivedKbps();
@@ -1015,7 +1022,7 @@ export class BitrateController {
       if (queued && got !== null && got > 0) to = Math.min(to, got * easy);
       // (Not for Wi-Fi's burst: Chrome's estimate then is reading the same nap, 85% of what got through, and taking it
       // made each burst a cut to half, 12.6 → 6.3 → 4.9 → 3.9 Mbit/s on a 12 Mbit/s link that never queued.)
-      if (!wifi && this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this.target * 0.5));
+      if (!wifi && this.remb && t - this.rembAt < 2000) to = Math.min(to, Math.max(this.remb * 0.95, this._halfOr()));
       const offered = this.offeredKbps();
       const quiet = fractionLost <= 0.1 && offered !== null && (offered < this.target * QUIET_OFFERED || this.stalled());
       const spike = quiet && t - this.quietCutAt >= QUIET_AGAIN_MS && (this.quietCutAt === -Infinity || this._carries());
@@ -1030,7 +1037,7 @@ export class BitrateController {
         return;
       }
       const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(queueMs)} ms`;
-      this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
+      this._cut(t, Math.max(to, wifi ? this.target * 0.25 : this._halfOr(0.25)), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
     } else if (!fractionLost && this.queueMs < QUEUE_HINT_MS && this._takeBack(t)) {
       // (done there)
     } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && late < ECHOES_LATE_MS && !this._losingSteadily() && !this._emptying(t)
@@ -1193,7 +1200,7 @@ export class BitrateController {
     // no gain measured.)
     if (this.evidenceAt <= this.lastDecrease && this.receivedKbps() > this.remb * 1.5) return;
     const before = this.target;
-    this._cut(t, Math.max(this.remb * 0.9, this.target * 0.5), `browser estimates ${Math.round(this.remb)} kbit/s`, 0, true);
+    this._cut(t, Math.max(this.remb * 0.9, this._halfOr()), `browser estimates ${Math.round(this.remb)} kbit/s`, 0, true);
     if (this.target < before) this.rembCut = this.remb;
   }
 
@@ -1464,9 +1471,14 @@ const SAVED_MS = 16;
 // behind it says when; without an answer, ARRIVED_MS), and one by one.
 const PILED_UP = 4, DECODER_READY_MS = 60, ARRIVED_MS = 600, ONE_BY_ONE_MS = 5;
 
+// A link told less than FLOOR_KBPS: a whole picture leaves as fast as the link is thought to be, no faster. At 750 kbit/s (FLOOR_KBPS, `burst`
+// times) into one of 70 to 250, what its buffer had no room for was lost, and with it the picture: none for 5 to 20 s and more after a
+// good link had fallen that far (WebKit, 30 December 2026). And it is thought to be on its way for as long as it takes, a bit over.
+const CRAWL_LEAST_KBPS = 60, CRAWL_OVER = 1.3, CRAWL_MORE_MS = 500;
+
 export class Pacer {
-  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, capKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0 }) {
-    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, capKbps, roomKbps, patient });
+  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, capKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0, testing = () => false }) {
+    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, capKbps, roomKbps, patient, testing });
     this.queue = [];   // frames: {packets, next, bytes, keyframe, at, ts}
     this.tokens = 0;   // bytes we may still send now
     this.last = now();
@@ -1495,12 +1507,15 @@ export class Pacer {
   _bytesPerMs(f = this.queue[0]) {
     const cap = f ? this.capKbps(f) : 0;
     if (cap) return cap / 8;
+    if (f && this.crawls() && !this.testing(f) && this.whole(f)) return Math.max(CRAWL_LEAST_KBPS, this.rateKbps()) / 8;
     const rate = Math.max(FLOOR_KBPS, this.rateKbps());
     const whole = !!f && this.whole(f), room = whole || f?.behind ? this.roomKbps(f) : 0;
     if (!whole && !room) return rate * this.burst / 8;
     if (room) return Math.min(rate * this.burst, Math.max(rate, room)) / 8;
     return Math.max(rate * this.burst, Math.min(rate * SWIFT_BURST, this.swiftKbps())) / 8;
   }
+
+  crawls() { return this.rateKbps() < FLOOR_KBPS; }
 
   // A whole new picture: far more than one's share of the bitrate.
   whole(f) { return f.bytes * 8 > Math.max(FLOOR_KBPS, this.rateKbps()) * this.burst * SWIFT_MS; }
@@ -1655,6 +1670,14 @@ const EASE_HOLD_MS = 250, HOLD_MOST_MS = 2500;
 // (While nothing is answered, nothing that is sent arrives: so it is held for longer then.)
 // (ASK_AHEAD_MS: the browser answers a question sooner than its page an echo.)
 const ASK_EVERY_MS = 100, ASK_LATE_MS = 50, ASK_AHEAD_MS = 30, FULL_GUESS_KBPS = 1000, HOLD_ASKED_MS = 10_000;
+// Before guessing, what the browser's reports say arrived while the link was full (they come every 20 to 60 ms then). A good link
+// fallen to 100 to 250 kbit/s was guessed to carry 530 to 830, half of what had been sent, and got whole pictures of that size: none
+// was there for 6 to 20 s and more (each report traced, WebKit, 30 December 2026). At least this many packets over this long, and no more than the
+// guess. ARRIVED_OVER: packets sent again aren't in it.
+// CRAWL_*: a link that brings less than FLOOR_KBPS for this long without a gap has become that slow; a Wi-Fi that pauses brings nothing, then a lot.
+// A third of what was sent, at most. (Halved once a second instead, 1115 558 279, whole pictures far too big went in for 4 s more.)
+const CRAWL_MS = 1500, CRAWL_GAP_MS = 500, CRAWL_SENT = 3;
+const ARRIVED_PACKETS = 8, ARRIVED_SPAN_MS = 500, ARRIVED_KEEP_MS = 5000, ARRIVED_OVER = 1.2;
 
 // After a weak spell of 6 s a home network of 20 Mbit/s was held at what it had carried last, 120 to 450 kbit/s, and climbed from
 // there by a seventh each 1.5 s, or 3% past the limit found: a picture 640 wide at 8 to 30 a second for the next 25 s
@@ -1702,7 +1725,8 @@ export class MediaSender {
     this.log = log;
     this.onKeyframe = onKeyframe;
     this.askWaits = false; // the next whole picture is asked for by a timer, for pictures that can't be shown without one (pushVideo)
-    this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way
+    this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way; true: another size
+    this.crawling = false; // told so since the target fell under FLOOR_KBPS (_crawlSize)
     // (The spare packets are part of the bitrate: the picture gets that much less.)
     this.encodeAt = kbps => {
       const to = this.watch?.eased ? Math.min(kbps, this.watch.eased.kbps) : kbps;
@@ -1741,6 +1765,8 @@ export class MediaSender {
     this.droppedAt = -Infinity; // when the pacer last dropped what it held because the link couldn't keep up
     this.recent = [];   // [time, bytes] of video packets sent in the last second
     this.recentBytes = 0;
+    this.arrivals = [];    // [{ t, got }]: the browser's reports of more packets there, the last ARRIVED_KEEP_MS
+    this.packetBytes = 0;  // what one of them holds, about
     this.shown = []; // { t, kbps }: what a few packets once more came through at, see SHOWN_MS
     this.bitrate = this._newBitrate();
     this.pacer = new Pacer({
@@ -1749,8 +1775,9 @@ export class MediaSender {
       // sent at 4 Mbit/s, filled the buffer, and the picture stood still for 2.6 s in 20 instead of 0.8.)
       rateKbps: () => (this._probing() ? Math.max(this.bitrate.target, MEASURE_KBPS) : this.bitrate.target),
       send: (p, f) => { f.sentFrom ??= this.now(); this._probeFrom(f); this._openFrom(f); this._againFrom(f); this._sendVideoPacket(p, f); this._probed(p.payload.length, f); this._openSent(p.payload.length, f); this._againSent(p.payload.length, f); },
-      patient: () => !!this.opening || this.bitrate.earlyVerdict || (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease),
+      patient: () => !!this.opening || this.pacer.crawls() || this.bitrate.earlyVerdict || (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease),
       capKbps: f => this._openCap(f),
+      testing: f => this.bitrate.earlyVerdict && !!this.echo && !(this.again?.of === f && this.again.sent >= PROBE_BYTES), // (_againFrom)
       roomKbps: f => {
         // (Only until this session has found its own limit. With pages held to that as well, a 3 Mbit/s link lost less, and
         // still showed fewer pictures, the slowest twentieth of them 100 ms later: real.bench.mjs, 24 December 2026.)
@@ -1758,7 +1785,7 @@ export class MediaSender {
         if (b.earlyVerdict) return this.again?.of === f && this.again.sent < PROBE_BYTES ? 0 : b.ceiling * 0.95;
         return !this.pacer.patient() || this._probing() ? 0 : this.linkKbps ? this.linkKbps * 0.95 : b.room * ROOM_OVER;
       },
-      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), keyframe: f.keyframe, seq: this.vseq, lost: this.received?.at(-1)?.lost ?? 0 }; this._waitArrived(f); this._measure(f); this._watchBehind(f.bytes); },
+      onSent: f => { if (f.keyframe || this.pacer.whole(f)) this.bigGone = { at: this.now(), until: this._thereBy(f), keyframe: f.keyframe, seq: this.vseq, lost: this.received?.at(-1)?.lost ?? 0 }; this._waitArrived(f); this._measure(f); this._watchBehind(f.bytes); },
       swiftKbps: () => (this.bitrate.unspent ? this.swift.kbps : 0),
       onOverflow: (freshKeyframe) => {
         this.droppedAt = now();
@@ -1823,12 +1850,13 @@ export class MediaSender {
   _newBitrate() {
     return new BitrateController({
       preset: QUALITY[this.quality], now: this.now, provenSince: (from, held) => Math.max(0, ...this.shown.filter(x => (held ? this.now() - x.t < SHOWN_MS : x.t >= from)).map(x => x.kbps)),
-      sentKbps: () => this.sentKbps(), receivedKbps: () => this.receivedKbps(), floor: RTP_FLOOR_KBPS,
+      sentKbps: () => this.sentKbps(), receivedKbps: () => this.receivedKbps(), crawlKbps: () => this._crawlKbps(), floor: RTP_FLOOR_KBPS,
       holdingBack: () => this.waitingForKeyframe || this.now() - this.droppedAt < 1000,
       onTarget: kbps => {
         // Why the picture got sharper or blurrier, in host.log: without it a collapse can't be told from a slow link.
         this.log?.info(`bitrate ${kbps} kbit/s (${this.bitrate?.why ?? 'start'}; sending ${Math.round(this.sentKbps() ?? 0)})`);
         this.encodeAt(kbps);
+        this._crawlSize();
       },
       onHold: why => this.log?.info(`bitrate held at ${this.bitrate.target} kbit/s (${why}; sending ${Math.round(this.sentKbps() ?? 0)})`),
     });
@@ -2191,7 +2219,7 @@ export class MediaSender {
     if (!z.held || q.at < z.heldAt) return;
     if (!z.judged) {
       const from = z.queued, through = q.bytes - from.bytes - (this.missingBytes - from.missing);
-      const kbps = through >= PROOF_BYTES ? Math.min(z.sent, through * 8 / Math.max(1, q.back - from.t)) : Math.max(z.kbps, Math.min(z.sent / 2, FULL_GUESS_KBPS));
+      const kbps = through >= PROOF_BYTES ? Math.min(z.sent, through * 8 / Math.max(1, q.back - from.t)) : this._arrivedKbps(z.t) ?? Math.max(z.kbps, Math.min(z.sent / 2, FULL_GUESS_KBPS));
       this.shown = [];
       z.cut = this.bitrate.noteDip(kbps, q.back - q.at - this._watchBase(), false);
       this.log?.info(`the echoes were lost in a full link: it carries about ${Math.round(kbps)} kbit/s now`);
@@ -2213,6 +2241,18 @@ export class MediaSender {
     this._watchOver();
   }
 
+  // Under FLOOR_KBPS: the size that goes with it at once, with a whole picture of its own. Waiting for the next readings, one of the old size
+  // went first, and at 150 kbit/s that alone took 3 to 4 s (WebKit, 30 December 2026). Once each time it falls that low
+  // from well above: one that only starts there, by what the last session was like, is about to be found out.
+  _crawlSize() {
+    const b = this.bitrate, slow = b?.target < FLOOR_KBPS && b.cutFrom >= FLOOR_KBPS * 1.5;
+    if (b?.target >= FLOOR_KBPS * 1.5) this.crawling = false;
+    // (Not on the first pictures' word: the next one looks again, and home Wi-Fi was back within half a second of it in half the runs.)
+    if (!slow || this.crawling || !this.enabled || this.opening || this.watch.eased || b.earlyVerdict) return false;
+    this.crawling = true;
+    return !!this.onSlow(b.target, true);
+  }
+
   _watchOver() {
     const held = this.watch.eased?.held;
     clearTimeout(this.watch.timer);
@@ -2224,6 +2264,7 @@ export class MediaSender {
     this.asked = { t: this.now(), n: 0, sent: this.totals.videoPackets, bytes: this.sentBytes, frames: this.totals.videoFrames };
     clearTimeout(this.keyframeTimer);
     this.keyframeTimer = null;
+    if (this._crawlSize()) { this.lastKeyframeAsk = this.now(); return; } // (it begins with a whole one)
     this._keyframeNow('the link is clear again');
   }
 
@@ -2485,7 +2526,13 @@ export class MediaSender {
   _onItsWay(t) {
     const q = this.pacer.queue, helps = f => f.keyframe || t - this.missedAt > 1000;
     if (q.some(f => f.keyframe) || (q.length && this.pacer.whole(q[0]) && helps(q[0]))) return true;
-    return !!this.bigGone && t - this.bigGone.at < ON_ITS_WAY_MS && helps(this.bigGone);
+    return !!this.bigGone && t < this.bigGone.until && helps(this.bigGone);
+  }
+
+  // When a big picture whose last packet leaves now has got there.
+  _thereBy(f) {
+    const t = this.now(), slow = this.pacer.crawls() ? f.at + f.bytes * 8 / Math.max(CRAWL_LEAST_KBPS, this.bitrate.target) * CRAWL_OVER + CRAWL_MORE_MS : 0;
+    return Math.max(t + ON_ITS_WAY_MS, slow);
   }
 
   _keyframeNow(why) {
@@ -2539,6 +2586,7 @@ export class MediaSender {
     this.counters.bytes += p.payload.length;
     this.recent.push([this.now(), p.payload.length]);
     this.recentBytes += p.payload.length;
+    this.packetBytes += (p.payload.length - this.packetBytes) * (this.packetBytes ? 0.02 : 1);
     this.sentBytes += p.payload.length;
     this.totals.videoPackets++;
     if (p.marker) { this.counters.frames++; this.totals.videoFrames++; this.leftGaps.note(this.now()); }
@@ -2786,7 +2834,31 @@ export class MediaSender {
     this.received ??= [];
     if (this.received.length && r.highestSequence < this.received.at(-1).highest) this.received = [];
     this.received.push({ t, highest: r.highestSequence, lost });
+    const got = r.highestSequence - lost, as = this.arrivals;
+    if (as.length && got < as.at(-1).got) as.length = 0;
+    if (!as.length || got > as.at(-1).got) as.push({ t, got });
+    while (as.length > 2 && t - as[0].t > ARRIVED_KEEP_MS) as.shift();
     while (this.received.length > 2 && t - this.received[1].t >= 1000) this.received.shift();
+  }
+
+  // See ARRIVED_PACKETS: from `since` to the last that came. Null: too little to tell.
+  _arrivedKbps(since) {
+    const a = this.arrivals.find(x => x.t >= since), b = this.arrivals.at(-1);
+    if (!a || b.got - a.got < ARRIVED_PACKETS || b.t - a.t < ARRIVED_SPAN_MS || !this.packetBytes) return null;
+    const kbps = (b.got - a.got) * this.packetBytes * 8 / (b.t - a.t) * ARRIVED_OVER;
+    const z = this.watch.eased;
+    return Math.max(CRAWL_LEAST_KBPS, z ? Math.min(kbps, Math.max(z.kbps, Math.min(z.sent / 2, FULL_GUESS_KBPS))) : kbps);
+  }
+
+  // See CRAWL_MS: what it brings, or null where it isn't one.
+  _crawlKbps() {
+    const t = this.now(), as = this.arrivals, last = as.at(-1);
+    let i = as.length - 1;
+    while (i > 0 && t - as[i].t < CRAWL_MS) i--;
+    if (i < 0 || t - as[i].t < CRAWL_MS || t - last.t > CRAWL_GAP_MS || last.got - as[i].got < ARRIVED_PACKETS) return null;
+    for (let k = i + 1; k < as.length; k++) if (as[k].t - as[k - 1].t > CRAWL_GAP_MS) return null;
+    const kbps = (last.got - as[i].got) * this.packetBytes * 8 / (last.t - as[i].t) * ARRIVED_OVER;
+    return kbps < FLOOR_KBPS && this.sentKbps() > kbps * CRAWL_SENT ? Math.max(CRAWL_LEAST_KBPS, kbps) : null;
   }
 
   receivedKbps() {

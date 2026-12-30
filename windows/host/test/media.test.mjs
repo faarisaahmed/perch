@@ -1487,6 +1487,80 @@ test('sender: what arrived, from the browser\'s reports, is where a full link ra
   m.stop();
 });
 
+test('sender: what arrived while the link was full is known after a pause in sending too, and never above the guess', () => {
+  const video = fakeSender(1111);
+  let t = 10000;
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t });
+  m.start();
+  for (let i = 0; i < 100; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: i });
+  const rr = (highestSequence, packetsLost) =>
+    video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence, packetsLost, fractionLost: 0 }] });
+  rr(1000, 0);
+  const full = t += 100;
+  for (let i = 1; i <= 20; i++) { t += 80; rr(1000 + i * 4, i * 2); } // 2 of each 4 lost: 25 a second there, 200 kbit/s
+  for (let i = 0; i < 20; i++) { t += 80; rr(1080, 40); } // nothing more on its way
+  assert.equal(m.sentKbps(), 0);
+  assert.equal(m.receivedKbps(), null);
+  const kbps = m._arrivedKbps(full);
+  assert.ok(kbps > 190 && kbps < 270, `${kbps}`);
+  assert.equal(m._arrivedKbps(full + 1400), null, 'too few since then to tell');
+  m.watch.eased = { sent: 300, kbps: 150 };
+  assert.equal(m._arrivedKbps(full), 150, 'not above the guess');
+  m.watch.eased = null;
+  m.stop();
+});
+
+test('a link that crawls is followed down in one step, one that pauses by halves as before', () => {
+  const run = (every, count) => {
+    let t = 10_000, seq = 1000;
+    const video = fakeSender(1111), m = new MediaSender({ video, quality: 'balanced', now: () => t });
+    m.start(); m.enabled = true; m.opening = null;
+    const rr = () => video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence: seq, packetsLost: 0, fractionLost: 0 }] });
+    rr();
+    for (let ms = 0; ms < 2400; ms += 10) {
+      t += 10;
+      for (let i = 0; i < 4; i++) m._sendVideoPacket({ payload: Buffer.alloc(1000), marker: false }, { ts: ms }); // 3.2 Mbit/s
+      if (ms % every === 0) { seq += count; rr(); }
+    }
+    m.bitrate.target = 3000;
+    return [m._crawlKbps(), m.bitrate._halfOr(), m.bitrate._halfOr(0.25)].map(x => x && Math.round(x));
+  };
+  const [kbps, half, quarter] = run(80, 1); // 100 kbit/s
+  assert.ok(kbps > 90 && kbps < 140, `${kbps}`);
+  assert.deepEqual([half, quarter], [kbps, kbps]);
+  assert.deepEqual(run(800, 10), [null, 1500, 750], 'as much, but all at once after a pause');
+  assert.deepEqual(run(20, 1), [null, 1500, 750], '400 kbit/s: no crawl');
+});
+
+test('a link fallen under 300 kbit/s gets its size at once, once each time, and not another whole picture of the old one', () => {
+  let t = 1000;
+  const sizes = [], asked = [];
+  const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, onKeyframe: () => asked.push(t), onSlow: k => { sizes.push(k); return true; } });
+  m.enabled = true; m.opening = null; m.opened = true;
+  m.bitrate._set(700);
+  assert.deepEqual(sizes, [], 'not at 700');
+  m.bitrate._cut(t, 200, 'full'); m.bitrate._set(150); m.bitrate._set(330); m.bitrate._set(250);
+  assert.deepEqual(sizes, [200]);
+  m.bitrate._set(600);
+  m.watch.eased = { t, held: 5 };
+  m.bitrate._cut(t, 180, 'full');
+  assert.deepEqual(sizes, [200], 'waits until the link is empty');
+  t += 1000;
+  m._watchOver();
+  assert.deepEqual(sizes, [200, 180]);
+  assert.deepEqual(asked, [], 'it begins with a whole one');
+  m.bitrate._set(900);
+  m.watch.eased = { t, held: 6 };
+  t += 1000;
+  m._watchOver();
+  assert.equal(asked.length, 1, 'faster: one as before');
+  m.watch.eased = null;
+  m.bitrate._set(300); m.bitrate.cutFrom = 300; m.crawling = false;
+  m.bitrate._set(200);
+  assert.deepEqual(sizes, [200, 180], 'slow from the start: found out first');
+  m.stop();
+});
+
 test('sender: with packets queueing, loss is the buffer overflowing and is judged at once', () => {
   const video = fakeSender(1111);
   let t = 10000;
@@ -1946,6 +2020,34 @@ test('a link that is not the slow one it looked like gets its size at once, not 
   assert.equal(g.fitNow(1600, 2560), undefined, 'no room to spare for 1280');
   assert.equal(g.fitNow(2220, 2560), 1280);
   assert.equal(g.fitNow(6000, 1920), null, 'all of it');
+});
+
+test('a very slow link: a whole picture leaves as fast as the link is, keeps those behind it, and is waited for', () => {
+  let t = 1000;
+  const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, onKeyframe: () => asked.push(t) }), asked = [], left = [];
+  m.enabled = true; m.opening = null; m.opened = true; m.waitingForKeyframe = false;
+  m.bitrate.target = 120;
+  m.pacer.now = () => t; m.pacer.last = t;
+  m.pacer.send = p => left.push([t, p.payload.length]);
+  const every = globalThis.setInterval;
+  globalThis.setInterval = () => 1;
+  try {
+    const picture = (bytes, keyframe) => m.pacer.push({ packets: Array.from({ length: Math.ceil(bytes / 1000) }, () => ({ payload: Buffer.alloc(Math.min(1000, bytes)) })), bytes, keyframe });
+    picture(30_000, true); // 2 s at 120 kbit/s
+    for (let i = 1; i <= 2400; i++) {
+      t++;
+      if (i % 200 === 0) picture(400, false);
+      if (i % 5 === 0) m.pacer._tick();
+      if (i === 1500 || i === 2100) assert.equal(m.askKeyframe('browser asked (PLI)', true), false, `${i} ms: still on its way`);
+    }
+  } finally { globalThis.setInterval = every; }
+  const upTo = ms => left.filter(l => l[0] <= 1000 + ms).reduce((n, l) => n + l[1], 0);
+  assert.ok(upTo(1000) > 12_000 && upTo(1000) < 18_000, `after 1 s: ${upTo(1000)} bytes`);
+  assert.equal(m.pacer.drops, 0, 'the small ones behind it wait');
+  assert.deepEqual(asked, [], 'and no other whole one');
+  t += 3000;
+  assert.equal(m.askKeyframe('browser asked (PLI)', true), true, 'long after: it didn’t get there');
+  m.pacer.timer = null; m.stop();
 });
 
 test('a whole picture that has come is not asked for again half a second later, unless the viewer asked', tm => {
