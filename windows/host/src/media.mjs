@@ -1071,7 +1071,8 @@ export class BitrateController {
     if (this._knowsCeiling(t)) {
       // (Little being sent, a target above it is no try of the link, only what the next scroll runs into it with.)
       // (One remembered from last time too: a link that is better today shows it with its first picture, or in _tryAfresh.)
-      const waits = (!this.usedFrom || t - this.usedFrom < IN_USE_MS) && !this.ceilingGuessed && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS;
+      const idle = !this.usedFrom || t - this.usedFrom < IN_USE_MS;
+      const waits = idle && !this.ceilingGuessed && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS;
       if (waits || (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound))) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
@@ -1079,6 +1080,9 @@ export class BitrateController {
         // stood there for the ceiling's two minutes.)
         next = this.target < Math.round(this.ceiling * 0.85) ? Math.min(next, this.ceiling * 0.85)
           : Math.min(next, this.target * (this.ceilingHinted || this.ceilingGuessed ? 1.15 : 1.03));
+        // (A guess may be wrong, so back to where it was cut from even so, but no further: at 15% a second somebody who read for
+        // six seconds had 1572 on a 1 Mbit/s link, cut from 870, and the next scroll stood still.)
+        if (idle && this.cutFrom > 0) next = Math.min(next, Math.max(this.target, this.cutFrom));
       }
     }
     else if (this._pastEarly(t) && this.target < this.ceiling * EARLY_OVER) {

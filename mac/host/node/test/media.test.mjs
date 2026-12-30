@@ -1839,6 +1839,19 @@ test('bitrate: a limit remembered from last time is climbed past once it has bee
   assert.ok(b.target > 1000, `in use, and nothing queues: ${b.target}`);
 });
 
+test('bitrate: cut on the browser\'s estimate, a still screen brings it back to where it was, and no further', () => {
+  let t = 1000, sent = 860;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent });
+  b.startFrom(1000);
+  const from = b.target, go = (kbps, n) => { for (let i = 0; i < n; i++) { t += 1000; sent = kbps; b.onReport({ fractionLost: 0, rtt: 0.07 }); } };
+  b._cut(t, from * 0.8, 'browser estimates 103 kbit/s', 0, true);
+  assert.ok(b.ceilingGuessed && b.target < from * 0.85, `cut: ${b.target}`);
+  go(130, 20);
+  assert.equal(b.target, from, 'back, and there it stays');
+  for (let i = 0; i < 6; i++) { t += 1000; sent = b.target; b.onReport({ fractionLost: 0, rtt: 0.07 }); }
+  assert.ok(b.target > from * 1.1, `in use, and nothing queues: ${b.target}`);
+});
+
 test('how late the echoes are is judged by what is usual for that link', () => {
   let t = 40_000;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
