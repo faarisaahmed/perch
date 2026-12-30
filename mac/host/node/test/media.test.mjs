@@ -2521,6 +2521,12 @@ function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () =
   return { target: m.bitrate.target, targets, bursts, rests, sizes, ceiling: m.bitrate.ceiling, shown: m.shown.map(x => x.kbps), judging: !!m.firsts };
 }
 
+test('the few packets after a cut on a slow link: an echo a few ms early does not make it a faster one', () => {
+  // (The round trip taken for an empty one is 40 ms. The echo ahead of the few takes that, the one behind them 7 less.)
+  const r = afterWeakSpell({ rate: 1500, before: 1200, secs: 8, hold: n => (n && n % 2 === 0 ? -7 : 0), cuts: [[100, 0, m => { m.bitrate._set(1300); }], [2500, 700]] });
+  assert.ok(r.shown.length && Math.max(...r.shown) <= 1500 && Math.max(...r.shown) > 900, `read as ${r.shown}`);
+});
+
 test('a weak spell that is over: the speed is back in seconds, and the size with it', () => {
   const r = afterWeakSpell({ rate: 20_000 });
   assert.equal(r.target, 6000);

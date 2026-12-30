@@ -1665,6 +1665,9 @@ const ASK_EVERY_MS = 100, ASK_LATE_MS = 50, ASK_AHEAD_MS = 30, FULL_GUESS_KBPS =
 const FEELER_SHARE = 0.25, FEELER_OVER = 1.5;
 // After a cut, the few go first only below this, where all of them take 100 ms and more: on a fast, uneven link the few say too little.
 const FEELER_UNDER = 1500;
+// The few are 30 ms of such a link, and an echo a few ms early makes it look much faster than it is: 1.9 Mbit/s read off one of 1.5, believed
+// after a cut, and the next flick stood still for 1.8 s (tests/e2e/latency.bench.mjs, 30 December 2026). So they count as having taken this much longer.
+const FEELER_SLACK_MS = 8;
 const AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
 // And at the first report after a cut that only delay spoke for (doubtAt), or the browser's estimate: mobile networks delay
 // packets by 100 ms and more with no queue. One at a 126 ms round trip was cut four times in a minute with nothing lost, to 960
@@ -2086,9 +2089,9 @@ export class MediaSender {
     // (The one ahead lost or held up, the two come back together: 24 kB in no time, on a link of 3 Mbit/s. So never less than
     // the whole of it took over an empty round trip.)
     const whole = t - r.at, empty = this.watch.rtts.length ? this._watchBase() : whole / 2;
-    const kbps = r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), whole - empty);
-    const b = this.bitrate;
-    if (r.feeler && !r.doubt && kbps >= b.target * FEELER_OVER) { this._burst(false, r.best); return; }
+    const took = Math.max(1, t - (r.leadAt || r.at), whole - empty), b = this.bitrate;
+    if (r.feeler && !r.doubt && r.bytes * 8 / took >= b.target * FEELER_OVER) { this._burst(false, r.best); return; }
+    const kbps = r.bytes * 8 / (took + (r.feeler ? FEELER_SLACK_MS : 0));
     // (The few as well: they never look faster than the link is. Without, a scroll on a link of 1 Mbit/s was cut to 390-440 in three of
     // four sessions in WebKit, which delays more: tools/reading-webkit.mjs, 30 December 2026.)
     this.shown = this.shown.filter(s => t - s.t < SHOWN_MS && s.kbps > kbps);
