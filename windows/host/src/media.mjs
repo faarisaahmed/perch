@@ -181,6 +181,8 @@ export const LINK_GOOD_AFTER_MS = 6000;
 export const RTT_WINDOW_MS = 20000;
 export const QUEUE_FULL_MS = 60;
 export const QUEUE_HINT_MS = 25;
+// Two echoes in a row this late (noteLate), the second within ECHOES_AGREE_MS: the link is full.
+const ECHOES_FULL_MS = 120, ECHOES_AGREE_MS = 1000;
 // Over the Worker relay (where the viewer's acks say what got through, so a ceiling is the link's real speed, not a
 // passing blip): where this session found the link runs out, stay at HOLD_AT of that for as long as it is remembered
 // (CEILING_MEMORY_MS), then climb again to find out whether the link got faster. Near an old ceiling a smaller queue
@@ -325,6 +327,7 @@ export class BitrateController {
     this.rtt = 0;           // seconds
     this.rtts = [];         // [time, rtt] over the last RTT_WINDOW_MS, for the shortest round trip
     this.queues = [];       // the queueing delay (ms) in the last two round trips
+    this.lates = [];        // [when, how much later than usual (ms)] of the last two echoes: noteLate
     this.hintAt = -Infinity;
     this.evidenceAt = -Infinity; // the last loss or growing queue (what a cut of our own can't cause)
     this.fullAt = -Infinity;     // the last sign the link itself is full: a full queue, or loss with a queue, or heavy loss
@@ -750,6 +753,25 @@ export class BitrateController {
     }
   }
 
+  // An echo behind a picture came back this much later than they usually do, ms. A few a second, where the browser's reports
+  // give a round trip each second or two, and two of those have to agree: on a 1 Mbit/s link a scroll's pictures were half a
+  // second behind by the time it was cut (tests/e2e/latency.bench.mjs, PERCH_SYNTHETIC_READING=1, 29 December 2026).
+  noteLate(ms) {
+    const t = this.now();
+    this.lates.push([t, ms]);
+    if (this.lates.length > 2) this.lates.shift();
+    // (At once: a report that says what was lost comes once a second.)
+    if (this._piled(t) && t - this.lastDecrease >= 1000 + this.rtt * 1000) this.onReport({ fractionLost: 0, late: ms });
+  }
+
+  // The last two echoes agree that pictures wait in the link, and no less than before: how long, ms (0: they don't).
+  _piled(t) {
+    const [a, b] = this.lates;
+    if (!b || t - b[0] > ECHOES_AGREE_MS || b[1] < a[1] - 10 || this._appLimited()) return 0;
+    const ms = Math.min(a[1], b[1]) - this.noiseMs;
+    return ms > ECHOES_FULL_MS ? ms : 0;
+  }
+
   // The round trip with nothing queued: the shortest lately, in seconds (0 until one is measured).
   get baseRtt() {
     let min = Infinity;
@@ -942,10 +964,12 @@ export class BitrateController {
     if (this.ceiling > 0) this._noteIdle(t);
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
-    if (this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this._full(t);
+    const piled = this._piled(t), queueMs = Math.max(this.queueMs, piled);
+    if (piled) this.hintAt = this.evidenceAt = t;
+    if (piled || this._queueFull() || fractionLost > 0.3 || (fractionLost > LOSS_HINT && this.queueMs >= QUEUE_HINT_MS)) this._full(t);
     this._trackLink(t);
     const probing = this._probing();
-    const queued = this._queueFull(probing ? QUEUE_PROBE_MS : QUEUE_FULL_MS) && !this._stillScreen();
+    const queued = piled > 0 || (this._queueFull(probing ? QUEUE_PROBE_MS : QUEUE_FULL_MS) && !this._stillScreen());
     if (fractionLost > 0.1 || queued) {
       // At most once per round trip (and a bit), so one burst of loss reported several times over isn't cut for
       // several times over; for a queue, at most once a second (a round trip is only measured about that often).
@@ -984,13 +1008,13 @@ export class BitrateController {
       if (spike) {
         if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) this.cutFrom = this.target;
         to = Math.max(to, this._spared(t));
-        this.why = `packets queueing ${Math.round(this.queueMs)} ms, ${this.stalled() ? 'after a stall' : 'little being sent'}`;
+        this.why = `packets queueing ${Math.round(queueMs)} ms, ${this.stalled() ? 'after a stall' : 'little being sent'}`;
         this.lastDecrease = this.hintAt = t;
         this.softCut = { t, flowing: 0 };
         this._set(Math.max(to, this.target * QUIET_CUT));
         return;
       }
-      const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(this.queueMs)} ms`;
+      const why = fractionLost > 0.1 ? `${Math.round(fractionLost * 100)}% lost` : `packets queueing ${Math.round(queueMs)} ms`;
       this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
     } else if (!fractionLost && this.queueMs < QUEUE_HINT_MS && this._takeBack(t)) {
       // (done there)
@@ -1572,6 +1596,7 @@ const TOOK_KEPT_MS = 30_000; // (the page reports every 20 s: gapsAround)
 const AFRESH_ECHO = 3_000_000;
 const WATCH_ECHO = 2_000_000, WATCH_EVERY_MS = 150, WATCH_LATE_MS = 250, WATCH_STILL_MS = 150, WATCH_BASE_MS = 20_000, WATCH_KNOWN = 5, WATCH_KNOWN_OVER = 1.25;
 const ECHOES_LATE_MS = 30;   // later than this, and the bitrate isn't raised (MediaSender._echoesLate)
+const ECHO_LATE_MS = 100;    // the newest alone counts from here on
 const WATCH_BUSY_KBPS = 400; // sending less than this, a late echo is not our doing
 // Each packet of sound goes twice, the second 10 ms later: nobody asks for a lost one again, and each was a hole of 20 ms the
 // browser made up: 39 of 39 with 3% lost (latency.bench.mjs, PERCH_BENCH_SOUND, December 2026). It keeps 40-50 ms of sound
@@ -2044,8 +2069,11 @@ export class MediaSender {
   // on a 3 Mbit/s link they said nothing queued while pictures came 140 to 340 ms late, and the bitrate went from 3.3 to 3.8 Mbit/s.
   _echoesLate() {
     const mid = a => a.sort((x, y) => x - y)[a.length >> 1], t = this.now(), took = this.watch.took;
-    const last = took.filter(([at]) => t - at <= 1000).map(([, ms]) => ms);
-    return last.length < 3 || took.length < WATCH_KNOWN * 2 ? 0 : mid(last) - mid(took.map(([, ms]) => ms));
+    if (took.length < WATCH_KNOWN * 2) return 0;
+    const last = took.filter(([at]) => t - at <= 1000).map(([, ms]) => ms), usual = mid(took.map(([, ms]) => ms));
+    // (One is out at a time: those that take 400 ms are never three in a second, and a link that far behind counted as clean.)
+    if (last.length && last.at(-1) - usual >= ECHO_LATE_MS) return last.at(-1) - usual;
+    return last.length < 3 ? 0 : mid(last) - usual;
   }
 
   _watchBase() { return Math.min(...this.watch.rtts.map(r => r[1])); }
@@ -2175,6 +2203,7 @@ export class MediaSender {
     const rtt = t - e.at;
     w.rtts.push([t, rtt]);
     w.worst = Math.max(w.worst, rtt);
+    if (w.took.length >= WATCH_KNOWN * 2) this.bitrate.noteLate(rtt - w.took.map(([, ms]) => ms).sort((a, b) => a - b)[w.took.length >> 1]);
     w.took.push([t, rtt]);
     while (t - w.took[0][0] > TOOK_KEPT_MS) w.took.shift();
     while (w.rtts.length > WATCH_KNOWN && t - w.rtts[0][0] > WATCH_BASE_MS) w.rtts.shift();

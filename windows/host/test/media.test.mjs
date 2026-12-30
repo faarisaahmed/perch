@@ -1853,11 +1853,32 @@ test('how late the echoes are is judged by what is usual for that link', () => {
   let t = 40_000;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
   const took = (usual, last) => { m.watch.took = [...Array.from({ length: 60 }, (_, i) => [t - 12_000 + i * 180, usual(i)]), ...last.map((ms, i) => [t - 900 + i * 150, ms])]; return m._echoesLate(); };
-  assert.equal(took(() => 40, [180, 190, 200, 210]), 160, 'a queue');
+  assert.equal(took(() => 40, [180, 190, 200, 210]), 170, 'a queue');
   assert.ok(took(i => 40 + (i * 37) % 90, [60, 120, 45, 100, 85]) < 30, 'a phone far away, whose round trips vary');
   assert.ok(took(() => 40, [40, 400, 41, 40]) <= 1, 'one held up');
+  // One is out at a time: a link this far behind brings back one or two a second.
+  assert.equal(took(() => 77, [77, 77, 203]), 126, 'the newest late');
+  m.watch.took = [...Array.from({ length: 60 }, (_, i) => [t - 12_000 + i * 180, 77]), [t - 600, 341], [t - 200, 389]];
+  assert.equal(m._echoesLate(), 312, 'only two in a second');
   m.watch.took = [];
   assert.equal(m._echoesLate(), 0, 'nothing known');
+});
+
+test('bitrate: two echoes in a row that come back late are a full link, before any report says so', () => {
+  const run = (lates, sent = 1000) => {
+    let t = 1000;
+    const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent });
+    b.startFrom(1000);
+    for (let i = 0; i < 3; i++) { t += 1000; b.onReport({ fractionLost: 0, rtt: 0.07, late: 50 }); }
+    const was = b.target;
+    for (const ms of lates) { t += 250; b.noteLate(ms); }
+    return b.target / was;
+  };
+  assert.ok(run([126, 264]) < 0.9, 'both, and later still');
+  assert.equal(run([400]), 1, 'one alone: a stall');
+  assert.equal(run([90, 90]), 1, 'a little');
+  assert.equal(run([400, 200]), 1, 'on its way down');
+  assert.equal(run([126, 264], 300), 1, 'little being sent: not our doing');
 });
 
 test('bitrate: ... and with such a delay, a direct link that is full is still held near what it carries', () => {
