@@ -900,6 +900,13 @@ export class Session {
         if (first && this.media) {
           if (Number.isFinite(msg.kbps)) this.media.bitrate.startFrom(Math.max(FLOOR_KBPS, Math.round(msg.kbps)));
           this._presetRates();
+          // (The size that goes with it from the first picture on. Two readings later, four seconds, every session on a link known
+          // to carry 1 Mbit/s or less stood still for 0.2 s while the smaller picture took the first one's place.)
+          const b = this.media.bitrate;
+          if (b.ceilingHinted && !this.guest && !this._holdsSize() && this.governor.fitNow(b.target, this.wantedEdge()) !== undefined) {
+            this.log?.info?.(`picture at most ${this.captureEdge()} wide from the start (the link as it was last time)`);
+            this._presetRates();
+          }
         }
         // The first one is what the Mac waits for before starting the picture (controller.mjs, FIRST_VIEW_WAIT_MS).
         if (first || this.captureEdge() !== before || this.drawsPointer !== drew) this.hub.captureChanged(this);

@@ -1139,6 +1139,19 @@ test('a screen size sent with the sign-in (as last time) starts the picture the 
   assert.equal(ctx2.app.commands.slice(since2).filter(c => c.c === 'capture' && c.on).length, 0, 'still waiting for the real one');
 });
 
+test('a slow link remembered from last time: its first picture has the size that link carries, and only that one', async (t) => {
+  for (const [kbps, edge] of [[1000, 960], [600, 960], [400, 640], [1200, 1280]]) {
+    const ctx = await pairedHost(t), since = ctx.app.commands.length;
+    const { v, end } = await passkey(t, ctx, { answerExtra: { view: 1 }, codeExtra: { view: { edge: 1170, kbps } } });
+    assert.equal(end.t, 'ready');
+    const first = await ctx.app.waitForCommand(c => c.c === 'capture' && c.on, { since, timeoutMs: 300 });
+    assert.equal(first.maxEdge, edge, `${kbps} kbit/s`);
+    v.send({ t: 'view', edge: 1170, kbps });
+    await sleep(200);
+    assert.equal(ctx.app.commands.slice(since).filter(c => c.c === 'capture' && c.on).length, 1, 'one start');
+  }
+});
+
 test('a phone that draws the pointer itself and says so with the sign-in: one start, without the pointer', async (t) => {
   // host.log, 26 December 2026: said only after the sign-in, the capture was stopped and started again 0.12 s in.
   const starts = (app, since) => app.commands.slice(since).filter(c => c.c === 'capture' && c.on).map(c => c.pointer);

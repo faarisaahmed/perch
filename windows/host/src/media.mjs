@@ -1639,12 +1639,16 @@ const ASK_EVERY_MS = 100, ASK_LATE_MS = 50, ASK_AHEAD_MS = 30, FULL_GUESS_KBPS =
 // the target follows, up to AFRESH_STEP times as high; again at the next clean report. Nothing gained, or a cut soon after:
 // the next try waits twice as long. No more bytes than the target takes PROBE_MS for: on a link that really is that slow,
 // one picture a quarter of a second late.
+// So a quarter of that goes first, and the rest only if those came through at more than FEELER_OVER times the target. A link of 1 Mbit/s
+// remembered as that had a picture 224 ms late 3 s into every session and again 6 s later, and a scroll that began just then was
+// 249 ms behind for its first second instead of 130 (latency.bench.mjs, 30 December 2026).
 // The same where a session goes by the viewer's memory of a poor link (ceilingHinted), once it has been clean for
 // AFRESH_FIRST_MS: a phone that remembered 300 kbit/s from its last session's bad end started at 255 and was 22 s in coming to
 // full size, on a link that carried all it was given (host.log, 27 December 2026).
 // And where the first pictures' reading still stands (earlyVerdict): a mobile link of 20 Mbit/s whose delay grew by 60 ms just then
 // was read as 2.5, the small pictures after it could never show better (noteQuicker), and it took 17 s to come back to 6
 // (latency.bench.mjs, 28 December 2026).
+const FEELER_SHARE = 0.25, FEELER_OVER = 1.25;
 const AFRESH_FIRST_MS = 1000, AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
 // And at the first report after a cut that only delay spoke for (doubtAt), or the browser's estimate: mobile networks delay
 // packets by 100 ms and more with no queue. One at a 126 ms round trip was cut four times in a minute with nothing lost, to 960
@@ -2033,11 +2037,11 @@ export class MediaSender {
     // the picture stand still for 4-5 s at 300 kbit/s, for 0.3-1.7 without.)
     if (a.poorAt && (t - a.poorAt < AFRESH_FIRST_MS || sent > b.target * AFRESH_IDLE || b.queueMs >= QUEUE_HINT_MS)) return;
     if (t - b.lastDecrease < a.wait || (t - a.at < a.wait && a.at !== a.rose)) return;
-    this._burst(false, best);
+    this._burst(false, best, true);
   }
 
-  // A few of the last packets once more, between two echoes.
-  _burst(doubt, best = 0) {
+  // A few of the last packets once more, between two echoes. `feeler`: only a quarter of them, to see whether the rest is worth it.
+  _burst(doubt, best = 0, feeler = false) {
     const a = this.afresh, b = this.bitrate, t = this.now();
     const transport = this.video.dtlsTransport, last = [];
     for (let i = 0; i < WERIFT_HISTORY; i++) {
@@ -2045,9 +2049,9 @@ export class MediaSender {
       if (h?.pkt.header.sequenceNumber === seq && h.pkt.payload.length > 200) last.push(h.pkt);
     }
     if (!transport?.sendRtp || !last.length) return;
-    const size = Math.min(PROBE_BYTES, Math.max(PROOF_BYTES, b.target * PROBE_MS / 8));
+    const size = Math.max(PROOF_BYTES, Math.min(PROBE_BYTES, b.target * PROBE_MS / 8) * (feeler ? FEELER_SHARE : 1));
     if (!doubt) a.at = t;
-    a.run = { at: t, best, doubt, lead: AFRESH_ECHO + ++a.n, behind: AFRESH_ECHO + ++a.n, bytes: 0, leadAt: 0 };
+    a.run = { at: t, best, doubt, feeler, lead: AFRESH_ECHO + ++a.n, behind: AFRESH_ECHO + ++a.n, bytes: 0, leadAt: 0 };
     this.echo(a.run.lead);
     for (let i = 0; a.run.bytes < size; i++) {
       const pkt = last[i % last.length];
@@ -2067,6 +2071,8 @@ export class MediaSender {
     // the whole of it took over an empty round trip.)
     const whole = t - r.at, empty = this.watch.rtts.length ? this._watchBase() : whole / 2;
     const kbps = r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), whole - empty);
+    if (r.feeler && kbps >= this.bitrate.target * FEELER_OVER) { this._burst(false, r.best); return; }
+    if (r.feeler) { a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); return; }
     this.shown = this.shown.filter(s => t - s.t < SHOWN_MS && s.kbps > kbps);
     this.shown.push({ t, kbps });
     if (r.doubt) this.bitrate._takeBack(t);
@@ -2256,6 +2262,8 @@ export class MediaSender {
     const gap = e.probe?.leadAt ? e.bytes * 8 / Math.max(1, t - e.probe.leadAt) : 0, swift = gap > 0 && gap >= e.probe.pace * HELD_UP;
     if (gap && !swift) this.linkKbps = gap;
     this.bitrate.noteProven(kbps, this.bitrate.preset.kbps);
+    // (Better than last time: the size that goes with it at once, too.)
+    if (this.bitrate.target > before) this.onSlow(this.bitrate.target, true);
     this.stillPoor = this.bitrate.target <= before && !swift; // (far away it says little of how fast, but it went through: more, then)
     if (!this.stillPoor) this.probe = { size: this.probe.size * 2, sent: 0, from: 0 };
   }

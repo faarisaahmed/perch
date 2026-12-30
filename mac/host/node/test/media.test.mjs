@@ -2498,6 +2498,19 @@ test('a poor link remembered from last time, and nothing wrong with it today: fo
   assert.deepEqual(afterWeakSpell({ rate: 300, remembered: 300 }).bursts, []);
 });
 
+test('whether a slow link got better is asked with little first: no picture comes much later for it, and a fast one is found out as soon', () => {
+  for (const rate of [500, 1000, 2000]) {
+    const slow = afterWeakSpell({ rate, remembered: rate, busy: 0.15, secs: 60, hold: n => n * 7919 % 13 });
+    assert.ok(slow.target <= rate && slow.bursts.length > 0, `${rate}: ${slow.target}`);
+    assert.ok(slow.bursts.every(b => b[1] * 8 / rate <= 80), `${rate} kbit/s: ${JSON.stringify(slow.bursts)}`);
+  }
+  // Fast, with echoes up to 35 ms late, as on a mobile network.
+  for (let k = 0; k < 20; k++) {
+    const r = afterWeakSpell({ rate: 20_000, remembered: 800, busy: 0.3, hold: n => (n * 7919 + k * 977) % 36 });
+    assert.ok(r.targets.find(x => x[1] >= 2500)?.[0] < 9000, `${k}: ${JSON.stringify(r.targets)}`);
+  }
+});
+
 test('a fast link its first pictures made look slow, and only small ones since: found out in seconds, a slow one left alone', () => {
   const r = afterWeakSpell({ rate: 20_000, read: 2465, busy: 0.9 });
   assert.ok(r.target === 6000 && r.targets.at(-1)[0] < 6000 && r.ceiling === 0, JSON.stringify(r.targets));
