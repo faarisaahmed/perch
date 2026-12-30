@@ -2513,9 +2513,10 @@ test('a weak spell that is over: the speed is back in seconds, and the size with
 test('a poor link remembered from last time, and nothing wrong with it today: found out in the first seconds', () => {
   const r = afterWeakSpell({ rate: 20_000, remembered: 300, busy: 0.4 });
   assert.equal(r.targets[0][1], 255);
-  assert.ok(r.targets.find(x => x[1] >= 3000)?.[0] < 6000, JSON.stringify(r.targets));
+  assert.ok(r.targets.find(x => x[1] >= 3000)?.[0] < 3000, JSON.stringify(r.targets));
   assert.ok(r.bursts[0][1] <= 9000, JSON.stringify(r.bursts));
-  assert.equal(r.sizes.length, 1);
+  assert.deepEqual(r.sizes.map(x => x[1]), r.targets.slice(1).map(x => x[1]), 'each step with the size that goes with it, at once');
+  assert.ok(r.sizes.length <= 2, JSON.stringify(r.sizes));
   // As poor as remembered: it stays about there, and is asked less and less.
   const poor = afterWeakSpell({ rate: 300, remembered: 300, busy: 0.4, secs: 60 });
   assert.ok(poor.target <= 300 && poor.bursts.length <= 5, JSON.stringify([poor.targets, poor.bursts]));

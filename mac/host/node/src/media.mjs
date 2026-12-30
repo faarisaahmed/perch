@@ -1618,14 +1618,14 @@ const ASK_EVERY_MS = 100, ASK_LATE_MS = 50, ASK_AHEAD_MS = 30, FULL_GUESS_KBPS =
 // So a quarter of that goes first, and the rest only if those came through at more than FEELER_OVER times the target. A link of 1 Mbit/s
 // remembered as that had a picture 224 ms late 3 s into every session and again 6 s later, and a scroll that began just then was
 // 249 ms behind for its first second instead of 130 (latency.bench.mjs, 30 December 2026).
-// The same where a session goes by the viewer's memory of a poor link (ceilingHinted), once it has been clean for
-// AFRESH_FIRST_MS: a phone that remembered 300 kbit/s from its last session's bad end started at 255 and was 22 s in coming to
+// The same where a session goes by the viewer's memory of a poor link (ceilingHinted), from its first clean report on, and the
+// size at once: a phone that remembered 300 kbit/s from its last session's bad end started at 255 and was 22 s in coming to
 // full size, on a link that carried all it was given (host.log, 27 December 2026).
 // And where the first pictures' reading still stands (earlyVerdict): a mobile link of 20 Mbit/s whose delay grew by 60 ms just then
 // was read as 2.5, the small pictures after it could never show better (noteQuicker), and it took 17 s to come back to 6
 // (latency.bench.mjs, 28 December 2026).
 const FEELER_SHARE = 0.25, FEELER_OVER = 1.25;
-const AFRESH_FIRST_MS = 1000, AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
+const AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
 // And at the first report after a cut that only delay spoke for (doubtAt), or the browser's estimate: mobile networks delay
 // packets by 100 ms and more with no queue. One at a 126 ms round trip was cut four times in a minute with nothing lost, to 960
 // wide (host.log, 25 December 2026), and a pretend one of 20 Mbit/s ended at 120 kbit/s and 8 pictures a second (latency.bench.mjs,
@@ -2011,7 +2011,7 @@ export class MediaSender {
     if (b.lastDecrease > a.rose && b.lastDecrease - a.rose < AFRESH_SOON_MS) { a.rose = -Infinity; a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); }
     // (Busy with what it was given, a link that is as poor as remembered is still taking the first picture: a burst on top made
     // the picture stand still for 4-5 s at 300 kbit/s, for 0.3-1.7 without.)
-    if (a.poorAt && (t - a.poorAt < AFRESH_FIRST_MS || sent > b.target * AFRESH_IDLE || b.queueMs >= QUEUE_HINT_MS)) return;
+    if (a.poorAt && (sent > b.target * AFRESH_IDLE || b.queueMs >= QUEUE_HINT_MS)) return;
     if (t - b.lastDecrease < a.wait || (t - a.at < a.wait && a.at !== a.rose)) return;
     this._burst(false, best, true);
   }
@@ -2052,7 +2052,11 @@ export class MediaSender {
     this.shown = this.shown.filter(s => t - s.t < SHOWN_MS && s.kbps > kbps);
     this.shown.push({ t, kbps });
     if (r.doubt) this.bitrate._takeBack(t);
-    else if (this.bitrate.noteAfresh(kbps, r.best)) a.at = a.rose = t;
+    else if (this.bitrate.noteAfresh(kbps, r.best)) {
+      a.at = a.rose = t;
+      // (Started small for a link that was poor last time: the size as well, not four to seven seconds into the session.)
+      if (a.poorAt) { a.sized = t; this.onSlow(this.bitrate.target, true); }
+    }
     else a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2);
   }
 
