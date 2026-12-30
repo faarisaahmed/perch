@@ -2717,7 +2717,7 @@ test('a new path: found out as at the start of a session, whatever the old one h
 });
 
 // A session cut to `low` kbit/s after it carried 6000, on a link that now carries `rate`: a clean report a second for `secs`.
-function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1, read = 0, cuts = null, firsts = false }) {
+function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1, read = 0, cuts = null, firsts = false, proven = 0 }) {
   let t = 100_000, free = 0, burst = 0;
   const video = fakeSender(1111), backs = [], sizes = [], targets = [], bursts = [], rests = [];
   video.dtlsTransport = { sendRtp: async payload => { burst += payload.length; free = Math.max(free, t) + payload.length * 8 / rate; } };
@@ -2730,7 +2730,7 @@ function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () =
   m.sentKbps = () => going;
   m.vseq = 1000;
   for (let i = 0; i < 100; i++) m.history[(901 + i) % RESEND_HISTORY] = { pkt: { header: { sequenceNumber: 901 + i }, payload: Buffer.alloc(1000) }, at: t, resentAt: -Infinity };
-  if (remembered) m.bitrate.startFrom(remembered);
+  if (remembered) { m.bitrate.startFrom(remembered); if (proven) m.bitrate.noteProven(proven, 6000); }
   else if (read) assert.ok(m.bitrate.noteMeasured(read));
   else if (cuts) m._tryAfresh(0);
   else {
@@ -2785,6 +2785,16 @@ test('a poor link remembered from last time, and nothing wrong with it today: fo
   assert.ok(poor.target <= 300 && poor.bursts.length <= 5, JSON.stringify([poor.targets, poor.bursts]));
   // Busy with the first picture: nothing on top of it.
   assert.deepEqual(afterWeakSpell({ rate: 300, remembered: 300 }).bursts, []);
+});
+
+test('busy sharpening its first picture, which came through far faster than remembered: asked again at once, not when it is done', () => {
+  const r = afterWeakSpell({ rate: 8000, remembered: 300, proven: 1500, secs: 5 });
+  assert.ok(r.targets.find(x => x[1] >= 3000)?.[0] < 3000, JSON.stringify(r.targets));
+  // Hardly faster than remembered: that is no reason.
+  assert.deepEqual(afterWeakSpell({ rate: 600, remembered: 300, proven: 550, secs: 5 }).bursts, []);
+  // Better than remembered, and no better than the picture said: a few packets now and then, and never past it by much.
+  const slow = afterWeakSpell({ rate: 1500, remembered: 300, proven: 1100, secs: 60 });
+  assert.ok(slow.target <= 1500 && slow.bursts.length <= 6 && slow.bursts.every(b => b[1] * 8 / 1500 <= 80), JSON.stringify([slow.target, slow.bursts]));
 });
 
 test('whether a slow link got better is asked with little first: no picture comes much later for it, and a fast one is found out as soon', () => {

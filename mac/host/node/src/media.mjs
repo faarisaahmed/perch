@@ -457,6 +457,7 @@ export class BitrateController {
       return;
     }
     this.startHint = kbps * 0.85;
+    this.notAsPoor = false; // see NOT_AS_POOR
     this.ceiling = kbps;
     this.ceilingAt = t;
     this.ceilingFor = CEILING_MEMORY_MS;
@@ -474,6 +475,7 @@ export class BitrateController {
     if (!this.ceilingHinted || this.lastDecrease || this.queueMs >= QUEUE_HINT_MS) return;
     const to = Math.min(kbps * PROVEN_SHARE, cautious, this.preset.kbps);
     if (to < this.target * 1.25) return;
+    if (kbps >= this.startHint / 0.85 * NOT_AS_POOR) this.notAsPoor = true;
     this.why = `pictures got through at ${Math.round(kbps)}: better than last time`;
     if (to >= Math.min(cautious, this.preset.kbps)) { this.ceiling = 0; this.ceilingHinted = false; }
     else this.ceiling = Math.max(this.ceiling, to / 0.85);
@@ -1691,6 +1693,7 @@ const FEELER_UNDER = 1500;
 const FEELER_SLACK_MS = 8;
 const QUICKER_SOON_MS = 3000; // see _quicker
 const AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
+const NOT_AS_POOR = 2; // ... unless pictures came through at this many times what was remembered
 // And at the first report after a cut that only delay spoke for (doubtAt), or the browser's estimate: mobile networks delay
 // packets by 100 ms and more with no queue. One at a 126 ms round trip was cut four times in a minute with nothing lost, to 960
 // wide (host.log, 25 December 2026), and a pretend one of 20 Mbit/s ended at 120 kbit/s and 8 pictures a second (latency.bench.mjs,
@@ -2120,7 +2123,9 @@ export class MediaSender {
     if (b.lastDecrease > a.rose && b.lastDecrease - a.rose < AFRESH_SOON_MS) { a.rose = -Infinity; a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); }
     // (Busy with what it was given, a link that is as poor as remembered is still taking the first picture: a burst on top made
     // the picture stand still for 4-5 s at 300 kbit/s, for 0.3-1.7 without.)
-    if (a.poorAt && (sent > b.target * AFRESH_IDLE || b.queueMs >= QUEUE_HINT_MS)) return;
+    // (Unless its first picture has shown it is not: sharpening that one keeps it busy for its first 2 to 4 s, and the picture was 960 wide
+    // for as long on a link of 8 Mbit/s that was remembered as 300 kbit/s: WebKit, 30 December 2026.)
+    if (a.poorAt && (sent > b.target * AFRESH_IDLE && !b.notAsPoor || b.queueMs >= QUEUE_HINT_MS)) return;
     if (t - b.lastDecrease < a.wait || (t - a.at < a.wait && a.at !== a.rose)) return;
     this._burst(false, best, true);
   }
