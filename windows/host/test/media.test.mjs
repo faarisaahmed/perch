@@ -1849,6 +1849,21 @@ test('bitrate: no step up while the echoes come back late, nor for a target that
   assert.ok(b.target > 2900, `in use and on time: ${b.target}`);
 });
 
+test('bitrate: a limit remembered from last time is climbed past once it has been in use for two seconds, not for one busy one', () => {
+  let t = 1000, sent = 0;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent });
+  b.startFrom(1000);
+  const start = b.target, go = (kbps, n) => { for (let i = 0; i < n; i++) { t += 1000; sent = kbps; b.onReport({ fractionLost: 0, rtt: 0.07 }); } };
+  assert.ok(start <= 870, `starts under it: ${start}`);
+  go(620, 1); go(220, 5);
+  assert.ok(b.target <= 870, `the first picture alone: ${b.target}`);
+  go(700, 1);
+  assert.ok(b.target <= 870, `a scroll's first second: ${b.target}`);
+  sent = 0;
+  for (let i = 0; i < 6; i++) { t += 1000; sent = b.target; b.onReport({ fractionLost: 0, rtt: 0.07 }); }
+  assert.ok(b.target > 1000, `in use, and nothing queues: ${b.target}`);
+});
+
 test('how late the echoes are is judged by what is usual for that link', () => {
   let t = 40_000;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });

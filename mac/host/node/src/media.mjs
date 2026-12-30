@@ -211,6 +211,10 @@ const STILL_OFFERED = 0.25;
 // Less than this much of the target going out is no try of it. (At a quarter, the second after a scroll still counted: a 3 Mbit/s link
 // went from 2.9 to 3.3 with 0.9 being sent, and the next scroll began 0.4 s late.)
 const LITTLE_SENT = 0.5;
+// ... and a second in use says no more: a session's first picture, or the start of a scroll, is one. On a link remembered as 1 Mbit/s
+// that second took the target from 850 to 977, or 977 to 1124, the picture stayed as large, and the first scroll came 0.3 to 0.5 s
+// late instead of 0.13 (tests/e2e/latency.bench.mjs, PERCH_SYNTHETIC_READING=1, PERCH_BENCH_HINT=1000, 29 December 2026).
+const IN_USE_MS = 2000;
 const STILL_HOLD_MS = 2000;
 // Over the relay: a queue while the encoder offers less than QUIET_OFFERED of the target is cut to QUIET_CUT of the
 // target, not to what got through, and nothing is remembered from it: so little was being sent that what arrived says
@@ -327,6 +331,7 @@ export class BitrateController {
     this.rtt = 0;           // seconds
     this.rtts = [];         // [time, rtt] over the last RTT_WINDOW_MS, for the shortest round trip
     this.queues = [];       // the queueing delay (ms) in the last two round trips
+    this.usedFrom = 0;      // since when much of the target has gone out (0: it doesn't)
     this.lates = [];        // [when, how much later than usual (ms)] of the last two echoes: noteLate
     this.hintAt = -Infinity;
     this.evidenceAt = -Infinity; // the last loss or growing queue (what a cut of our own can't cause)
@@ -962,6 +967,7 @@ export class BitrateController {
       this._checkSoftCut(t);
     }
     if (this.ceiling > 0) this._noteIdle(t);
+    if (this._littleSent(LITTLE_SENT)) this.usedFrom = 0; else this.usedFrom ||= t;
     this.loss = this.loss * 0.6 + fractionLost * 0.4;
     if (fractionLost > LOSS_HINT) this.hintAt = this.evidenceAt = t;
     const piled = this._piled(t), queueMs = Math.max(this.queueMs, piled);
@@ -1065,7 +1071,7 @@ export class BitrateController {
     if (this._knowsCeiling(t)) {
       // (Little being sent, a target above it is no try of the link, only what the next scroll runs into it with.)
       // (One remembered from last time too: a link that is better today shows it with its first picture, or in _tryAfresh.)
-      const waits = this._littleSent(LITTLE_SENT) && !this.ceilingGuessed && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS;
+      const waits = (!this.usedFrom || t - this.usedFrom < IN_USE_MS) && !this.ceilingGuessed && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS;
       if (waits || (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound))) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
