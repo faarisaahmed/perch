@@ -78,11 +78,14 @@ export function noReplyYet(stats) {
 // again: a new path was asked for after 7.4 to 8 s, 9 s without a picture (an iPhone, 27 December 2026: 9.4 s). So too with no new
 // picture for 4 s and the computer heard once at most in 5.5 s (one late word isn't a path that works: there are two at least, even of
 // a still screen; made-up links with 2 and 5% lost: none taken for a dying one in 33 hours each, one or two an hour with 5 s). A slow link can look like that: twice as long each time (five good minutes forget it).
+// And hardly anything coming in: a link that has fallen to 70 to 150 kbit/s shows no picture for as long, but it brings what it can, and
+// starting again on it only made it worse (30 December 2026).
 export const SILENCE_TICK_MS = 500;
+const THIN_TICKS = 4, THIN_BYTES = 10_000; // (2 s, 40 kbit/s)
 const DEAD_TICKS = 6, FLAT_TICKS = 5, FADED_TICKS = 8, FADED_MOST = 64, FORGET_TICKS = 600;
 export class Silence {
   constructor() { this.wait = FADED_TICKS; this.since = 0; this.reset(); }
-  reset() { this.quiet = this.flat = this.blank = 0; this.words = []; }
+  reset() { this.quiet = this.flat = this.blank = 0; this.words = []; this.came = []; }
 
   // `heard`: when the computer last said something; `look`: what has come in, { bytes, frames } (frames: pictures shown, null where nobody
   // counts them), asked for only when it matters. Resolves to true when it is time for a new path.
@@ -96,8 +99,10 @@ export class Silence {
     this.flat = bytes === this.bytes ? this.flat + 1 : 0;
     if (frames == null || frames !== this.frames) this.blank = 0;
     this.bytes = bytes; this.frames = frames;
+    this.came.push(bytes);
+    if (this.came.length > THIN_TICKS + 1) this.came.shift();
     if (this.quiet >= DEAD_TICKS && this.flat >= FLAT_TICKS) return true;
-    if (this.blank < this.wait || this.words.length > 1) return false;
+    if (this.blank < this.wait || this.words.length > 1 || this.came.length <= THIN_TICKS || bytes - this.came[0] >= THIN_BYTES) return false;
     this.wait = Math.min(FADED_MOST, this.wait * 2);
     this.since = 0;
     return true;

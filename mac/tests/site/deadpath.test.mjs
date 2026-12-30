@@ -205,7 +205,7 @@ test('a path that dies, or fades: noticed in seconds, also while a little still 
   assert.ok(dead <= 8, `nothing at all: ${dead / 2} s`);
   const [faded] = await silence(30, { bytes: () => 900 });
   assert.ok(faded >= 8 && faded <= 10, `a few bytes all along: ${faded / 2} s`);
-  assert.ok((await silence(30, { bytes: () => 7000 }))[0] <= 10, 'more of them, but no picture');
+  assert.ok((await silence(30, { bytes: i => i < 5 ? 9000 : 1500 }))[0] <= 10, 'more of them at first');
   const [late] = await silence(30, { says: i => i === 6, bytes: () => 2000 });
   assert.ok(late <= 12, `a late word in between: ${late / 2} s`);
 });
@@ -215,6 +215,7 @@ test('a slow path, a still screen, the relay: left alone', async () => {
   assert.deepEqual(await silence(200, { says: i => i % 4 === (i % 16 < 8 ? 0 : 1), bytes: () => 300 }), [], 'and now and then half a second late');
   assert.deepEqual(await silence(200, { bytes: () => 5000, frames: i => i % 4 === 0 ? 1 : 0 }), [], 'a picture every 2 s, words lost');
   assert.deepEqual(await silence(200, { bytes: () => 5000, frames: () => null }), [], 'the relay');
-  const slow = await silence(200, { says: i => i % 10 === 0, bytes: () => 5000 });
+  assert.deepEqual(await silence(200, { bytes: () => 3500 }), [], 'fallen to 56 kbit/s, no picture and no word yet, but it brings that');
+  const slow = await silence(200, { says: i => i % 10 === 0, bytes: () => 1000 });
   assert.ok(slow.length <= 2, `so slow that it looks like it: rarely (${slow})`);
 });

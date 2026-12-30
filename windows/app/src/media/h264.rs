@@ -1060,7 +1060,9 @@ mod tests {
     #[ignore]
     fn reading_then_scrolling() {
         use openh264::formats::YUVSource;
-        for (w, kbps) in [(640usize, 300u32), (640, 450), (960, 500), (960, 800), (1280, 900), (1280, 1400), (1600, 1500), (1920, 2200), (1920, 3000)] {
+        // (ROOST_AT=1280@1100,960@700: these instead)
+        let at = std::env::var("ROOST_AT").ok().map(|v| v.split(',').filter_map(|p| p.split_once('@').map(|(w, k)| (w.parse().unwrap(), k.parse().unwrap()))).collect::<Vec<(usize, u32)>>());
+        for (w, kbps) in at.unwrap_or(vec![(640usize, 300u32), (640, 450), (960, 500), (960, 800), (1280, 900), (1280, 1400), (1600, 1500), (1920, 2200), (1920, 3000)]) {
             if std::env::var("ROOST_WIDTH").is_ok_and(|v| v != w.to_string()) { continue; }
             let h = w * 9 / 16 / 2 * 2;
             let page = text_page(w, h * 4, 7);
