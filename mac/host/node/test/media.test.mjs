@@ -2447,7 +2447,7 @@ test('a new path: found out as at the start of a session, whatever the old one h
 // A session cut to `low` kbit/s after it carried 6000, on a link that now carries `rate`: a clean report a second for `secs`.
 function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1, read = 0, cuts = null, firsts = false }) {
   let t = 100_000, free = 0, burst = 0;
-  const video = fakeSender(1111), backs = [], sizes = [], targets = [], bursts = [];
+  const video = fakeSender(1111), backs = [], sizes = [], targets = [], bursts = [], rests = [];
   video.dtlsTransport = { sendRtp: async payload => { burst += payload.length; free = Math.max(free, t) + payload.length * 8 / rate; } };
   const m = new MediaSender({ video, quality: 'balanced', now: () => t, onSlow: k => sizes.push([t, k]),
     echo: n => { if (answers) backs.push({ n, at: Math.max(backs.at(-1)?.at ?? 0, Math.max(free, t) + rtt + hold(n)) }); } });
@@ -2469,7 +2469,9 @@ function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () =
   going = m.bitrate.target * busy;
   const start = t;
   for (; t < start + secs * 1000; t++) {
+    const had = burst;
     for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
+    if (burst > had) rests.push([Math.round((t - start) / 1000), burst - had]); // (all of them, after the few)
     for (const [at, to, how] of cuts ?? []) if (t - start === at) { if (how) how(m); else m.bitrate._cut(t, to, 'packets queueing 90 ms'); }
     if ((t - start) % 1000 === 999) {
       const lost = loss(t - start, m);
@@ -2481,7 +2483,7 @@ function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () =
     if (!targets.length || targets.at(-1)[1] !== m.bitrate.target) targets.push([t - start, m.bitrate.target]);
   }
   m.stop();
-  return { target: m.bitrate.target, targets, bursts, sizes, ceiling: m.bitrate.ceiling, shown: m.shown.map(x => x.kbps), judging: !!m.firsts };
+  return { target: m.bitrate.target, targets, bursts, rests, sizes, ceiling: m.bitrate.ceiling, shown: m.shown.map(x => x.kbps), judging: !!m.firsts };
 }
 
 test('a weak spell that is over: the speed is back in seconds, and the size with it', () => {
@@ -2513,6 +2515,9 @@ test('whether a slow link got better is asked with little first: no picture come
     assert.ok(slow.target <= rate && slow.bursts.length > 0, `${rate}: ${slow.target}`);
     assert.ok(slow.bursts.every(b => b[1] * 8 / rate <= 80), `${rate} kbit/s: ${JSON.stringify(slow.bursts)}`);
   }
+  // Taken for a third slower than it is: still not all of them, which couldn't raise it.
+  const near = afterWeakSpell({ rate: 1000, remembered: 800, busy: 0.15, secs: 60 });
+  assert.ok(near.bursts.length > 0 && near.bursts.every(b => b[1] * 8 / 1000 <= 80) && !near.rests.length, JSON.stringify([near.bursts, near.rests]));
   // Fast, with echoes up to 35 ms late, as on a mobile network.
   for (let k = 0; k < 20; k++) {
     const r = afterWeakSpell({ rate: 20_000, remembered: 800, busy: 0.3, hold: n => (n * 7919 + k * 977) % 36 });
@@ -2551,7 +2556,7 @@ test('a cut that only delay spoke for is checked at the next report, and taken b
   assert.deepEqual([at(full, 1500), full.bursts.length, full.bursts[0][1] * 8 / 2200 < 250], [1850, 1, true], JSON.stringify([full.targets, full.bursts]));
   // On a slow link with a few packets first: all of them would take a fifth of a second of it.
   const slow = afterWeakSpell({ rate: 1000, cuts: [[500, 850]], secs: 3 });
-  assert.deepEqual([slow.bursts.length, slow.bursts[0][1] * 8 / 1000 < 80], [1, true], JSON.stringify([slow.targets, slow.bursts]));
+  assert.deepEqual([slow.bursts.length, slow.bursts[0][1] * 8 / 1000 < 80, slow.rests], [1, true, []], JSON.stringify([slow.targets, slow.bursts]));
   // A fall that was measured, or one with packets lost, is not held up by it.
   const fell = afterWeakSpell({ rate: 20_000, secs: 5, cuts: [[500, 2000], [3500, 0, m => { m.shown = []; m.bitrate.noteDip(900, 400); }]] });
   assert.equal(at(fell, 4500), 765, JSON.stringify(fell.targets));

@@ -1624,7 +1624,9 @@ const ASK_EVERY_MS = 100, ASK_LATE_MS = 50, ASK_AHEAD_MS = 30, FULL_GUESS_KBPS =
 // And where the first pictures' reading still stands (earlyVerdict): a mobile link of 20 Mbit/s whose delay grew by 60 ms just then
 // was read as 2.5, the small pictures after it could never show better (noteQuicker), and it took 17 s to come back to 6
 // (latency.bench.mjs, 28 December 2026).
-const FEELER_SHARE = 0.25, FEELER_OVER = 1.25;
+// (All of them only raise the target if they show 1.8 times it, see noteAfresh; the few show a little less than there is. At 1.25, an unknown link of 1 Mbit/s, taken for 0.7, got
+// all 20 kB for nothing, and the picture stopped for 180-220 ms: three of three times in WebKit, 30 December 2026.)
+const FEELER_SHARE = 0.25, FEELER_OVER = 1.5;
 // After a cut, the few go first only below this, where all of them take 100 ms and more: on a fast, uneven link the few say too little.
 const FEELER_UNDER = 1500;
 const AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
@@ -2055,12 +2057,8 @@ export class MediaSender {
     // four sessions in WebKit, which delays more: tools/reading-webkit.mjs, 30 December 2026.)
     this.shown = this.shown.filter(s => t - s.t < SHOWN_MS && s.kbps > kbps);
     this.shown.push({ t, kbps });
-    if (r.doubt) {
-      b._takeBack(t);
-      // (What the few showed is mostly enough: all of them were 240 ms of a slow link, in the middle of a scroll.)
-      if (r.feeler && b.target < b.cutFrom * 0.95 && kbps >= b.target * FEELER_OVER) this._burst(true);
-      return;
-    }
+    // (What the few showed is enough here: all of them were 240 ms of a slow link, in the middle of a scroll.)
+    if (r.doubt) { b._takeBack(t); return; }
     if (r.feeler) { a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); return; }
     if (this.bitrate.noteAfresh(kbps, r.best)) {
       a.at = a.rose = t;
