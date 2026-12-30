@@ -45,6 +45,12 @@ const COARSEST_GOING: i32 = 44;
 const FLOW_MS: f64 = 20.0;
 /// ... and with more than FREE_MS before it, but no more than this, it comes as coarse as a new page.
 const BEHIND_MS: i64 = 200;
+/// A page that scrolls faster, with more than a little new a picture, may take the link this long a picture, or this long while
+/// more than FREE_MS is before it: the first one after somebody read was as fine as can be, 50 to 150 ms of the link, and all that
+/// came after it was as late.
+/// (Only for the first one and while behind: 143 -> 88 ms late at 3 Mbit/s, for all of them 73, as sharp.)
+const FAST_MS: f64 = 33.0;
+const FAST_BEHIND_MS: f64 = 20.0;
 /// All of a page that goes on scrolling is made finer a step at a time, this long apart, ms, and so many times what the last
 /// step took the link: no more than an eighth of it goes there.
 const STEP_EVERY_MS: i64 = 300;
@@ -96,7 +102,12 @@ impl Sharp {
             return (coarser.min(coarsest).max(p.least).min(p.most), p.most);
         }
         if p.scrolled && !much { if let Some(l) = self.scrolling(p, takes) { return l; } }
-        if much { return (p.least, p.most); }
+        if much {
+            if !p.scrolled { return (p.least, p.most); }
+            let flow = if self.queued * 1000 > p.rate * FREE_MS { FAST_BEHIND_MS } else { FAST_MS };
+            let coarser = p.least + ((takes / flow).max(1.0).ln() * STEPS) as i32;
+            return (coarser.min(COARSEST).max(p.least).min(p.most), p.most);
+        }
         if self.base > ENOUGH.max(p.least) {
             let free = self.queued * 1000 <= p.rate * FREE_MS && p.at - self.moved_at >= STILL_MS;
             if free { self.base = (self.base - STEP).max(p.least); }
@@ -228,6 +239,24 @@ mod tests {
         assert_eq!(s.limits(&picture(1330, 3000, 30_000, 2)).0, COARSEST_GOING);
         // Not once it has stood still.
         assert_eq!(s.limits(&picture(5000, 3000, 30_000, 0)).0, COARSEST);
+    }
+
+    /// Somebody read, and scrolls fast: 4% of the picture new each time.
+    #[test]
+    fn the_first_pictures_of_a_fast_scroll_do_not_fill_the_link() {
+        let fast = |at, kbps, last_kb| Picture { scrolled: true, ..picture(at, kbps, ALL / 25, last_kb) };
+        let least = |kbps| Sharp::default().limits(&fast(5000, kbps, 0));
+        assert_eq!(least(20_000), (20, 51), "a fast link takes it as it is");
+        assert_eq!(least(2200), (36, 51), "{COARSEST} at most");
+        let (first, _) = least(3000);
+        assert!((27..COARSEST).contains(&first), "{first}");
+        // More than 60 ms still to go: a little less, so that it catches up.
+        let mut s = Sharp::default();
+        s.limits(&fast(5000, 3000, 0));
+        let behind = s.limits(&fast(5033, 3000, 60)).0;
+        assert!(behind > first && behind <= COARSEST, "{first}, then {behind}");
+        // Something else that moves as much is left to OpenH264, as before.
+        assert_eq!(Sharp::default().limits(&picture(5000, 3000, ALL / 25, 0)), (20, 51));
     }
 
     /// A clock, a caret or a spinner on a page that stands still: that is sharpened as if nothing moved.

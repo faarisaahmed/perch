@@ -1054,6 +1054,58 @@ mod tests {
         } } }
     }
 
+    /// Somebody reads for eight seconds, then scrolls for one, twelve times: how much of the rate goes out in each tenth of a second,
+    /// and how late the pictures are through a link that carries the rate. `cargo test --release reading_then -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn reading_then_scrolling() {
+        use openh264::formats::YUVSource;
+        for (w, kbps) in [(640usize, 300u32), (640, 450), (960, 500), (960, 800), (1280, 900), (1280, 1400), (1600, 1500), (1920, 2200), (1920, 3000)] {
+            if std::env::var("ROOST_WIDTH").is_ok_and(|v| v != w.to_string()) { continue; }
+            let h = w * 9 / 16 / 2 * 2;
+            let page = text_page(w, h * 4, 7);
+            for step in [8usize, 22, 44] {
+                let mut e = H264::in_profile(w, h, 30, kbps, None, 2, true).unwrap();
+                let mut pic = I420::new(w, h);
+                pic.u.fill(128); pic.v.fill(128);
+                let (mut at, mut top, mut through, mut bins, mut worst, mut all, mut none) = (0u64, 0usize, 0.0f64, [0.0f64; 10], vec![], vec![], 0);
+                let (mut d, mut db) = (openh264::decoder::Decoder::new().unwrap(), vec![]);
+                for n in 0..13 {
+                    // (Down the page and up again: a jump back to its top is another page.)
+                    let show = |top: usize, pic: &mut I420| { let t = top % (h * 6); pic.y.copy_from_slice(&page[t.min(h * 6 - t) * w..][..w * h]); };
+                    show(top, &mut pic);
+                    for i in 0..18 {
+                        if let Some(f) = e.encode(&pic, false, at).unwrap() { through = through.max(at as f64) + f.annex_b.len() as f64 * 8.0 / kbps as f64; let _ = d.decode(&f.annex_b); }
+                        at += if i < 12 { 120 } else { 1000 };
+                    }
+                    let mut most = 0.0f64;
+                    for i in 0..30 {
+                        top += step * w / 1280;
+                        show(top, &mut pic);
+                        match e.encode(&pic, false, at).unwrap() {
+                            Some(f) => {
+                                through = through.max(at as f64) + f.annex_b.len() as f64 * 8.0 / kbps as f64;
+                                if let Ok(Some(y)) = d.decode(&f.annex_b) { if n > 0 {
+                                    let (st, y) = (y.strides().0, y.y());
+                                    let sum: u64 = (0..h).step_by(2).map(|r| y[r * st..][..w].iter().zip(&pic.y[r * w..][..w]).map(|(a, b)| (a.abs_diff(*b) as u64).pow(2)).sum::<u64>()).sum();
+                                    db.push(10.0 * (65025.0 / (sum as f64 / (w * h / 2) as f64).max(0.01)).log10());
+                                } }
+                                if n > 0 { most = most.max(through - at as f64); all.push(through - at as f64); bins[i / 3] += f.annex_b.len() as f64 * 8.0 / 100.0 / kbps as f64 * 100.0 / 12.0; }
+                            }
+                            None => none += (n > 0) as u32,
+                        }
+                        at += 33;
+                    }
+                    if n > 0 { worst.push(most as u32); }
+                }
+                worst.sort();
+                println!("{w}@{kbps} {step:2} | % of rate per 100 ms {} | late {:.0} ms, worst {} | {:.1} dB, least {:.1} | none {none} of 360",
+                    bins.iter().map(|b| format!("{b:3.0}")).collect::<Vec<_>>().join(" "), all.iter().sum::<f64>() / all.len().max(1) as f64,
+                    worst.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" "), db.iter().sum::<f64>() / db.len().max(1) as f64, db.iter().copied().fold(99.0, f64::min));
+            }
+        }
+    }
+
     /// `cargo test --release screens_compared -- --ignored --nocapture`
     #[test]
     #[ignore]
