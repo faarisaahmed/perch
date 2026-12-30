@@ -1131,6 +1131,24 @@ test('spare packets: only where packets are lost, far away, begun on a link that
   a.second(20);
   assert.equal(a.m.sparing, false, 'but do not start on one: what it loses is its buffer overflowing');
   a.end();
+  // A phone network that loses few: the second one lost in ten seconds, not only from 0.3% on.
+  const few = run();
+  few.second(1);
+  assert.equal(few.m.sparing, false, 'one may be chance');
+  few.second(1);
+  assert.equal(few.m.sparing, true, 'two of 1200');
+  for (let i = 0; i < 8; i++) few.second(i % 4 ? 0 : 1);
+  assert.equal(few.m.sparing, true, 'and they stay while some are lost');
+  few.m.bitrate.target = 1500;
+  few.second(1);
+  assert.equal(few.m.sparing, false, 'on a weak link the picture needs the room more');
+  few.end();
+  const weak = run({ kbps: 1500 });
+  for (let i = 0; i < 10; i++) { weak.m.bitrate.target = 1500; weak.second(1); }
+  assert.equal(weak.m.sparing, false, '0.17% of a weak one');
+  weak.m.bitrate.target = 1500; weak.second(12);
+  assert.equal(weak.m.sparing, true, '0.3%');
+  weak.end();
   for (const [what, o] of [['near: asked for again it is there at once', { rtt: 0.012 }], ['a viewer that does not take them', { takes: false }], ['next to no bitrate', { kbps: 400 }]]) {
     const r = run(o);
     for (let i = 0; i < 4; i++) { r.m.bitrate.target = o.kbps ?? 6000; r.second(12); }

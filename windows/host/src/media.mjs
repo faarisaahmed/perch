@@ -42,9 +42,15 @@ export const SPARE_EACH = 12;
 export const SPARE_SMALL = 5;
 export const SPARE_FAR_MS = 40;
 export const SPARE_FROM_KBPS = 600;
-export const SPARE_LOSS = 0.003;      // of the packets of the last SPARE_OVER seconds, asked for again: they start,
-export const SPARE_LOSS_GONE = 0.001; // and at less than this they stop
+export const SPARE_LOSS = 0.0015;     // of the packets of the last SPARE_OVER seconds, asked for again: they start,
+export const SPARE_LOSS_GONE = 1 / 3; // and at less than this share of that they stop
 export const SPARE_OVER = 10;
+// (From 0.3% and three on, a phone network that loses 0.3% got them after 8 to 10 s or never, and each packet lost before that was a pause of
+// 100 to 150 ms: 11 of 11 in WebKit, reading and scrolling, 30 December 2026.)
+export const SPARE_LOST = 2;
+// Below this bitrate the picture needs the room as much, and they start as they did. (1.5 Mbit/s, WebKit, four pairs each, ms of gaps in a
+// session: with 1% lost, from 0.3% and three on 355, from 1% and five on 689; with 0.3% lost 245 and 234.)
+export const SPARE_WEAK_KBPS = 2500, SPARE_WEAK_LOSS = 0.003, SPARE_WEAK_LOST = 3;
 // (Once on they stay on a link that looks full: the picture has made room for them, and a delay that changes by 60 ms looks
 // like that, a third of the time on a 12 Mbit/s link with 5 used. 19 pauses in 14 s with them off then, 13 now; 9 pairs.)
 const KEYFRAME_MIN_GAP_MS = 500;
@@ -2522,9 +2528,10 @@ export class MediaSender {
     if (this.spareSeconds.length > SPARE_OVER) this.spareSeconds.shift();
     const all = this.spareSeconds.reduce((a, s) => ({ lost: a.lost + s.lost, sent: a.sent + s.sent }), { lost: 0, sent: 0 });
     const share = all.lost / Math.max(1, all.sent), b = this.bitrate, was = this.sparing, had = this.spareShare;
+    const weak = b.target < SPARE_WEAK_KBPS * (was ? 0.8 : 1), from = weak ? SPARE_WEAK_LOSS : SPARE_LOSS;
     this.sparing = !this.watch.eased && (was
-      ? share >= SPARE_LOSS_GONE && b.baseRtt * 1000 >= SPARE_FAR_MS * 0.75 && b.target >= SPARE_FROM_KBPS * 0.8
-      : !this._linkFull() && share >= SPARE_LOSS && all.lost >= 3 && b.baseRtt * 1000 >= SPARE_FAR_MS && b.target >= SPARE_FROM_KBPS);
+      ? share >= from * SPARE_LOSS_GONE && b.baseRtt * 1000 >= SPARE_FAR_MS * 0.75 && b.target >= SPARE_FROM_KBPS * 0.8
+      : !this._linkFull() && share >= from && all.lost >= (weak ? SPARE_WEAK_LOST : SPARE_LOST) && b.baseRtt * 1000 >= SPARE_FAR_MS && b.target >= SPARE_FROM_KBPS);
     const now = Math.min(0.3, this.spareBytes / Math.max(1, bytes));
     this.spareBytes = 0;
     if (!this.sparing) { this.spareShare = 0; this.spareWait = { packets: [], pictures: 0 }; }
