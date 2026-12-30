@@ -1514,40 +1514,41 @@ test('picture size: steps down when the link can\'t carry it, back up without fl
   // Plenty of bitrate for 1920: no limit.
   for (let i = 0; i < 10; i++) assert.equal(g.update(5000, 1920), undefined);
   assert.equal(g.cap, null);
-  // The link drops to 1 Mbit/s: one reading is not enough, two are; 1280 is what 1 Mbit/s carries.
-  assert.equal(g.update(1000, 1920), undefined);
-  assert.equal(g.update(1000, 1920), 1280);
+  // The link drops to 1.5 Mbit/s: one reading is not enough, two are; 1280 is what 1.5 Mbit/s carries.
+  assert.equal(g.update(1500, 1920), undefined);
+  assert.equal(g.update(1500, 1920), 1280);
   // A brief dip and recovery in between doesn't count.
   assert.equal(g.update(600, 1920), undefined);
-  assert.equal(g.update(1000, 1920), undefined);
+  assert.equal(g.update(1500, 1920), undefined);
   assert.equal(g.update(600, 1920), undefined);
   assert.equal(g.update(600, 1920), 960);
   // Back up after three good readings in a row with room to spare, straight to the largest size that has it.
   for (let i = 0; i < 2; i++) assert.equal(g.update(6000, 1920), undefined);
   assert.equal(g.update(6000, 1920), null, 'at the top again: no limit, not one step at a time');
   // Down again soon after that step up: the link is dipping, so five readings before the next step up.
-  g.update(1000, 1920);
-  assert.equal(g.update(1000, 1920), 1280);
-  for (let i = 0; i < 4; i++) assert.equal(g.update(2500, 1920), undefined);
-  assert.equal(g.update(2500, 1920), 1600, 'the largest with a quarter to spare at 2.5 Mbit/s');
+  g.update(1500, 1920);
+  assert.equal(g.update(1500, 1920), 1280);
+  for (let i = 0; i < 4; i++) assert.equal(g.update(2800, 1920), undefined);
+  assert.equal(g.update(2800, 1920), 1600, 'the largest with a quarter to spare at 2.8 Mbit/s');
   // Half a minute after the last step down, three readings again.
-  for (let i = 0; i < 15; i++) g.update(1600, 1920);
+  for (let i = 0; i < 15; i++) g.update(2400, 1920);
   for (let i = 0; i < 2; i++) assert.equal(g.update(6000, 1920), undefined);
   assert.equal(g.update(6000, 1920), null);
   // Barely enough for the next size is not enough to step up (it would step straight back down).
   const h = new ResolutionGovernor();
-  h.update(1000, 1920); h.update(1000, 1920);
-  for (let i = 0; i < 20; i++) assert.equal(h.update(1600, 1920), undefined, 'needs a quarter to spare for 1600');
+  h.update(1500, 1920); h.update(1500, 1920);
+  for (let i = 0; i < 20; i++) assert.equal(h.update(2600, 1920), undefined, 'needs a quarter to spare for 1600');
   assert.equal(h.cap, 1280);
   // Real session (host.log 03:38, relay, iPhone): started at 300 kbit/s, so 640 wide, climbing 15% a second to
-  // 4 Mbit/s. One step at a time after five readings each, 1280 came back 24 s in; now 10 s, in one resize.
+  // 4 Mbit/s. One step at a time after five readings each, 1280 came back 24 s in; then 10 s, in one
+  // resize, and since a scroll counts as well (SCROLL_NEEDS_KBPS) 960 is what fits then.
   const p = new ResolutionGovernor();
   let t = 300, changes = [];
   for (let s = 0; s <= 30; s += 2, t = Math.min(4000, t * 1.15 ** 2)) {
     const r = p.update(t, 1280);
     if (r !== undefined) changes.push([s, r]);
   }
-  assert.deepEqual(changes, [[2, 640], [10, null]]);
+  assert.deepEqual(changes, [[2, 640], [10, 960], [18, null]]);
   // 60 frames a second needs half as much again.
   const f = new ResolutionGovernor({ fps: 60 });
   f.update(3000, 1920);
@@ -2710,8 +2711,8 @@ test('a smaller picture takes the place of the first one, still on its way over 
   assert.equal(g.fitNow(800, 1920), undefined, 'once');
   assert.equal(g.fitNow(950, 1920), undefined, 'hardly more');
   assert.equal(g.fitNow(6000, 1920), null, 'fast after all');
-  assert.equal(new ResolutionGovernor().fitNow(2337, 1920), undefined, '3 Mbit/s carries 1920');
-  assert.equal(new ResolutionGovernor().fitNow(1144, 1280), undefined, 'what the viewer wants already fits');
+  assert.equal(new ResolutionGovernor().fitNow(3400, 1920), undefined, '4 Mbit/s carries 1920');
+  assert.equal(new ResolutionGovernor().fitNow(1450, 1280), undefined, 'what the viewer wants already fits');
 });
 
 test('all of the picture moving gets a size the link carries that at, at once, and never a larger one', () => {
@@ -2742,8 +2743,8 @@ test('a slow link found by the first picture gets fewer pictures and a smaller o
   slow.s._fitLink(768, false); slow.s._fitLink(790);
   assert.deepEqual(slow.told, [['capture', 960, 30, 768]], 'at the rate read, not the one before');
   const middling = make(1920);
-  middling.s._fitLink(1875, false); middling.s._fitLink(2337);
-  assert.deepEqual(middling.told, [['fps', 30, 1875]], '3 Mbit/s: the size stays, and no whole picture for the rate');
+  middling.s._fitLink(2700, false); middling.s._fitLink(3400);
+  assert.deepEqual(middling.told, [['fps', 30, 2700]], '4 Mbit/s: the size stays, and no whole picture for the rate');
   const sharp = make(1920, true);
   sharp.s._fitLink(768);
   assert.deepEqual(sharp.told, [['fps', 30, 768]], 'Sharp holds its size');
@@ -3060,28 +3061,37 @@ test('picture size: straight to a size that moves, and the ones too big for it a
   assert.equal(near.update(3240, 1920, { kbps: 3000, fps: 2 }), 1600);
 });
 
+test('picture size: smaller where a page scrolled would stand still, with the frame rate as before', () => {
+  // (Flicks of real type, before and after: 1.5 Mbit/s frozen 1.4-2.1 s and 0-0.2, 3 Mbit/s 2.2-2.8 s and none, latency.bench.mjs, 30 December 2026.)
+  const at = kbps => new ResolutionGovernor().fitNow(kbps, 2560);
+  assert.deepEqual([1200, 2000, 2400, 4800].map(at), [960, 1280, 1600, 1920]);
+  assert.equal(at(6000), undefined, 'all of it');
+  // What 60 frames a second are decided by: 1280 has them from 3 Mbit/s.
+  assert.equal(new ResolutionGovernor().need(1280), 900);
+});
+
 test('picture size: a size that hardly moves on a full link gives way to the next one down, and comes back', () => {
   const g = new ResolutionGovernor();
-  const full = fps => ({ kbps: 860, fps });
-  // 1 Mbit/s carries 1280 by the table, but this screen moves 7 times a second there.
-  assert.equal(g.update(950, 1280, full(7)), undefined, 'once is not enough');
-  assert.equal(g.update(950, 1280, full(7)), 960);
-  for (let i = 0; i < 20; i++) assert.equal(g.update(950, 1280, full(15)), undefined, 'and stays there');
+  const full = fps => ({ kbps: 1360, fps });
+  // 1.5 Mbit/s carries 1280 by the table, but this screen moves 7 times a second there.
+  assert.equal(g.update(1500, 1280, full(7)), undefined, 'once is not enough');
+  assert.equal(g.update(1500, 1280, full(7)), 960);
+  for (let i = 0; i < 20; i++) assert.equal(g.update(1500, 1280, full(15)), undefined, 'and stays there');
   // A little more room is not enough while it is as busy; half as much again is.
-  for (let i = 0; i < 20; i++) assert.equal(g.update(1300, 1280, { kbps: 1200, fps: 20 }), undefined);
+  for (let i = 0; i < 20; i++) assert.equal(g.update(2000, 1280, { kbps: 1850, fps: 20 }), undefined);
   let back;
-  for (let i = 0; i < 5 && back === undefined; i++) back = g.update(1500, 1280, { kbps: 1400, fps: 25 });
+  for (let i = 0; i < 5 && back === undefined; i++) back = g.update(2300, 1280, { kbps: 2100, fps: 25 });
   assert.equal(back, null);
   // So is a screen that has gone quiet.
   const q = new ResolutionGovernor();
-  q.update(1200, 1280, { kbps: 1100, fps: 8 });
-  assert.equal(q.update(1200, 1280, { kbps: 1100, fps: 8 }), 960);
+  q.update(1800, 1280, { kbps: 1650, fps: 8 });
+  assert.equal(q.update(1800, 1280, { kbps: 1650, fps: 8 }), 960);
   let n = 0;
-  while (q.update(1200, 1280, { kbps: 100, fps: 3 }) === undefined && n < 50) n++;
+  while (q.update(1800, 1280, { kbps: 100, fps: 3 }) === undefined && n < 50) n++;
   assert.ok(n >= 9 && n < 15, `after ${n} readings`);
   // Few frames because little moves is not the link, and neither is the smallest size.
   const s = new ResolutionGovernor();
-  for (let i = 0; i < 10; i++) assert.equal(s.update(950, 1280, { kbps: 200, fps: 4 }), undefined);
+  for (let i = 0; i < 10; i++) assert.equal(s.update(1500, 1280, { kbps: 200, fps: 4 }), undefined);
   const m = new ResolutionGovernor();
   for (let i = 0; i < 10; i++) m.update(300, 1280, { kbps: 290, fps: 5 });
   assert.equal(m.cap, 640);

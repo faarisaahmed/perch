@@ -1140,7 +1140,7 @@ test('a screen size sent with the sign-in (as last time) starts the picture the 
 });
 
 test('a slow link remembered from last time: its first picture has the size that link carries, and only that one', async (t) => {
-  for (const [kbps, edge] of [[1000, 960], [600, 960], [400, 640], [1200, 1280]]) {
+  for (const [kbps, edge] of [[1000, 960], [600, 960], [400, 640], [1200, 960], [1800, 1280]]) {
     const ctx = await pairedHost(t), since = ctx.app.commands.length;
     const { v, end } = await passkey(t, ctx, { answerExtra: { view: 1 }, codeExtra: { view: { edge: 1170, kbps } } });
     assert.equal(end.t, 'ready');

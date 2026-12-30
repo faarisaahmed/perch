@@ -1221,6 +1221,10 @@ const UP_CALM_READINGS = 15; // half a minute of status readings
 // What about 25 pictures a second take with all of the picture moving: 1200 kbit/s at 640 wide, 2000 at 960 (the encoder alone, December 2026).
 const filmNeeds = edge => 1200 * (edge / 640) ** 1.3;
 
+// EDGE_NEEDS_KBPS keeps a moving desktop going. A page of type flicked on is new picture after picture, and just above those limits
+// it stood still in every flick, worse than on a slower link with its smaller size.
+const SCROLL_NEEDS_KBPS = { 1280: 1400, 1600: 2200, 1920: 3200, 2560: 5600 };
+
 // Chooses the picture size the link can carry at full frame rate. Fed the bitrate target every couple of seconds:
 // steps down after two readings in a row say the current size needs more than the link gives, and back up after
 // three readings in a row with a quarter to spare (five soon after a step down), so it doesn't flap.
@@ -1243,16 +1247,19 @@ export class ResolutionGovernor {
 
   need(edge) { return (EDGE_NEEDS_KBPS[edge] ?? 0) * this.factor; }
 
+  // ... and what the link must carry for that size to be picked: a page of type flicked on as well (SCROLL_NEEDS_KBPS).
+  from(edge) { return Math.max(this.need(edge), SCROLL_NEEDS_KBPS[edge] ?? 0); }
+
   // The link was just measured, by a session's first picture: the size that update would come to two readings later, at
   // once, and back up if a second look says more. The first look is `sure` only of what is far too big: 3 Mbit/s reads as 1.8
   // at first, and carries 1920 x 1080.
   // At 1 Mbit/s that first picture took 2 s, all of 1920 x 1080, and 3 s after it the picture stopped for the smaller one
   // (real.bench.mjs, December 2026). Returns as update does.
   fitNow(targetKbps, ceiling, sure = true) {
-    const steps = EDGE_LADDER.filter(e => e <= ceiling), fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
+    const steps = EDGE_LADDER.filter(e => e <= ceiling), fit = steps.filter(e => this.from(e) <= targetKbps).at(-1) ?? steps[0];
     const current = Math.min(this.cap ?? Infinity, steps.at(-1));
-    if (!steps.length || fit === current || (fit > current && this.need(fit) * 1.25 > targetKbps)) return undefined;
-    if (!sure && this.need(current) <= targetKbps * 1.25) return undefined;
+    if (!steps.length || fit === current || (fit > current && this.from(fit) * 1.25 > targetKbps)) return undefined;
+    if (!sure && this.from(current) <= targetKbps * 1.25) return undefined;
     this.down = this.up = 0;
     return (this.cap = fit >= steps.at(-1) ? null : fit);
   }
@@ -1280,7 +1287,7 @@ export class ResolutionGovernor {
     if (!steps.length) return undefined;
     const top = steps.at(-1);
     const current = Math.min(this.cap ?? top, top);
-    let fit = steps.filter(e => this.need(e) <= targetKbps).at(-1) ?? steps[0];
+    let fit = steps.filter(e => this.from(e) <= targetKbps).at(-1) ?? steps[0];
     // Full, or half full of pictures too heavy for it: an encoder that holds most pictures back for the few heavy ones
     // it sends (Roost's, 1080p with all of it moving) leaves 15 to 40% unused at 3 a second.
     const heavy = !!sample && sample.kbps >= 0.5 * targetKbps && sample.kbps * CHOPPY_FPS >= sample.fps * targetKbps;
@@ -1313,14 +1320,14 @@ export class ResolutionGovernor {
     this.down = 0;
     if (this.cap !== null && current < top) {
       const next = steps[steps.indexOf(current) + 1] ?? top;
-      if (this.need(next) * 1.25 <= targetKbps && !(next >= this.choppy?.edge)) {
+      if (this.from(next) * 1.25 <= targetKbps && !(next >= this.choppy?.edge)) {
         // Three good readings (six seconds), or five within half a minute of a step down that undid a step up, so a
         // link that keeps dipping isn't resized (a keyframe each time) back and forth. Then straight to the largest size the link
         // has room for, not one step at a time: a slow start climbing to 4 Mbit/s waited 10 s at each of 640 and 960.
         if (++this.up < (this.sinceDown < UP_CALM_READINGS ? 5 : 3)) return undefined;
         this.up = 0;
         this.raised = true;
-        const best = steps.filter(e => this.need(e) * 1.25 <= targetKbps && !(e >= this.choppy?.edge)).at(-1);
+        const best = steps.filter(e => this.from(e) * 1.25 <= targetKbps && !(e >= this.choppy?.edge)).at(-1);
         this.cap = best >= top ? null : best;
         return this.cap;
       }
