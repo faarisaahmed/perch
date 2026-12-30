@@ -206,6 +206,9 @@ const HINT_MS = 3000;
 // While frames are held back, a screen offering less than this share of the target (sent and dropped together) is
 // still taken as still, for the first STILL_HOLD_MS of the hold (see _stillScreen).
 const STILL_OFFERED = 0.25;
+// Less than this much of the target going out is no try of it. (At a quarter, the second after a scroll still counted: a 3 Mbit/s link
+// went from 2.9 to 3.3 with 0.9 being sent, and the next scroll began 0.4 s late.)
+const LITTLE_SENT = 0.5;
 const STILL_HOLD_MS = 2000;
 // Over the relay: a queue while the encoder offers less than QUIET_OFFERED of the target is cut to QUIET_CUT of the
 // target, not to what got through, and nothing is remembered from it: so little was being sent that what arrived says
@@ -402,9 +405,9 @@ export class BitrateController {
     return t - this.ceilingAt - idle;
   }
 
-  _littleSent() {
+  _littleSent(of = STILL_OFFERED) {
     const sent = this.sentKbps();
-    return sent !== null && sent < this.target * STILL_OFFERED;
+    return sent !== null && sent < this.target * of;
   }
 
   // At each report.
@@ -923,7 +926,8 @@ export class BitrateController {
 
   // Packet loss for our video stream: fractionLost is 0..1 over the last stretch of packets, rtt in seconds (or
   // undefined).
-  onReport({ fractionLost, rtt }) {
+  // `late`: how much later than usual the echoes behind the pictures have come back in the last second, ms (MediaSender._echoesLate).
+  onReport({ fractionLost, rtt, late = 0 }) {
     const t = this.now();
     if (!this.holdingBack()) this.holdSince = 0;
     else if (!this.holdSince) this.holdSince = t;
@@ -990,7 +994,7 @@ export class BitrateController {
       this._cut(t, Math.max(to, this.target * 0.25), wifi ? `${why}, no queue` : why, fractionLost, wifi, wifi);
     } else if (!fractionLost && this.queueMs < QUEUE_HINT_MS && this._takeBack(t)) {
       // (done there)
-    } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && !this._losingSteadily() && !this._emptying(t)
+    } else if (fractionLost < 0.02 && this.queueMs < QUEUE_HINT_MS && late < ECHOES_LATE_MS && !this._losingSteadily() && !this._emptying(t)
       && t - this.lastDecrease > 2000 && t - this.lastIncrease > 1000) {
       this.why = 'link clean';
       this._set(this._raised(t));
@@ -1037,7 +1041,7 @@ export class BitrateController {
     if (this._knowsCeiling(t)) {
       // (Little being sent, a target above it is no try of the link, only what the next scroll runs into it with.)
       // (One remembered from last time too: a link that is better today shows it with its first picture, or in _tryAfresh.)
-      const waits = this._littleSent() && !this.ceilingGuessed && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS;
+      const waits = this._littleSent(LITTLE_SENT) && !this.ceilingGuessed && !this.ceilingWifi && this.ceilingFor >= CEILING_MEMORY_MS;
       if (waits || (!this.ceilingHinted && !this.ceilingGuessed && (this.ceilingMeasured || this.ceilingFound))) {
         next = Math.min(next, Math.max(this.target, this.ceiling * HOLD_AT));
       } else {
@@ -1543,6 +1547,7 @@ export function rttOf(report, ntp = ntpNow()) {
 const TOOK_KEPT_MS = 30_000; // (the page reports every 20 s: gapsAround)
 const AFRESH_ECHO = 3_000_000;
 const WATCH_ECHO = 2_000_000, WATCH_EVERY_MS = 150, WATCH_LATE_MS = 250, WATCH_STILL_MS = 150, WATCH_BASE_MS = 20_000, WATCH_KNOWN = 5, WATCH_KNOWN_OVER = 1.25;
+const ECHOES_LATE_MS = 30;   // later than this, and the bitrate isn't raised (MediaSender._echoesLate)
 const WATCH_BUSY_KBPS = 400; // sending less than this, a late echo is not our doing
 // Each packet of sound goes twice, the second 10 ms later: nobody asks for a lost one again, and each was a hole of 20 ms the
 // browser made up: 39 of 39 with 3% lost (latency.bench.mjs, PERCH_BENCH_SOUND, December 2026). It keeps 40-50 ms of sound
@@ -2008,6 +2013,15 @@ export class MediaSender {
     if (r.doubt) this.bitrate._takeBack(t);
     else if (this.bitrate.noteAfresh(kbps, r.best)) a.at = a.rose = t;
     else a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2);
+  }
+
+  // How much later than usual the echoes of the last second came back, ms: the middle one of them against the middle one of all that are kept
+  // (so a link whose round trips vary all the time isn't late, and nothing is for good). The browser's reports give a round trip a second:
+  // on a 3 Mbit/s link they said nothing queued while pictures came 140 to 340 ms late, and the bitrate went from 3.3 to 3.8 Mbit/s.
+  _echoesLate() {
+    const mid = a => a.sort((x, y) => x - y)[a.length >> 1], t = this.now(), took = this.watch.took;
+    const last = took.filter(([at]) => t - at <= 1000).map(([, ms]) => ms);
+    return last.length < 3 || took.length < WATCH_KNOWN * 2 ? 0 : mid(last) - mid(took.map(([, ms]) => ms));
   }
 
   _watchBase() { return Math.min(...this.watch.rtts.map(r => r[1])); }
@@ -2550,7 +2564,7 @@ export class MediaSender {
           if (this.watch.eased?.held && Number.isFinite(r.highestSequence) && ((r.highestSequence - this.watch.eased.last) & 0xffff) < 0x8000) this._watchGiveUp();
           const fractionLost = this.watch.eased?.held ? null : this._lossOver(r);
           this._judgeAsked();
-          if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt });
+          if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt, late: this._echoesLate() });
           else this.bitrate.noteRtt(rtt);
           this._tryAfresh(fractionLost);
         }
