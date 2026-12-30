@@ -1923,6 +1923,23 @@ test('a link that is not the slow one it looked like gets its size at once, not 
   assert.equal(g.fitNow(6000, 1920), null, 'all of it');
 });
 
+test('a whole picture that has come is not asked for again half a second later, unless the viewer asked', tm => {
+  tm.mock.timers.enable({ apis: ['setTimeout'] });
+  const aus = clip(), frame = i => ({ keyframe: aus[i].keyframe, ptsUs: i * 33333, data: Buffer.concat(aus[i].nals.flatMap(n => [Buffer.of(0, 0, 0, 1), n])) });
+  for (const [viewer, asks] of [[false, 1], [true, 2]]) {
+    let t = 1000;
+    const asked = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, onKeyframe: () => asked.push(t) });
+    m.start();
+    for (const i of [1, 2]) { t += 33; tm.mock.timers.tick(33); m.pushVideo(frame(i)); } // (made before it, and no use)
+    if (viewer) m.askKeyframe('viewer asked');
+    t += 33; tm.mock.timers.tick(33); m.pushVideo(frame(0));
+    t += 1000; tm.mock.timers.tick(1000);
+    assert.equal(asked.length, asks, `the viewer asked: ${viewer}`);
+    m.stop();
+  }
+  tm.mock.timers.reset();
+});
+
 test('how late the echoes are is judged by what is usual for that link', () => {
   let t = 40_000;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });

@@ -1701,6 +1701,7 @@ export class MediaSender {
     this.audio = audio;
     this.log = log;
     this.onKeyframe = onKeyframe;
+    this.askWaits = false; // the next whole picture is asked for by a timer, for pictures that can't be shown without one (pushVideo)
     this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way
     // (The spare packets are part of the bitrate: the picture gets that much less.)
     this.encodeAt = kbps => {
@@ -2443,6 +2444,7 @@ export class MediaSender {
   // wait another 1.1 s, at every start (each picture traced on Windows, 24 December 2026). It asks again if that one didn't help.
   askKeyframe(why, stuck = false) {
     const t = this.now();
+    this.askWaits = false; // (somebody else's: it stays, pushVideo)
     if (this.watch.eased?.held) return false; // (one goes as soon as the link is clear: _watchOver)
     if (stuck && this._refused(t)) {
       this.refusedAt = t;
@@ -2499,8 +2501,15 @@ export class MediaSender {
     if (this.watch.eased?.held) return;
     if (this.waitingForKeyframe) {
       // Frames before the first keyframe (or after a drop) can't be decoded; skip them and ask again.
-      if (!keyframe) { this.askKeyframe('waiting for a keyframe'); return; }
+      if (!keyframe) {
+        const armed = !!this.keyframeTimer, waits = this.askWaits;
+        this.askWaits = !this.askKeyframe('waiting for a keyframe') && (waits || !armed);
+        return;
+      }
       this.waitingForKeyframe = false;
+      // (Here it is: no other one half a second later, for those that came while it was being made.)
+      if (this.askWaits) { clearTimeout(this.keyframeTimer); this.keyframeTimer = null; }
+      this.askWaits = false;
     }
     const ts = this.vclock.ts(ptsUs);
     const packets = packetizeAccessUnit(splitAnnexB(data), { mtu: RTP_MTU });
