@@ -2470,14 +2470,14 @@ test('a new path: found out as at the start of a session, whatever the old one h
 });
 
 // A session cut to `low` kbit/s after it carried 6000, on a link that now carries `rate`: a clean report a second for `secs`.
-function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1, read = 0, cuts = null }) {
+function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1, read = 0, cuts = null, firsts = false }) {
   let t = 100_000, free = 0, burst = 0;
   const video = fakeSender(1111), backs = [], sizes = [], targets = [], bursts = [];
   video.dtlsTransport = { sendRtp: async payload => { burst += payload.length; free = Math.max(free, t) + payload.length * 8 / rate; } };
   const m = new MediaSender({ video, quality: 'balanced', now: () => t, onSlow: k => sizes.push([t, k]),
     echo: n => { if (answers) backs.push({ n, at: Math.max(backs.at(-1)?.at ?? 0, Math.max(free, t) + rtt + hold(n)) }); } });
   m.start();
-  m.firsts = null;
+  if (!firsts) m.firsts = null;
   m.watch.rtts = [[t, rtt]];
   let going = before;
   m.sentKbps = () => going;
@@ -2506,7 +2506,7 @@ function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () =
     if (!targets.length || targets.at(-1)[1] !== m.bitrate.target) targets.push([t - start, m.bitrate.target]);
   }
   m.stop();
-  return { target: m.bitrate.target, targets, bursts, sizes, ceiling: m.bitrate.ceiling };
+  return { target: m.bitrate.target, targets, bursts, sizes, ceiling: m.bitrate.ceiling, shown: m.shown.map(x => x.kbps), judging: !!m.firsts };
 }
 
 test('a weak spell that is over: the speed is back in seconds, and the size with it', () => {
@@ -2545,6 +2545,14 @@ test('whether a slow link got better is asked with little first: no picture come
   }
 });
 
+test('... what those few came through at is a floor for cuts that only delay speaks for, and a link found fast is judged no more', () => {
+  const slow = afterWeakSpell({ rate: 1000, remembered: 1000, busy: 0.15, secs: 4, firsts: true });
+  assert.ok(slow.shown.length && slow.shown.every(k => k > 700 && k <= 1000), JSON.stringify(slow.shown));
+  assert.equal(slow.judging, true, 'nothing found out: the first pictures still say');
+  const fast = afterWeakSpell({ rate: 20_000, remembered: 800, busy: 0.3, secs: 3, firsts: true });
+  assert.ok(fast.target > 2500 && !fast.judging, JSON.stringify(fast));
+});
+
 test('a fast link its first pictures made look slow, and only small ones since: found out in seconds, a slow one left alone', () => {
   const r = afterWeakSpell({ rate: 20_000, read: 2465, busy: 0.9 });
   assert.ok(r.target === 6000 && r.targets.at(-1)[0] < 6000 && r.ceiling === 0, JSON.stringify(r.targets));
@@ -2566,6 +2574,9 @@ test('a cut that only delay spoke for is checked at the next report, and taken b
   // The link did run out: checked once, and it stays.
   const full = afterWeakSpell({ rate: 2200, cuts: [[500, 1850]], secs: 3 });
   assert.deepEqual([at(full, 1500), full.bursts.length, full.bursts[0][1] * 8 / 2200 < 250], [1850, 1, true], JSON.stringify([full.targets, full.bursts]));
+  // On a slow link with a few packets first: all of them would take a fifth of a second of it.
+  const slow = afterWeakSpell({ rate: 1000, cuts: [[500, 850]], secs: 3 });
+  assert.deepEqual([slow.bursts.length, slow.bursts[0][1] * 8 / 1000 < 80], [1, true], JSON.stringify([slow.targets, slow.bursts]));
   // A fall that was measured, or one with packets lost, is not held up by it.
   const fell = afterWeakSpell({ rate: 20_000, secs: 5, cuts: [[500, 2000], [3500, 0, m => { m.shown = []; m.bitrate.noteDip(900, 400); }]] });
   assert.equal(at(fell, 4500), 765, JSON.stringify(fell.targets));

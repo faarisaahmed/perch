@@ -1625,6 +1625,8 @@ const ASK_EVERY_MS = 100, ASK_LATE_MS = 50, ASK_AHEAD_MS = 30, FULL_GUESS_KBPS =
 // was read as 2.5, the small pictures after it could never show better (noteQuicker), and it took 17 s to come back to 6
 // (latency.bench.mjs, 28 December 2026).
 const FEELER_SHARE = 0.25, FEELER_OVER = 1.25;
+// After a cut, the few go first only below this, where all of them take 100 ms and more: on a fast, uneven link the few say too little.
+const FEELER_UNDER = 1500;
 const AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
 // And at the first report after a cut that only delay spoke for (doubtAt), or the browser's estimate: mobile networks delay
 // packets by 100 ms and more with no queue. One at a 126 ms round trip was cut four times in a minute with nothing lost, to 960
@@ -1992,7 +1994,7 @@ export class MediaSender {
     // (A small queue doesn't count: this little going out makes none, and a network whose round trip has grown by 30 ms looks like one
     // for the 20 s of RTT_WINDOW_MS.)
     if (fractionLost !== 0) return;
-    if (this.echo && this.enabled && b.doubtAt > a.doubted && !this.watch.eased) { a.doubted = b.doubtAt; this._burst(true); return; }
+    if (this.echo && this.enabled && b.doubtAt > a.doubted && !this.watch.eased) { a.doubted = b.doubtAt; this._burst(true, 0, b.target < FEELER_UNDER); return; }
     if (b.queueMs >= QUEUE_FULL_MS) return;
     const sent = this.sentKbps() ?? 0;
     if (sent > a.best || t - a.bestAt > BEST_OVER_MS) Object.assign(a, { best: sent, bestAt: t });
@@ -2047,15 +2049,25 @@ export class MediaSender {
     // the whole of it took over an empty round trip.)
     const whole = t - r.at, empty = this.watch.rtts.length ? this._watchBase() : whole / 2;
     const kbps = r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), whole - empty);
-    if (r.feeler && kbps >= this.bitrate.target * FEELER_OVER) { this._burst(false, r.best); return; }
-    if (r.feeler) { a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); return; }
+    const b = this.bitrate;
+    if (r.feeler && !r.doubt && kbps >= b.target * FEELER_OVER) { this._burst(false, r.best); return; }
+    // (The few as well: they never look faster than the link is. Without, a scroll on a link of 1 Mbit/s was cut to 390-440 in three of
+    // four sessions in WebKit, which delays more: tools/reading-webkit.mjs, 30 December 2026.)
     this.shown = this.shown.filter(s => t - s.t < SHOWN_MS && s.kbps > kbps);
     this.shown.push({ t, kbps });
-    if (r.doubt) this.bitrate._takeBack(t);
-    else if (this.bitrate.noteAfresh(kbps, r.best)) {
+    if (r.doubt) {
+      b._takeBack(t);
+      // (What the few showed is mostly enough: all of them were 240 ms of a slow link, in the middle of a scroll.)
+      if (r.feeler && b.target < b.cutFrom * 0.95 && kbps >= b.target * FEELER_OVER) this._burst(true);
+      return;
+    }
+    if (r.feeler) { a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2); return; }
+    if (this.bitrate.noteAfresh(kbps, r.best)) {
       a.at = a.rose = t;
       // (Started small for a link that was poor last time: the size as well, not four to seven seconds into the session.)
       if (a.poorAt) { a.sized = t; this.onSlow(this.bitrate.target, true); }
+      // (That is an answer. The first pictures, still being judged, took back what it gave: 2784 to 420, 0.4 s later.)
+      this.firsts = null;
     }
     else a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2);
   }
