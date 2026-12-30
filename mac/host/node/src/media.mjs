@@ -322,6 +322,7 @@ export class BitrateController {
     this.provenSince = provenSince; // ... or since a time, for a while longer; 0: none
     this.earlyAt = NaN;             // when a ceiling was read off the first acks (noteMeasured)
     this.cutFrom = 0;               // where the target was before the cuts of the last PROVEN_BACK_MS
+    this.firstTo = 0;               // ... if that was only what a session starts with: what its first pictures made of it
     this.doubtAt = -Infinity;       // the last cut nothing lost spoke for
     this.provenFrom = -Infinity;    // the proof since then hasn't been used for a cut yet (_spared)
     this.provenKbps = provenKbps; // over the relay: how fast a picture just got through, or null
@@ -490,6 +491,7 @@ export class BitrateController {
     const t = this.now();
     this.why = `the first pictures got through at ${Math.round(kbps)}`;
     this.cutFrom = this.target;
+    this.firstTo = to;
     this.ceiling = kbps;
     this.ceilingAt = this.earlyAt = this.hintAt = this.lastDecrease = t;
     this.ceilingFor = CEILING_MEMORY_MS;
@@ -507,7 +509,8 @@ export class BitrateController {
     this.why = `... at ${Math.round(kbps)}, going by more of them`;
     this.ceiling = kbps;
     this.ceilingGuessed = kbps < FLOOR_KBPS * 2;
-    this._set(kbps * MEASURED_SHARE);
+    this.firstTo = kbps * MEASURED_SHARE;
+    this._set(this.firstTo);
     return true;
   }
 
@@ -665,7 +668,7 @@ export class BitrateController {
     // 115-200 kbit/s (host.log, December 2026).
     if (this._clamp(kbps) >= this.target) return;
     if (!lost) this.doubtAt = t;
-    if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) this.cutFrom = this.target;
+    if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) { this.cutFrom = this.target; this.firstTo = 0; }
     this.why = why;
     const wasGuessed = this.ceilingGuessed;
     this.ceilingGuessed = guessed;
@@ -1018,7 +1021,7 @@ export class BitrateController {
       const spike = quiet && t - this.quietCutAt >= QUIET_AGAIN_MS && (this.quietCutAt === -Infinity || this._carries());
       if (quiet) this.quietCutAt = t;
       if (spike) {
-        if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) this.cutFrom = this.target;
+        if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) { this.cutFrom = this.target; this.firstTo = 0; }
         to = Math.max(to, this._spared(t));
         this.why = `packets queueing ${Math.round(queueMs)} ms, ${this.stalled() ? 'after a stall' : 'little being sent'}`;
         this.lastDecrease = this.hintAt = t;
@@ -1088,7 +1091,10 @@ export class BitrateController {
           : Math.min(next, this.target * (this.ceilingHinted || this.ceilingGuessed ? 1.15 : 1.03));
         // (A guess may be wrong, so back to where it was cut from even so, but no further: at 15% a second somebody who read for
         // six seconds had 1572 on a 1 Mbit/s link, cut from 870, and the next scroll stood still.)
-        if (idle && this.cutFrom > 0) next = Math.min(next, Math.max(this.target, this.cutFrom));
+        // (Cut from nothing but the start's 6 Mbit/s: no further than pictures have shown. 912, shown at 1072 on a 1 Mbit/s link, was 1206
+        // after five seconds of reading, and the next flick stood still for 0.9 s.)
+        const back = this.firstTo && !this.unsure ? Math.max(this.firstTo, this.ceiling * 0.85) : this.cutFrom;
+        if (idle && back > 0) next = Math.min(next, Math.max(this.target, back));
       }
     }
     else if (this._pastEarly(t) && this.target < this.ceiling * EARLY_OVER) {

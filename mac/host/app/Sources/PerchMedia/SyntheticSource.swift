@@ -17,9 +17,12 @@
 //     changing pages or windows, one big picture each time;
 //   * with PERCH_SYNTHETIC_TEXT=1, a still page as dense as small print: a first picture so big that rate control throws it
 //     away at low rates, which none of the others is;
-//   * with PERCH_SYNTHETIC_READING=1, eight seconds of STILL and three of BUSY, over and over: somebody who reads and scrolls.
+//   * with PERCH_SYNTHETIC_READING=1, eight seconds of STILL and three of BUSY, over and over: somebody who reads and scrolls,
+//     at its worst, as BUSY has nothing in it that was there before;
+//   * with PERCH_SYNTHETIC_READING=text, the same with a page of real type and three flicks that glide out: what scrolling is.
 import Foundation
 import CoreVideo
+import CoreText
 
 public final class SyntheticVideoSource {
     public let width: Int
@@ -29,6 +32,9 @@ public final class SyntheticVideoSource {
     private let alwaysBusy = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_BUSY"] == "1"
     private let alwaysStill = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_STILL"] == "1"
     private let reading = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_READING"] == "1"
+    private let readingText = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_READING"] == "text"
+    private static let pageHeights = 6
+    private lazy var page = Self.typePage(width: width, height: height * Self.pageHeights)
     private var readingSince: Date?
     private let pages = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_PAGES"] == "1"
     private let text = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_TEXT"] == "1"
@@ -59,6 +65,12 @@ public final class SyntheticVideoSource {
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
 
+        if readingText {
+            let since = readingSince ?? Date()
+            readingSince = since
+            drawPage(pb, scrolledBy: Self.scrolled(after: Date().timeIntervalSince(since), height: height), index: index)
+            return pb
+        }
         var scrolls = false
         if reading {
             let since = readingSince ?? Date()
@@ -134,6 +146,59 @@ public final class SyntheticVideoSource {
             }
         }
         return pb
+    }
+
+    /// How far down the page somebody is after `t` seconds: eight of reading, then a flick a second for three, each nine tenths of
+    /// the screen and gliding out.
+    static func scrolled(after t: Double, height: Int) -> Int {
+        let round = (t / 11).rounded(.down), inRound = t - round * 11 - 8
+        let flicks = round * 3 + (inRound < 0 ? 0 : inRound.rounded(.down) + (1 - exp(-5 * (inRound - inRound.rounded(.down)))) / (1 - exp(-5)))
+        return Int(flicks * Double(height) * 0.9)
+    }
+
+    /// The page at `offset` below the two rows that say which picture this is and when it was made.
+    private func drawPage(_ pb: CVPixelBuffer, scrolledBy offset: Int, index: Int) {
+        let block = Self.counterBlock(width: width), tall = height * Self.pageHeights
+        let counter = UInt32(truncatingIfNeeded: index), madeAt = UInt32(truncatingIfNeeded: Int64(Date().timeIntervalSince1970 * 1000))
+        let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0)!.assumingMemoryBound(to: UInt8.self)
+        let yStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        page.withUnsafeBufferPointer { type in
+            for y in 0..<height {
+                let row = yBase + y * yStride
+                if y < 32 {
+                    let bits = y < 16 ? counter : madeAt
+                    for x in 0..<width { row[x] = (bits >> UInt32(min(x / block, 31))) & 1 == 1 ? 235 : 16 }
+                } else {
+                    memcpy(row, type.baseAddress! + (y + offset) % tall * width, width)
+                }
+            }
+        }
+        memset(CVPixelBufferGetBaseAddressOfPlane(pb, 1)!, 128, CVPixelBufferGetBytesPerRowOfPlane(pb, 1) * (height / 2))
+    }
+
+    /// Dark type on a light page, luma only, in paragraphs; lines 1/45 of the screen's height apart.
+    private static func typePage(width: Int, height: Int) -> [UInt8] {
+        var luma = [UInt8](repeating: 225, count: width * height)
+        let words = "the picture waits until its echo is back before it says how fast this link may be and somebody who reads a page moves it on by a screen or so then stops to read again".split(separator: " ")
+        var seed: UInt32 = 0x1234_5678
+        func any(_ n: Int) -> Int { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return Int(seed % UInt32(n)) }
+        luma.withUnsafeMutableBytes { bytes in
+            guard let c = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+            let line = max(height / pageHeights / 45, 8), size = Double(line) * 0.7
+            let font = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+            let look = [NSAttributedString.Key(kCTFontAttributeName as String): font,
+                        NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.12, alpha: 1)] as [NSAttributedString.Key: Any]
+            for y in stride(from: line, to: height, by: line) {
+                let short = any(7) == 0
+                if short && any(2) == 0 { continue } // between paragraphs
+                var text = ""
+                while Double(text.count) * size * 0.47 < Double(width) * (short ? 0.4 : 0.85) { text += words[any(words.count)] + " " }
+                c.textPosition = CGPoint(x: Double(width) * 0.06, y: Double(y))
+                CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: look)), c)
+            }
+        }
+        return luma
     }
 
     private func bounce(_ t: Int, range: Int) -> Int {

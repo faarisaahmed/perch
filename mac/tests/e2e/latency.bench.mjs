@@ -551,15 +551,23 @@ try {
   if (process.env.PERCH_BENCH_START) {
     await page.eval(`(() => { const v = document.getElementById('video'), g = window.__gaps = []; let last = 0; const on = t => { if (last) g.push(t - last); last = t; v.requestVideoFrameCallback(on); }; v.requestVideoFrameCallback(on); })()`);
     // Reading, then scrolling (PERCH_SYNTHETIC_READING): how old each picture is when it is shown, from the time in it, and
-    // whether it is of the scrolling: the white box is in the corner only while the screen is still.
+    // whether it is of the scrolling: the white box is in the corner only while the screen is still, and the page of type (=text)
+    // is another than in the picture before.
     if (process.env.PERCH_SYNTHETIC_READING) await page.eval(`(() => {
       const v = document.getElementById('video'), c = new OffscreenCanvas(32, 2), g = c.getContext('2d', { willReadFrequently: true }), out = window.__ages = [];
+      const text = ${process.env.PERCH_SYNTHETIC_READING === 'text'}, strip = new OffscreenCanvas(16, 90).getContext('2d', { willReadFrequently: true }); let was = null;
+      const moved = (w, h) => {
+        strip.drawImage(v, w * 0.2, h * 0.1, w * 0.1, h * 0.8, 0, 0, 16, 90);
+        const now = strip.getImageData(0, 0, 16, 90).data; let d = 0;
+        if (was) for (let i = 0; i < now.length; i += 4) d += Math.abs(now[i] - was[i]);
+        was = now; return d / 1440 > 4;
+      };
       const on = () => {
         const w = v.videoWidth, h = v.videoHeight;
         g.drawImage(v, 0, 24, w, 1, 0, 0, 32, 1); g.drawImage(v, 8, 36, 4, 4, 0, 1, 1, 1);
         const px = g.getImageData(0, 0, 32, 2).data; let made = 0;
         for (let b = 0; b < 32; b++) if (px[b * 4] > 128) made += 2 ** b;
-        out.push([performance.now(), (Date.now() - made) | 0, px[128] > 200 ? 0 : 1]);
+        out.push([performance.now(), (Date.now() - made) | 0, text ? +moved(w, h) : px[128] > 200 ? 0 : 1]);
         v.requestVideoFrameCallback(on);
       };
       v.requestVideoFrameCallback(on); })()`);

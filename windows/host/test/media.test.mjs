@@ -1903,6 +1903,23 @@ test('bitrate: cut on the browser\'s estimate, a still screen brings it back to 
   assert.ok(b.target > from * 1.1, `in use, and nothing queues: ${b.target}`);
 });
 
+test('bitrate: on a still screen no further than pictures have shown, when all it was cut from is what sessions start with', () => {
+  // A 1 Mbit/s link (latency.bench.mjs, 30 December 2026): 6000 -> 750 -> 556 -> 912, then 1049 and 1206 with 18 kbit/s going out.
+  let t = 1000, sent = 800, shown = 0;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent, provenSince: () => shown });
+  const go = (kbps, n) => { for (let i = 0; i < n; i++) { t += 1000; sent = kbps ?? b.target; b.onReport({ fractionLost: 0, rtt: 0.07 }); } };
+  assert.ok(b.noteMeasured(938));
+  t += 1800;
+  b._cut(t, 556, 'browser estimates 618 kbit/s', 0, true);
+  shown = 1072;
+  go(500, 1);
+  assert.equal(b.target, Math.round(1072 * 0.85), 'taken back');
+  go(18, 20);
+  assert.ok(b.target <= 1072 * 0.85 + 1, `read for twenty seconds: ${b.target}`);
+  go(null, 8);
+  assert.ok(b.target > 1072, `in use, and nothing queues: ${b.target}`);
+});
+
 test('how late the echoes are is judged by what is usual for that link', () => {
   let t = 40_000;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
