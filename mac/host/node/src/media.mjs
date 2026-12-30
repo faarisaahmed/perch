@@ -493,7 +493,9 @@ export class BitrateController {
     this.why = `the first pictures got through at ${Math.round(kbps)}`;
     this.cutFrom = this.target;
     this.firstTo = to;
-    this.ceiling = kbps;
+    // (Never 0, which is none known: earlyVerdict was off then, the next picture no test, and a home network back in the same second found out
+    // only 3 s later. 13 such spells of 3 s stood still for 2.6 to 5.1 s in all, 16 of the 18 read at 14 to 16 for 1.2 to 1.7: WebKit, 30 December 2026.)
+    this.ceiling = Math.max(1, kbps);
     this.ceilingAt = this.earlyAt = this.hintAt = this.lastDecrease = t;
     this.ceilingFor = CEILING_MEMORY_MS;
     this.ceilingHinted = this.ceilingWifi = false;
@@ -508,7 +510,7 @@ export class BitrateController {
   noteSlower(kbps) {
     if (!this.earlyVerdict || kbps * MEASURED_SHARE >= this.target * 0.9) return false;
     this.why = `... at ${Math.round(kbps)}, going by more of them`;
-    this.ceiling = kbps;
+    this.ceiling = Math.max(1, kbps);
     this.ceilingGuessed = kbps < FLOOR_KBPS * 2;
     this.firstTo = kbps * MEASURED_SHARE;
     this._set(this.firstTo);

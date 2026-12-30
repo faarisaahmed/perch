@@ -1510,6 +1510,20 @@ test('sender: what arrived while the link was full is known after a pause in sen
   m.stop();
 });
 
+test('nothing of the first pictures got through: still only a first impression, and the next picture looks again', () => {
+  for (const kbps of [0, 14]) {
+    let t = 1000;
+    const b = new BitrateController({ now: () => t, floor: RTP_FLOOR_KBPS });
+    b._set(3000);
+    assert.ok(b.noteMeasured(kbps));
+    assert.equal(b.target, 120);
+    assert.equal(b.earlyVerdict, true, `${kbps}`);
+    t += 400;
+    assert.ok(b.noteQuicker(5000), `${kbps}: the link is back`);
+    assert.ok(b.target > 2000, `${b.target}`);
+  }
+});
+
 test('back from a crawl: the speed climbs on past the first reading, the size with it, not while a lot goes out', () => {
   let t = 100_000, shown = 0, going = 14;
   const sizes = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, echo: () => {}, onSlow: k => { sizes.push(k); return true; } });
