@@ -1896,6 +1896,33 @@ test('bitrate: on a still screen no further than pictures have shown, when all i
   assert.ok(b.target > 1072, `in use, and nothing queues: ${b.target}`);
 });
 
+test('a link that is not the slow one it looked like gets its size at once, not three readings later', () => {
+  let t = 50_000;
+  const sizes = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, onSlow: (kbps, sure) => sizes.push([kbps, sure]) });
+  assert.ok(m.bitrate.noteMeasured(960));
+  const echo = (bytes, ms) => { m.echoing = { n: 7, from: t, bytes, at: t, done: false }; t += ms; m.noteEcho(7); };
+  echo(12_000, 100);
+  assert.deepEqual(sizes, [], '960 again: nothing new');
+  echo(30_000, 100);
+  assert.deepEqual(sizes, [[m.bitrate.target, true]]);
+  // Found out in the middle of a scroll, it waits for its end (update); while the page stands still it doesn't.
+  for (const [sent, told] of [[1460, 0], [20, 1]]) {
+    const at = [], late = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, onSlow: kbps => at.push(kbps) });
+    assert.ok(late.bitrate.noteMeasured(960));
+    late.sentKbps = () => sent;
+    t += 9000;
+    late.echoing = { n: 7, from: t, bytes: 30_000, at: t, done: false }; t += 100; late.noteEcho(7);
+    assert.ok(late.bitrate.target > 1700);
+    assert.equal(at.length, told, `${sent} kbit/s going out`);
+  }
+  // 1280 has room to spare then, and 1600 just fits: up to the one with room, not nowhere.
+  const g = new ResolutionGovernor();
+  assert.equal(g.fitNow(768, 2560), 960);
+  assert.equal(g.fitNow(1600, 2560), undefined, 'no room to spare for 1280');
+  assert.equal(g.fitNow(2220, 2560), 1280);
+  assert.equal(g.fitNow(6000, 1920), null, 'all of it');
+});
+
 test('how late the echoes are is judged by what is usual for that link', () => {
   let t = 40_000;
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t });
@@ -3031,6 +3058,17 @@ test('picture size: smaller where a page scrolled would stand still, with the fr
   assert.equal(new ResolutionGovernor().need(1280), 900);
 });
 
+test('picture size: up once a scroll has stopped, not in the middle of it, and for a film all the same', () => {
+  const busy = { kbps: 2000, fps: 30 }, still = { kbps: 20, fps: 30 }, small = () => { const g = new ResolutionGovernor(); g.fitNow(768, 1280); return g; };
+  const g = small();
+  for (let i = 0; i < 4; i++) assert.equal(g.update(2400, 1280, busy), undefined, 'scrolling');
+  assert.equal(g.update(2400, 1280, still), null, 'at the first still reading');
+  const film = small();
+  let n = 1;
+  while (film.update(2400, 1280, busy) === undefined && n < 30) n++;
+  assert.equal(n, 8);
+});
+
 test('picture size: a size that hardly moves on a full link gives way to the next one down, and comes back', () => {
   const g = new ResolutionGovernor();
   const full = fps => ({ kbps: 1360, fps });
@@ -3041,7 +3079,7 @@ test('picture size: a size that hardly moves on a full link gives way to the nex
   // A little more room is not enough while it is as busy; half as much again is.
   for (let i = 0; i < 20; i++) assert.equal(g.update(2000, 1280, { kbps: 1850, fps: 20 }), undefined);
   let back;
-  for (let i = 0; i < 5 && back === undefined; i++) back = g.update(2300, 1280, { kbps: 2100, fps: 25 });
+  for (let i = 0; i < 10 && back === undefined; i++) back = g.update(2300, 1280, { kbps: 2100, fps: 25 }); // (busy: UP_BUSY_READINGS)
   assert.equal(back, null);
   // So is a screen that has gone quiet.
   const q = new ResolutionGovernor();

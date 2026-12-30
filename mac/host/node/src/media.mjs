@@ -1218,6 +1218,7 @@ export function ladderAtLeast(px) {
 
 const CHOPPY_FPS = 12, CALM_READINGS = 10; // see ResolutionGovernor.update
 const UP_CALM_READINGS = 15; // half a minute of status readings
+const UP_BUSY_READINGS = 5;  // ... and ten seconds of them, see update
 
 // EDGE_NEEDS_KBPS keeps a moving desktop going. A page of type flicked on is new picture after picture, and just above those limits
 // it stood still in every flick, worse than on a slower link with its smaller size.
@@ -1254,9 +1255,11 @@ export class ResolutionGovernor {
   // At 1 Mbit/s that first picture took 2 s, all of 1920 x 1080, and 3 s after it the picture stopped for the smaller one
   // (real.bench.mjs, December 2026). Returns as update does.
   fitNow(targetKbps, ceiling, sure = true) {
-    const steps = EDGE_LADDER.filter(e => e <= ceiling), fit = steps.filter(e => this.from(e) <= targetKbps).at(-1) ?? steps[0];
+    const steps = EDGE_LADDER.filter(e => e <= ceiling), fits = room => steps.filter(e => this.from(e) * room <= targetKbps).at(-1) ?? steps[0];
     const current = Math.min(this.cap ?? Infinity, steps.at(-1));
-    if (!steps.length || fit === current || (fit > current && this.from(fit) * 1.25 > targetKbps)) return undefined;
+    // (Up only with a quarter to spare, to the largest that has it: 2.2 Mbit/s just carries 1600, and stayed at 960 for want of more.)
+    const fit = fits(1) > current ? Math.max(current, fits(1.25)) : fits(1);
+    if (!steps.length || fit === current) return undefined;
     if (!sure && this.from(current) <= targetKbps * 1.25) return undefined;
     this.down = this.up = 0;
     return (this.cap = fit >= steps.at(-1) ? null : fit);
@@ -1309,7 +1312,10 @@ export class ResolutionGovernor {
         // Three good readings (six seconds), or five within half a minute of a step down that undid a step up, so a
         // link that keeps dipping isn't resized (a keyframe each time) back and forth. Then straight to the largest size the link
         // has room for, not one step at a time: a slow start climbing to 4 Mbit/s waited 10 s at each of 640 and 960.
-        if (++this.up < (this.sinceDown < UP_CALM_READINGS ? 5 : 3)) return undefined;
+        // (And not in the middle of a scroll, which stands still for the whole new picture, 0.33 s at 3 Mbit/s: once it has stopped. What goes
+        // on moving, a film, gets it all the same, ten seconds later.)
+        const busy = !!sample && sample.kbps >= 0.4 * targetKbps;
+        if (++this.up < (this.sinceDown < UP_CALM_READINGS ? 5 : 3) + (busy ? UP_BUSY_READINGS : 0)) return undefined;
         this.up = 0;
         this.raised = true;
         const best = steps.filter(e => this.from(e) * 1.25 <= targetKbps && !(e >= this.choppy?.edge)).at(-1);
@@ -1651,6 +1657,7 @@ const FEELER_UNDER = 1500;
 // The few are 30 ms of such a link, and an echo a few ms early makes it look much faster than it is: 1.9 Mbit/s read off one of 1.5, believed
 // after a cut, and the next flick stood still for 1.8 s (tests/e2e/latency.bench.mjs, 30 December 2026). So they count as having taken this much longer.
 const FEELER_SLACK_MS = 8;
+const QUICKER_SOON_MS = 3000; // see _quicker
 const AFRESH_IDLE = 0.7; // ... and while less than this share of the target goes out
 // And at the first report after a cut that only delay spoke for (doubtAt), or the browser's estimate: mobile networks delay
 // packets by 100 ms and more with no queue. One at a 126 ms round trip was cut four times in a minute with nothing lost, to 960
@@ -2269,7 +2276,7 @@ export class MediaSender {
     // (At least half of the whole time: Wi-Fi holding the first one back brings the two together.)
     const t = this.now(), whole = t - e.from, took = e.probe?.leadAt ? Math.max(t - e.probe.leadAt, whole / 2) : whole;
     const before = this.bitrate.target, kbps = e.bytes * 8 / Math.max(1, took);
-    if (this.bitrate.earlyVerdict) { this.bitrate.noteQuicker(kbps); return; }
+    if (this.bitrate.earlyVerdict) { this._quicker(kbps); return; }
     if (e.probe && e.probe === this.again) return; // (cut since: it says nothing more)
     const gap = e.probe?.leadAt ? e.bytes * 8 / Math.max(1, t - e.probe.leadAt) : 0, swift = gap > 0 && gap >= e.probe.pace * HELD_UP;
     if (gap && !swift) this.linkKbps = gap;
@@ -2278,6 +2285,15 @@ export class MediaSender {
     if (this.bitrate.target > before) this.onSlow(this.bitrate.target, true);
     this.stillPoor = this.bitrate.target <= before && !swift; // (far away it says little of how fast, but it went through: more, then)
     if (!this.stillPoor) this.probe = { size: this.probe.size * 2, sent: 0, from: 0 };
+  }
+
+  // Not the slow link it looked like: the size that goes with it at once, too. It came 6 s later, just as the reader began to
+  // scroll, and the scroll stood still for it for 0.3 s (three of four sessions, latency.bench.mjs with `dip`, 30 December 2026).
+  _quicker(kbps) {
+    const b = this.bitrate, before = b.target;
+    b.noteQuicker(kbps);
+    // (Later than that and in the middle of a scroll: once it has stopped, see ResolutionGovernor.update.)
+    if (b.target > before && (this.now() - b.earlyAt < QUICKER_SOON_MS || this.sentKbps() < b.target * 0.4)) this.onSlow(b.target, true);
   }
 
   // A whole new picture's echo: back within an empty round trip of its last packet, the link took it as fast as it went.
@@ -2340,7 +2356,7 @@ export class MediaSender {
     if (late < FIRST_LATE_MS) {
       if (q.gaps.length < QUICK_GAPS) return;
       for (const [b, took] of q.gaps) { bytes += b; ms += took; }
-      this.bitrate.noteQuicker(bytes * 8 / Math.max(1, ms));
+      this._quicker(bytes * 8 / Math.max(1, ms));
       return;
     }
     for (const [b, took] of [...q.gaps].sort((x, y) => x[1] - y[1]).slice(1, -1)) { bytes += b; ms += took; }
