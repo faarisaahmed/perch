@@ -23,7 +23,7 @@ import { warmRtc } from './rtcwarm.js';
 import { offerMatchesPin } from './quick.js';
 import { sameNetwork } from './nearby.js';
 import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS, SILENT_ALONE_MS,
-  QUIET_MS, QUIET_AGAIN_MS, HANDOVER_MS, HANDOVER_AGAIN_MS } from './deadpath.js';
+  QUIET_MS, QUIET_AGAIN_MS, HANDOVER_MS, HANDOVER_AGAIN_MS, Silence, SILENCE_TICK_MS } from './deadpath.js';
 import { candidatesOf, familyFits, familyOf, reachableFamilies, selectedRoute } from '../shared/route.js';
 import {
   Rendezvous, hostTopic, nameTopic, guestTopic, replyTopic, hostEnvelopeKey, nameEnvelopeKey, guestEnvelopeKey,
@@ -37,7 +37,7 @@ import { PROTO, MIN_PEER_PROTO, CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL 
 export const RENEW_AFTER_MS = 3000;
 export const RENEW_FOR_MS = 60_000; // with no network; the computer waits longer (session.mjs RENEW_WITHIN_MS)
 const RENEW_STEP_MS = 4000; // for a message service, or the computer's side, which come in well under a second when they are there
-const QUIET_TICKS = 6, FLAT_TICKS = 5, QUIET_TICK_MS = 500;
+const TRICKLE_BYTES = 1500; // in 0.2 s: less than this doesn't say that a fading path is back (_revival)
 const RENEW_GATHER_MS = 1000;
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
@@ -838,8 +838,8 @@ export class Connection {
     clearTimeout(this._lostTimer);
     this._lostTimer = null;
     this.onlink('disconnected');
-    const from = performance.now(), failed = {}, run = { asked: false, over: false };
-    const revived = this._revival(run);
+    const from = performance.now(), quiet = this._heardAt ? Math.round(from - this._heardAt) : 0, failed = {}, run = { asked: false, over: false };
+    const revived = this._revival(run, why === 'silent' ? TRICKLE_BYTES : 0);
     let spent = 0, pause = 1000; // (counted by attempts, not by the clock: a page frozen meanwhile still gets its attempt)
     try {
       for (;;) {
@@ -859,6 +859,7 @@ export class Connection {
       }
       this.renewMs = Math.round(performance.now() - from);
       this.log(`a path again after ${this.renewMs} ms`);
+      this.send({ t: 'renews', why, quiet, took: this.renewMs }); // (for the computer's log)
       this.onlink('connected');
     } finally {
       run.over = true;
@@ -868,13 +869,18 @@ export class Connection {
 
   // Resolves to 'revived' when the old path carries again by itself: seen by what arrives, within 0.2 s, not by the next message.
   // Only while the computer hasn't been asked to leave it.
-  async _revival(run) {
-    const before = await this._bytes();
+  // `few`: that many bytes at once don't say so.
+  async _revival(run, few = 0) {
+    let before = await this._bytes();
     while (!run.over && !this.closed) {
       await sleep(200);
-      if (!run.asked && (this.via === 'relay' ? this.relaySocket?.readyState === 1 : this.pc?.connectionState === 'connected') && await this._bytes() > before && !run.asked && !run.over) {
-        run.over = true;
-        return 'revived';
+      if (!run.asked && (this.via === 'relay' ? this.relaySocket?.readyState === 1 : this.pc?.connectionState === 'connected')) {
+        const now = await this._bytes();
+        if (now > before + few && !run.asked && !run.over) {
+          run.over = true;
+          return 'revived';
+        }
+        if (few) before = now;
       }
     }
     return new Promise(() => {});
@@ -963,26 +969,33 @@ export class Connection {
     });
   }
 
-  // The computer says something at least every 2 s (its status, its pongs). With nothing for QUIET_TICKS, and not a byte of
-  // picture or sound either, the path is dead: the browser takes 6 to 7 s to say so (December 2026). Ticks, not a clock: a page
-  // that was frozen hasn't been listening. Only in sight.
+  // See Silence (deadpath.js). Only in sight.
   _watchSilence() {
-    let quiet = 0, flat = 0, last = 0, before = 0;
+    const silence = new Silence();
+    let busy = false;
     this._silenceTimer = setInterval(async () => {
-      if (this._renewing || this._heardAt !== last || globalThis.document?.hidden || !this.canRenew()) { quiet = flat = 0; last = this._heardAt; return; }
-      if (++quiet < QUIET_TICKS - FLAT_TICKS) return;
-      const now = await this._bytes();
-      flat = now === before ? flat + 1 : 0; // (messages late and bytes still coming: a slow link, left alone)
-      before = now;
-      if (quiet >= QUIET_TICKS && flat >= FLAT_TICKS && !this._renewing && !this.closed) this._renew('silent');
-    }, QUIET_TICK_MS);
+      if (this._renewing || globalThis.document?.hidden || !this.canRenew()) { silence.reset(); return; }
+      if (busy) return;
+      busy = true;
+      const gone = await silence.tick(this._heardAt, () => this._came());
+      busy = false;
+      if (gone && !this._renewing && !this.closed && !globalThis.document?.hidden) this._renew('silent');
+    }, SILENCE_TICK_MS);
   }
 
-  async _bytes() {
-    if (this.via === 'relay') return this._relayBytes ?? 0;
-    let most = 0;
-    try { (await this.getStats()).forEach(r => { if (r.type === 'transport' || r.type === 'candidate-pair') most = Math.max(most, r.bytesReceived ?? 0); }); } catch { /* closed */ }
-    return most;
+  async _bytes() { return (await this._came()).bytes; }
+
+  // What has come in, and the pictures shown of it (null over the relay).
+  async _came() {
+    if (this.via === 'relay') return { bytes: this._relayBytes ?? 0, frames: null };
+    let bytes = 0, frames = null;
+    try {
+      (await this.getStats()).forEach(r => {
+        if (r.type === 'transport' || r.type === 'candidate-pair') bytes = Math.max(bytes, r.bytesReceived ?? 0);
+        else if (r.type === 'inbound-rtp' && r.kind === 'video') frames = r.framesDecoded ?? null;
+      });
+    } catch { /* closed */ }
+    return { bytes, frames };
   }
 
   _linkState(state) {

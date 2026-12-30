@@ -873,7 +873,13 @@ export class Session {
         if (Number.isFinite(msg.n) && Number.isFinite(msg.ts)) this._send({ t: 'pong', n: msg.n, ts: msg.ts });
         return;
       case 'echo': this.media.noteEcho?.(msg.n); return;
-      case 'renews': if (this.renewKey) { this.renews = true; if (this.transport !== 'relay') this.peer.waitMs = RENEW_WITHIN_MS; } return;
+      case 'renews':
+        if (this.renewKey) { this.renews = true; if (this.transport !== 'relay') this.peer.waitMs = RENEW_WITHIN_MS; }
+        // (Once it has a path again: how much of a long freeze was spent noticing, and how much finding a new one.)
+        if (Number.isFinite(msg.quiet) && Number.isFinite(msg.took)) {
+          this.log?.info(`the viewer had heard nothing for ${(msg.quiet / 1000).toFixed(1)} s when it asked for a new path (${/^[a-z ]{1,20}$/.test(msg.why) ? msg.why : 'the browser said so'}), and had one ${(msg.took / 1000).toFixed(1)} s later`);
+        }
+        return;
       case 'quality':
         if (typeof msg.preset !== 'string' || !Object.hasOwn(QUALITY, msg.preset) || msg.preset === this.quality) return;
         this.quality = msg.preset;

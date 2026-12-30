@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS, SILENT_ALONE_MS } from '../../site/js/ui/deadpath.js';
+import { noReplyYet, silentSoFar, NO_REPLY_MS, NO_REPLY_AGAIN_MS, SILENT_MS, SILENT_ALONE_MS, Silence } from '../../site/js/ui/deadpath.js';
 import { Connection } from '../../site/js/ui/connection.js';
 
 const pair = o => ({ type: 'candidate-pair', state: 'in-progress', nominated: false, ...o });
@@ -186,4 +186,35 @@ test('no relay to go by: a silent direct path is over after 8 s, one that answer
   assert.ok(r.ms >= SILENT_ALONE_MS - 50 && r.ms < SILENT_ALONE_MS + 800, `after ${r.ms} ms`);
   assert.equal(answered.conn.closed, false);
   answered.conn.close();
+});
+
+// One tick each 0.5 s: `says` the ticks the computer is heard at, `bytes` and `frames` what comes in each tick. Ticks at which a new path is asked for.
+async function silence(ticks, { says = () => false, bytes = () => 0, frames = () => 0 }) {
+  const s = new Silence(), asked = [];
+  let heard = 1, b = 0, f = frames() === null ? null : 0;
+  for (let i = 1; i <= ticks; i++) {
+    if (says(i)) heard = i + 1;
+    b += bytes(i); if (f !== null) f += frames(i);
+    if (await s.tick(heard, async () => ({ bytes: b, frames: f }))) { asked.push(i); s.reset(); }
+  }
+  return asked;
+}
+
+test('a path that dies, or fades: noticed in seconds, also while a little still comes in', async () => {
+  const [dead] = await silence(30, {});
+  assert.ok(dead <= 8, `nothing at all: ${dead / 2} s`);
+  const [faded] = await silence(30, { bytes: () => 900 });
+  assert.ok(faded >= 8 && faded <= 10, `a few bytes all along: ${faded / 2} s`);
+  assert.ok((await silence(30, { bytes: () => 7000 }))[0] <= 10, 'more of them, but no picture');
+  const [late] = await silence(30, { says: i => i === 6, bytes: () => 2000 });
+  assert.ok(late <= 12, `a late word in between: ${late / 2} s`);
+});
+
+test('a slow path, a still screen, the relay: left alone', async () => {
+  assert.deepEqual(await silence(200, { says: i => i % 4 === 0, bytes: () => 300 }), [], 'a still screen: no picture, but its words on time');
+  assert.deepEqual(await silence(200, { says: i => i % 4 === (i % 16 < 8 ? 0 : 1), bytes: () => 300 }), [], 'and now and then half a second late');
+  assert.deepEqual(await silence(200, { bytes: () => 5000, frames: i => i % 4 === 0 ? 1 : 0 }), [], 'a picture every 2 s, words lost');
+  assert.deepEqual(await silence(200, { bytes: () => 5000, frames: () => null }), [], 'the relay');
+  const slow = await silence(200, { says: i => i % 10 === 0, bytes: () => 5000 });
+  assert.ok(slow.length <= 2, `so slow that it looks like it: rarely (${slow})`);
 });
