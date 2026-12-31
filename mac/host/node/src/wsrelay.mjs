@@ -47,6 +47,10 @@ const JUDGE_MS = 500;
 const ROOM_ACKS = 3;                 // after the first ack, how many more _judgeRoom waits for
 const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
 const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
+const SPELL_MS = 3000, SPELL_MOST_MS = 60000, SPELL_ANSWER_MS = 3000; // see _trySpell
+const TRY_BYTES = 24000, TRY_FOR_MS = 240; // so much at most, and no more than the bitrate as it is takes in this long
+const SPELL_ECHO = 4_000_000;
+const DRAIN_MS = 1000, DRAIN_EVEN = 0.6; // see _judgeDrain
 const UNEVEN = 1.6;                   // see _judgeFirst
 const PROVEN_FOR_MS = 10000;         // how long a picture that got through fast speaks for the link (provenSince)
 const TRY_AFTER_MS = 2000, TRY_MOST_MS = 60000; // see _tryLink
@@ -513,8 +517,8 @@ export class WsPeer {
 // The acks give what WebRTC's reports do: the round trip (and so the queue building up) and what really got through,
 // and a picture too far behind has frames dropped until it catches up.
 export class WsMediaSender {
-  constructor({ peer, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {}, onRoom = () => {}, now = () => Date.now() }) {
-    Object.assign(this, { peer, log, onKeyframe, onRoom, now }); // onRoom: the link turned out fast (_judgeRoom)
+  constructor({ peer, quality = DEFAULT_QUALITY, log = null, onKeyframe = () => {}, onBitrate = () => {}, onRoom = () => {}, onSlow = () => {}, echo = null, now = () => Date.now() }) {
+    Object.assign(this, { peer, log, onKeyframe, onRoom, onSlow, echo, now }); // onRoom: the link turned out fast (_judgeRoom)
     this.enabled = false;
     this.waitingForKeyframe = true;
     this.lastKeyframeAsk = -Infinity;
@@ -535,6 +539,8 @@ export class WsMediaSender {
     this.ackedBytes = 0;
     this.acks = false;      // this viewer acks
     this.firstFull = false; // as much went out before the first ack as may (_beforeFirstAck), and isn't all acked yet
+    this.drain = null;      // [time, bytes] of the acks since frames were first held back, until one goes out again (_judgeDrain)
+    this.spell = { at: -Infinity, wait: SPELL_MS, rose: false, n: 0, run: null }; // see _trySpell
     this.firsts = null;     // the first acks, until they have said how fast the link is or FIRST_MS is over
     this.rtt = null;        // ms, the newest round trip from an ack
     this.ackAt = -Infinity; // the newest ack,
@@ -640,12 +646,14 @@ export class WsMediaSender {
       this.totals.dropped++;
       this.droppedAt = t;
       this.waitingForKeyframe = true;
+      if (this.acks) this.drain ??= [];
       this._unsent(t, data.length);
       return;
     }
     if (this.waitingForKeyframe) {
       if (!keyframe) { this._unsent(t, data.length); this.askKeyframe('waiting for a keyframe'); return; }
       this.waitingForKeyframe = false;
+      this.drain = null;
     }
     // Sound waiting goes in the same message as the frame, for a viewer that takes it so: one relay message, not two
     // (each counts against the Worker's free allowance), and the sound waits only until the next frame.
@@ -700,6 +708,7 @@ export class WsMediaSender {
     this.acks = true;
     this.acked.push([t, bytes]);
     this.ackedBytes += bytes;
+    this._judgeDrain(t, bytes);
     if (sentAt !== null) {
       this.rtt = Math.max(0, t - sentAt - heldMs);
       this.rtts.push([t, this.rtt]);
@@ -754,6 +763,20 @@ export class WsMediaSender {
     if (steady && (this.bitrate.noteRoom(kbps) || (this.sentKbps() ?? 0) > this.bitrate.target * 0.6 && this.bitrate.noteRoom(0))) this.onRoom();
   }
 
+  // Frames are held back until those on their way have arrived, and these arrive steadily: at the link's speed, as nothing new goes
+  // in. A link that fell from 8 Mbit/s to 500 kbit/s had 550 kB on its way, 9 s of it, and the round trip grew all the while, which put
+  // off the next cut (one a round trip) for 7.5 s. That one took it for a stall, to 4.2 Mbit/s, and the next pictures were 5 s more
+  // (tools/relaydip.mjs on a made-up link, December 2026). Not a stall: then nothing comes, and after it everything at once.
+  _judgeDrain(t, bytes) {
+    const d = this.drain;
+    if (!d) return;
+    d.push([t, bytes]);
+    let i = d.length - 1, all = 0, most = 0, gap = 0;
+    for (; i > 0 && t - d[i][0] < DRAIN_MS; i--) { all += d[i][1]; most = Math.max(most, d[i][1]); gap = Math.max(gap, d[i][0] - d[i - 1][0]); }
+    const ms = t - d[i][0];
+    if (ms >= DRAIN_MS && most <= all * DRAIN_EVEN && gap <= ms * DRAIN_EVEN && this.bitrate.noteDrain(all * 8 / ms)) this.onSlow(this.bitrate.target, true);
+  }
+
   // The first `n` frames out have all arrived by `at` (and the ack has come back): the link carries at least that, from any
   // of them on, in that time (kbit/s; 0: too little to say). Told to the bitrate controller while it goes by the viewer's
   // memory of a poor link, or by a guess (guessing), and what a session's first acks are held against.
@@ -771,10 +794,46 @@ export class WsMediaSender {
   // Ever less often, as on a link that is slow each one takes a moment.
   _tryLink() {
     const t = this.now();
-    if (!this._calm(t) || !this.bitrate.unsure || t < this.tryAt) return;
+    if (!this._calm(t) || this._trySpell(t) || !this.bitrate.unsure || t < this.tryAt) return;
     this.tryWait = Math.min(TRY_MOST_MS, (this.tryWait || TRY_AFTER_MS) * 3);
     this.tryAt = t + this.tryWait;
     this.askKeyframe('to see what the link carries');
+  }
+
+  // Cut to less than half of what it was (or of where a session starts): is the weak spell over? As over WebRTC (MediaSender._tryAfresh):
+  // a little that says nothing, between two echoes, and what it took is how fast the link is. A whole picture doesn't say
+  // it: at 640 wide it is 10 kB, and with the round trip in it a link of 8 Mbit/s and 60 ms reads as 1. A quarter more each second took
+  // from 400 to 1187 kbit/s in 15 s there (wrangler dev and Chrome, December 2026). Returns whether one is out, or was sent.
+  _trySpell(t) {
+    const s = this.spell, b = this.bitrate, best = Math.min(b.preset.kbps, Math.max(b.cutFrom, RELAY_START_KBPS));
+    if (s.run && t - s.run.at < SPELL_ANSWER_MS) return true;
+    if (!this.echo || !b.lastDecrease || b.target >= best * 0.5) {
+      // (Up there, and half a second later still fine: the size that goes with it, not six seconds later.)
+      if (s.rose && b.lastDecrease < s.at) this.onSlow(b.target, true);
+      s.wait = SPELL_MS;
+      s.rose = false;
+      return false;
+    }
+    if (!s.rose && t - Math.max(s.at, b.lastDecrease) < s.wait) return true;
+    const bytes = Math.max(PROOF_BYTES, Math.min(TRY_BYTES, Math.round(b.target * TRY_FOR_MS / 8)));
+    s.at = t;
+    s.rose = false;
+    s.run = { at: t, best, bytes, lead: SPELL_ECHO + ++s.n, behind: SPELL_ECHO + ++s.n, leadAt: 0, empty: this._minRtt() };
+    this.echo(s.run.lead);
+    this.echo(null, bytes);
+    this.echo(s.run.behind);
+    return true;
+  }
+
+  noteEcho(n) {
+    const s = this.spell, r = s.run, t = this.now(), b = this.bitrate;
+    if (n === r?.lead) { r.leadAt = t; return; }
+    if (n !== r?.behind) return;
+    s.run = null;
+    if (b.lastDecrease > r.at) return;
+    // (The first held up on its way, the two come back together: never less than all of it took over an empty round trip.)
+    const kbps = r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), t - r.at - r.empty);
+    if (b.noteAfresh(kbps, r.best)) { s.rose = true; s.wait = SPELL_MS; } else s.wait = Math.min(SPELL_MOST_MS, s.wait * 2);
   }
 
   // Nothing cut or held back for a moment.

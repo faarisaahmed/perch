@@ -531,7 +531,7 @@ export class Session {
       log: this.log,
       onKeyframe: () => this.hub.keyframe(this),
       onBitrate: kbps => this.hub.bitrate(this, kbps),
-      echo: this.guest ? null : n => this._send({ t: 'echo', n }),
+      echo: this.guest ? null : (n, bytes) => this._send(bytes ? { t: 'nothing', d: '0'.repeat(bytes) } : { t: 'echo', n }),
       ask: this.peer.ask ? answered => this.peer.ask(answered) : null,
       nudge: () => this.peer.nudge?.(),
       spares: this.peer.spares ?? null,

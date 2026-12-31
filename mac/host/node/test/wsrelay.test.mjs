@@ -981,3 +981,60 @@ test('a hiccup at sign-in is not remembered as the link for minutes', () => {
   assert.ok(heldUpOver({ rate: 4000, startRate: 1500 }, 'mean') > 2900, `${heldUpOver({ rate: 4000, startRate: 1500 }, 'mean')}`);
   assert.ok(heldUpOver({ rate: 1500 }, 'mean') < 1500, 'a link that is that slow is');
 });
+
+// A link that falls while pictures are on their way (made up: a clock, a queue at `rate()`, a page that acks as connection.js does).
+function fallingLink({ rate, seconds, busy = 1 }) {
+  let t = 1000, target = 3000, key = false, pts = 0, newest = null, ackedAt = -Infinity;
+  const queue = [], coming = [], acks = [], echoes = [], targets = [], shown = [], sizes = [];
+  const peer = { av: true, bufferedAmount: 0, _send: (type, p) => queue.push({ left: p.length * 8, pts, key: pts % 2 === 0 }) };
+  const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => { key = true; }, onBitrate: k => { target = k; targets.push([(t - 1000) / 1000, k]); },
+    echo: (n, bytes = 50) => queue.push({ left: bytes * 8, n }), onSlow: k => sizes.push([(t - 1000) / 1000, k]) });
+  media.start();
+  clearInterval(media.tick);
+  for (let ms = 0; ms < seconds * 1000; ms++) {
+    t = 1000 + ms;
+    for (let can = rate(ms / 1000); can > 0 && queue.length;) {
+      const n = Math.min(can, queue[0].left);
+      can -= n;
+      if ((queue[0].left -= n) <= 0) { const f = queue.shift(); if (f.pts) coming.push({ at: t + 40, pts: f.pts, key: f.key }); else if (f.n) echoes.push({ at: t + 80, n: f.n }); }
+    }
+    while (coming.length && coming[0].at <= t) { newest = { ...coming.shift(), at: t }; shown.push(ms / 1000); }
+    if (newest && (newest.key || t - ackedAt >= 200)) { acks.push({ at: t + 40, pts: newest.pts, held: t - newest.at }); newest = null; ackedAt = t; }
+    while (echoes.length && echoes[0].at <= t) media.noteEcho(echoes.shift().n);
+    while (acks.length && acks[0].at <= t) { const a = acks.shift(); media.onAck(a.pts, a.held); }
+    if (ms % 33 === 0) {
+      pts = ms * 1000 + (key ? 2 : 1); // (even: a whole picture)
+      const n = key ? Math.max(9000, Math.min(60000, target * 12)) : target * busy * 1000 / 8 / 30;
+      const whole = key;
+      key = false;
+      media.pushVideo({ keyframe: whole, ptsUs: pts, data: new Uint8Array(Math.round(n)) });
+    }
+    if (ms % 500 === 499) media._judge();
+  }
+  media.stop();
+  return { targets, shown, sizes, end: target, at: s => targets.findLast(([when]) => when <= s)?.[1] ?? 3000 };
+}
+
+test('the relay on a link that falls: the speed of what is still on its way is taken, once, not after it has all arrived', () => {
+  const r = fallingLink({ rate: s => (s < 10 ? 8000 : 500), seconds: 30 });
+  assert.ok(r.at(10) > 5000, `before: ${r.at(10)}`);
+  assert.ok(r.at(12.6) >= 300 && r.at(12.6) <= 500, `2.6 s after it fell: ${r.at(12.6)}`);
+  const still = r.shown.filter(s => s >= 10).reduce((a, s, i, all) => a + (i && s - all[i - 1] > 0.2 ? s - all[i - 1] : 0), 0);
+  assert.ok(still < 13, `the picture stood still for ${still.toFixed(1)} of 20 s`); // (17 before; 9 are what was on its way)
+});
+
+test('the relay after a weak spell: a few kB that come quickly bring the bitrate back, on a calm screen too', () => {
+  for (const [full, dip, busy] of [[8000, 500, 0.4], [20000, 1000, 0.4], [8000, 500, 1]]) {
+    const r = fallingLink({ rate: s => (s >= 10 && s < 15 ? dip : full), seconds: 35, busy });
+    assert.ok(r.at(14.9) <= dip, `${full}, busy ${busy}, in the spell: ${r.at(14.9)}`);
+    assert.ok(r.at(23) >= 2500, `${full}, busy ${busy}, 8 s after it: ${r.at(23)}`);
+    assert.ok(r.sizes[0][0] < 14 && r.sizes[0][1] <= dip && r.sizes.at(-1)[0] < 23 && r.sizes.at(-1)[1] >= 2500, `the picture's size with it, both times: ${JSON.stringify(r.sizes)}`);
+  }
+});
+
+test('the relay on a link that stands still for a moment: that is no slow link', () => {
+  for (const s of [0.7, 1.4, 2]) {
+    const r = fallingLink({ rate: at => (at >= 10 && at < 10 + s ? 0 : 8000), seconds: 20 });
+    assert.ok(Math.min(...r.targets.filter(([at]) => at > 10).map(([, k]) => k), Infinity) >= 2500, `${s} s: ${JSON.stringify(r.targets.filter(([at]) => at > 10))}`);
+  }
+});

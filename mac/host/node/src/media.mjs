@@ -131,6 +131,7 @@ const DIPS_APART_MS = 45000;
 const SAME_DIP_MS = 5000; // cuts this close together are one dip's
 const PROVEN_SHARE = 0.7; // see noteProven
 const MEASURED_SHARE = 0.8; // see noteMeasured
+const DRAIN_UNDER = 0.5; // see noteDrain
 const ROOM_SHARE = 0.75, ROOM_STEP = 1.5; // see noteRoom
 const UNSURE_OVER = 1.2, SURE_OVER = 1.25; // see unsure, noteTried
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
@@ -511,6 +512,24 @@ export class BitrateController {
     // (Down here, as after a cut, climbed past again: 291 read off a 600 kbit/s link held the picture at 233 and 7 frames a
     // second for the whole session.)
     this.ceilingGuessed = kbps < FLOOR_KBPS * 2;
+    this._set(to);
+    return true;
+  }
+
+  // Over the relay: nothing has gone out for a while, for what is still on its way, and that comes in steadily at `kbps`, less than half
+  // of the target (WsMediaSender._judgeDrain): what the link carries now. Taken at once and as a guess, so tried again soon.
+  noteDrain(kbps) {
+    const to = this._clamp(kbps * MEASURED_SHARE);
+    if (kbps >= this.target * DRAIN_UNDER || to >= this.target) return false;
+    const t = this.now();
+    if (t - this.lastDecrease > PROVEN_BACK_MS || this.target > this.cutFrom) { this.cutFrom = this.target; this.firstTo = 0; }
+    this.why = `what is on its way gets through at ${Math.round(kbps)}`;
+    this.ceiling = Math.max(1, kbps);
+    this.ceilingAt = this.hintAt = this.lastDecrease = t;
+    this.ceilingFor = CEILING_MEMORY_MS;
+    this.ceilingHinted = this.ceilingWifi = false;
+    this.ceilingGuessed = true;
+    this.softCut = this.cutTrial = null; // (known to be a queue: a cut before it isn't judged any more)
     this._set(to);
     return true;
   }
