@@ -1016,6 +1016,24 @@ test('the relay after a weak spell: a few kB that come quickly bring the bitrate
   }
 });
 
+test('the relay after a weak spell: a look at the link that nothing answers is made ever less often', () => {
+  let t = 1000;
+  const looks = [], acks = [];
+  const media = new WsMediaSender({ peer: { av: true, bufferedAmount: 0, _send: () => {} }, now: () => t, echo: (n, bytes) => { if (bytes) looks.push((t - 1000) / 1000); } });
+  media.start();
+  clearInterval(media.tick);
+  for (let ms = 0; ms < 90000; ms++) {
+    t = 1000 + ms;
+    while (acks.length && acks[0].at <= t) media.onAck(acks.shift().pts, 0);
+    if (ms === 5000) media.bitrate.noteDrain(300);
+    if (ms % 100 === 0) { media.pushVideo({ keyframe: ms === 0, ptsUs: ms * 1000 + 1, data: new Uint8Array(500) }); acks.push({ at: t + 60, pts: ms * 1000 + 1 }); }
+    if (ms % 500 === 499) media._judge();
+  }
+  media.stop();
+  assert.ok(looks.length >= 2 && looks.length <= 6, `${looks.length} in 85 s: ${looks.join(' ')}`); // (every 3 s: 28)
+  assert.ok(looks.at(-1) - looks.at(-2) > (looks[1] - looks[0]) * 2, `ever further apart: ${looks.join(' ')}`);
+});
+
 test('the relay on a link that stands still for a moment: that is no slow link', () => {
   for (const s of [0.7, 1.4, 2]) {
     const r = fallingLink({ rate: at => (at >= 10 && at < 10 + s ? 0 : 8000), seconds: 20 });

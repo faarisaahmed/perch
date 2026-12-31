@@ -816,6 +816,7 @@ export class WsMediaSender {
       s.rose = false;
       return false;
     }
+    if (s.run && !s.run.late) { s.run.late = true; s.wait = Math.min(SPELL_MOST_MS, s.wait * 2); } // (no answer to the last one)
     if (!s.rose && t - Math.max(s.at, b.lastDecrease) < s.wait) return true;
     const bytes = Math.max(PROOF_BYTES, Math.min(TRY_BYTES, Math.round(b.target * TRY_FOR_MS / 8)));
     s.at = t;
@@ -835,7 +836,7 @@ export class WsMediaSender {
     if (b.lastDecrease > r.at) return;
     // (The first held up on its way, the two come back together: never less than all of it took over an empty round trip.)
     const kbps = r.bytes * 8 / Math.max(1, t - (r.leadAt || r.at), t - r.at - r.empty);
-    if (b.noteAfresh(kbps, r.best)) { s.rose = true; s.wait = SPELL_MS; } else s.wait = Math.min(SPELL_MOST_MS, s.wait * 2);
+    if (b.noteAfresh(kbps, r.best)) { s.rose = true; s.wait = SPELL_MS; } else if (!r.late) s.wait = Math.min(SPELL_MOST_MS, s.wait * 2);
   }
 
   // Nothing cut or held back for a moment.
