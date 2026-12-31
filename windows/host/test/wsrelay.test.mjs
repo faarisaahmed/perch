@@ -1034,6 +1034,37 @@ test('the relay after a weak spell: a look at the link that nothing answers is m
   assert.ok(looks.at(-1) - looks.at(-2) > (looks[1] - looks[0]) * 2, `ever further apart: ${looks.join(' ')}`);
 });
 
+test('the relay on a crawling link: what waits behind a whole picture is not late, and does not cost another one', () => {
+  for (const [kbps, busy] of [[150, 0.3], [150, 0.6], [180, 0.3]]) {
+    const r = fallingLink({ rate: s => (s < 10 ? 3000 : kbps), seconds: 32, busy });
+    const still = r.shown.filter(s => s >= 24).reduce((a, s, i, all) => a + (i && s - all[i - 1] > 0.2 ? s - all[i - 1] : 0), 0);
+    assert.ok(still < 1.5, `${kbps}, busy ${busy}: once it goes on, the picture stood still for ${still.toFixed(1)} of 8 s`);
+  }
+});
+
+test('the relay sending a whole page of text: what follows it waits its turn, and is not held back for another one', () => {
+  let t = 1000, free = 0;
+  const acks = [];
+  const media = new WsMediaSender({ peer: { av: true, bufferedAmount: 0, _send: () => {} }, now: () => t });
+  let whole = 0;
+  media.onKeyframe = () => { whole++; };
+  media.start();
+  clearInterval(media.tick);
+  const kbps = media.bitrate.target; // (the link carries just what is asked for)
+  whole = 0;
+  for (let ms = 0; ms < 6000; ms++) {
+    t = 1000 + ms;
+    while (acks.length && acks[0].at <= t) media.onAck(acks.shift().pts, 0);
+    if (ms % 33) continue;
+    const page = ms === 33 * 91, bytes = page ? Math.round(kbps * 700 / 8) : 500, before = media.totals.videoFrames;
+    media.pushVideo({ keyframe: ms === 0 || page, ptsUs: ms * 1000 + 1, data: new Uint8Array(bytes) });
+    if (media.totals.videoFrames > before) { free = Math.max(free, t) + bytes * 8 / kbps; acks.push({ at: free + 60, pts: ms * 1000 + 1 }); }
+  }
+  media.stop();
+  assert.equal(media.totals.dropped, 0);
+  assert.equal(whole, 0);
+});
+
 test('the relay on a link that stands still for a moment: that is no slow link', () => {
   for (const s of [0.7, 1.4, 2]) {
     const r = fallingLink({ rate: at => (at >= 10 && at < 10 + s ? 0 : 8000), seconds: 20 });
