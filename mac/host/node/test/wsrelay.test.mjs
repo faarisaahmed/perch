@@ -1038,3 +1038,11 @@ test('the relay on a link that stands still for a moment: that is no slow link',
     assert.ok(Math.min(...r.targets.filter(([at]) => at > 10).map(([, k]) => k), Infinity) >= 2500, `${s} s: ${JSON.stringify(r.targets.filter(([at]) => at > 10))}`);
   }
 });
+
+test('the relay on a slow link from the start: the picture comes in the size that fits as soon as the first ones have said so', () => {
+  for (const kbps of [700, 1000, 2000]) {
+    const r = fallingLink({ rate: () => kbps, seconds: 4 });
+    assert.ok(r.sizes[0]?.[0] < 2 && r.sizes[0][1] < kbps && r.sizes[0][1] > kbps * 0.6, `${kbps}: ${JSON.stringify(r.sizes)}`);
+  }
+  assert.equal(fallingLink({ rate: () => 20000, seconds: 4 }).sizes.length, 0, 'a fast one: nothing to say');
+});

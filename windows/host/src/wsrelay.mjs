@@ -731,8 +731,10 @@ export class WsMediaSender {
     }
     q.last = at;
     q.step = step;
-    if (Number.isFinite(two) && two >= q.proven * 0.7 && this.bitrate.noteMeasured(Math.max(two, q.proven))) this.firsts = null;
-    else this._judgeRoom(q, bytes, rtt);
+    if (Number.isFinite(two) && two >= q.proven * 0.7 && this.bitrate.noteMeasured(Math.max(two, q.proven))) {
+      this.firsts = null;
+      this.onSlow(this.bitrate.target, true); // the picture's size with it, not four seconds later
+    } else this._judgeRoom(q, bytes, rtt);
   }
 
   // ... and a fast link shows in them too: the first picture, two or three times the size of the next, takes hardly longer
