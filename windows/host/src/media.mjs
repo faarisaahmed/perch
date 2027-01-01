@@ -2670,6 +2670,11 @@ export class MediaSender {
     if (f.keyframe) this.wholeFrom = f.base;
     const seq = p.place === undefined ? (this.vseq + 1) & 0xffff : (f.base + p.place) & 0xffff;
     if (((seq - this.vseq) & 0xffff) < 0x8000) this.vseq = seq; // the highest so far
+    // (Forgotten once nothing from before it is kept. Half the numbers later everything new read as from before it: nothing lost
+    // was sent again any more, and the picture stood still for a second until the viewer asked for a whole one, about every
+    // four minutes at 1 Mbit/s and every 45 s at 8, 27 December 2026 to 1 January 2027.)
+    const since = this.wholeFrom === null ? 0 : (this.vseq - this.wholeFrom) & 0xffff;
+    if (since >= RESEND_HISTORY && since < 0x8000) this.wholeFrom = null;
     const header = new RtpHeader({ payloadType: 96, sequenceNumber: seq, timestamp: f.ts, marker: p.marker, ssrc: 0 });
     const { playout, sendTime } = this._extensionIds();
     const ext = [];

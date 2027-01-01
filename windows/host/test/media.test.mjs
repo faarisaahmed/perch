@@ -3238,6 +3238,31 @@ test('packets a whole picture has replaced are not sent again, nor any while one
   m.stop();
 });
 
+test('... however long ago that was: a lost packet is sent again after any number of them', () => {
+  for (const start of [0, 20000, 60000]) { // (the numbers begin anywhere, and go round)
+    let t = 10000;
+    const video = fakeSender(1111), resent = [];
+    video.rtpCache = [];
+    video.sendRtp = function (p) { this.rtpCache[p.header.sequenceNumber % 128] = this.last = p; return Promise.resolve(); };
+    video.dtlsTransport = { sendRtp(_, header) { resent.push(header.sequenceNumber); return Promise.resolve(); } };
+    const m = new MediaSender({ video, quality: 'balanced', now: () => t });
+    m.start();
+    m.waitingForKeyframe = false;
+    m.vseq = start;
+    const payload = Buffer.alloc(100), missed = [];
+    for (let i = 0; i < 140000; i++) {
+      t += 2;
+      m._sendVideoPacket({ payload, marker: true }, { ts: t, keyframe: i === 0 });
+      if (i % 1000 !== 999) continue;
+      const seq = video.last.header.sequenceNumber, n = resent.length;
+      m._resend([seq]);
+      if (resent[n] !== seq) missed.push(i + 1);
+    }
+    m.stop();
+    assert.deepEqual(missed, [], `from ${start}: not sent again after so many packets`);
+  }
+});
+
 // A minute of a busy screen on a link of `link` kbit/s, straight to the viewer, its buffer 250 ms long, read off the first
 // pictures as `kbps`: for how long the buffer was full (s), and when the preset's bitrate was reached (s, 0: never).
 function minuteAfterReading(kbps, link) {
