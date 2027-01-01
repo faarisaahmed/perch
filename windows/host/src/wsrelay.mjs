@@ -52,6 +52,7 @@ const TRY_BYTES = 24000, TRY_FOR_MS = 240; // so much at most, and no more than 
 const SPELL_ECHO = 4_000_000;
 const WHOLE_MOST_MS = 1500;           // the most time a whole picture is given (_behindMs)
 const LITTLE = 0.25;                  // see _littleAfter
+const SIZING_MS = 400;                // the longest a smaller picture is waited for (_judgeFirst)
 const DRAIN_MS = 1000, DRAIN_EVEN = 0.6; // see _judgeDrain
 const UNEVEN = 1.6;                   // see _judgeFirst
 const PROVEN_FOR_MS = 10000;         // how long a picture that got through fast speaks for the link (provenSince)
@@ -534,6 +535,7 @@ export class WsMediaSender {
     this.acks = false;      // this viewer acks
     this.firstFull = false; // as much went out before the first ack as may (_beforeFirstAck), and isn't all acked yet
     this.whole = { sent: Infinity, by: 0, all: 0, spare: 0 }; // the last whole picture sent, and when it should be through (_behindMs, _littleAfter)
+    this.sizing = -Infinity; // when a smaller picture was asked for, until it is there (_judgeFirst)
     this.drain = null;      // [time, bytes] of the acks since frames were first held back, until one goes out again (_judgeDrain)
     this.spell = { at: -Infinity, wait: SPELL_MS, rose: false, n: 0, run: null }; // see _trySpell
     this.firsts = null;     // the first acks, until they have said how fast the link is or FIRST_MS is over
@@ -565,7 +567,9 @@ export class WsMediaSender {
     this.enabled = true;
     this.waitingForKeyframe = true;
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
-    this.firsts = { at: this.now(), last: 0, min: Infinity, step: null, proven: 0, rtts: [], key: 0 }; // see _judgeFirst
+    // (`at`: when the first picture has arrived (onAck), not now: a screen that came 0.7 s late, at 500 kbit/s, left its acks past FIRST_MS: no
+    // reading, 3993 as the bitrate, and the picture stood still for 5 to 8 s, in 3 of 30 sessions. At 300 that picture takes 2.7 s. 1 January 2027.)
+    this.firsts = { at: Infinity, last: 0, min: Infinity, step: null, proven: 0, rtts: [], key: 0 }; // see _judgeFirst
     this.askKeyframe('session started');
     // Twice a second: tell the bitrate controller how the link is doing. With acks a round trip is measured about
     // five times a second, and a queue showed in two readings once a second only when it had grown to 170–250 ms.
@@ -577,6 +581,9 @@ export class WsMediaSender {
     this.quality = name;
     this.bitrate.setPreset(QUALITY[name]);
   }
+
+  // The screen comes at the size asked for from here on.
+  sizeThere() { this.sizing = -Infinity; }
 
   askKeyframe(why) {
     const t = this.now();
@@ -659,6 +666,7 @@ export class WsMediaSender {
       return;
     }
     if (this.waitingForKeyframe) {
+      if (t - this.sizing < SIZING_MS) { this._unsent(t, data.length); return; }
       if (!keyframe) { this._unsent(t, data.length); this.askKeyframe('waiting for a keyframe'); return; }
       this.waitingForKeyframe = false;
       this.drain = null;
@@ -694,6 +702,7 @@ export class WsMediaSender {
       bytes += this.inflight[i++][2];
     }
     if (!i) return;
+    if (this.firsts?.at === Infinity) this.firsts.at = t - heldMs;
     if (this.acks && t - Math.max(this.ackAt, this.inflight[0][1]) >= STALL_MS) this.stallAt = t;
     this.ackAt = t;
     // (A first ack that proves FIRST_OK_KBPS at least: a far link, not a slow one.)
@@ -752,7 +761,10 @@ export class WsMediaSender {
     q.step = step;
     if (Number.isFinite(two) && two >= q.proven * 0.7 && this.bitrate.noteMeasured(Math.max(two, q.proven))) {
       this.firsts = null;
-      this.onSlow(this.bitrate.target, true); // the picture's size with it, not four seconds later
+      // (The picture's size with it, not four seconds later. And nothing until that is there, 20 ms later (sizeThere): what waited
+      // for a whole picture asked for one now, and got it at the old size, 101 kB in front of the 23 kB of the new one: 1.2 to 2.1 s
+      // of a link of 500 to 700 kbit/s, in 41 of 60 sessions. 1 January 2027.)
+      if (this.onSlow(this.bitrate.target, true) && this.waitingForKeyframe) this.sizing = this.now();
     } else this._judgeRoom(q, bytes, rtt);
   }
 

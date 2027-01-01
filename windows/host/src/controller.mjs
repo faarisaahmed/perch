@@ -335,6 +335,7 @@ export class Controller {
           pointer: ev.pointer !== false,
         };
         if (this.capture.pointer) this.active?.sendPointerShape(null);
+        this.active?.captureThere();
         this.active?.sendStatus();
         break;
       case 'pointer-shape':

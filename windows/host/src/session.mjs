@@ -1215,6 +1215,7 @@ export class Session {
     this.media.pushVideo(frame);
   }
   pushAudio(frame) { if (this.state === 'ready') this.media.pushAudio(frame); }
+  captureThere() { this.media?.sizeThere?.(); }
 
   // --- ending ---
 

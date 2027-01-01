@@ -967,16 +967,18 @@ test('a hiccup at sign-in is not remembered as the link for minutes', () => {
 });
 
 // A link that falls while pictures are on their way (made up: a clock, a queue at `rate()`, a page that acks as connection.js does).
-function fallingLink({ rate, seconds, busy = 1 }) {
+function fallingLink({ rate, seconds, busy = 1, late = 0, most = 60000, smaller = 0 }) { // (`late`: ms until the screen's first picture; `most`: bytes of a whole one; `smaller`: of one 60 ms after the link is found slow)
   let t = 1000, target = 3000, key = false, pts = 0, newest = null, ackedAt = -Infinity;
-  const queue = [], coming = [], acks = [], echoes = [], targets = [], shown = [], sizes = [];
-  const peer = { av: true, bufferedAmount: 0, _send: (type, p) => queue.push({ left: p.length * 8, pts, key: pts % 2 === 0 }) };
+  const queue = [], coming = [], acks = [], echoes = [], targets = [], shown = [], sizes = [], wholes = [];
+  let resize = Infinity;
+  const peer = { av: true, bufferedAmount: 0, _send: (type, p) => { if (pts % 2 === 0) wholes.push(p.length); queue.push({ left: p.length * 8, pts, key: pts % 2 === 0 }); } };
   const media = new WsMediaSender({ peer, now: () => t, onKeyframe: () => { key = true; }, onBitrate: k => { target = k; targets.push([(t - 1000) / 1000, k]); },
-    echo: (n, bytes = 50) => queue.push({ left: bytes * 8, n }), onSlow: k => sizes.push([(t - 1000) / 1000, k]) });
+    echo: (n, bytes = 50) => queue.push({ left: bytes * 8, n }), onSlow: k => { sizes.push([(t - 1000) / 1000, k]); if (smaller && resize === Infinity) { resize = t + 60; return true; } return false; } });
   media.start();
   clearInterval(media.tick);
   for (let ms = 0; ms < seconds * 1000; ms++) {
     t = 1000 + ms;
+    if (t === resize) { most = smaller; key = true; media.sizeThere?.(); }
     for (let can = rate(ms / 1000); can > 0 && queue.length;) {
       const n = Math.min(can, queue[0].left);
       can -= n;
@@ -986,9 +988,9 @@ function fallingLink({ rate, seconds, busy = 1 }) {
     if (newest && (newest.key || t - ackedAt >= 200)) { acks.push({ at: t + 40, pts: newest.pts, held: t - newest.at }); newest = null; ackedAt = t; }
     while (echoes.length && echoes[0].at <= t) media.noteEcho(echoes.shift().n);
     while (acks.length && acks[0].at <= t) { const a = acks.shift(); media.onAck(a.pts, a.held); }
-    if (ms % 33 === 0) {
+    if (ms % 33 === 0 && ms >= late) {
       pts = ms * 1000 + (key ? 2 : 1); // (even: a whole picture)
-      const n = key ? Math.max(9000, Math.min(60000, target * 12)) : target * busy * 1000 / 8 / 30;
+      const n = key && smaller ? most : key ? Math.max(9000, Math.min(most, target * (most > 60000 ? 34 : 12))) : target * busy * 1000 / 8 / 30;
       const whole = key;
       key = false;
       media.pushVideo({ keyframe: whole, ptsUs: pts, data: new Uint8Array(Math.round(n)) });
@@ -996,8 +998,25 @@ function fallingLink({ rate, seconds, busy = 1 }) {
     if (ms % 500 === 499) media._judge();
   }
   media.stop();
-  return { targets, shown, sizes, end: target, at: s => targets.findLast(([when]) => when <= s)?.[1] ?? 3000 };
+  return { targets, shown, sizes, wholes, end: target, at: s => targets.findLast(([when]) => when <= s)?.[1] ?? 3000 };
 }
+
+test('the relay on a slow link, the screen late to start: its first pictures still say how fast the link is', () => {
+  for (const [rate, late] of [[500, 0], [500, 1200], [500, 2500], [300, 0], [300, 800]]) {
+    const r = fallingLink({ rate: () => rate, seconds: 10, late, most: 110000 }); // (a first picture of 102 kB, as at 1280x720)
+    const gap = r.shown.reduce((most, s, i, all) => (i ? Math.max(most, s - all[i - 1]) : most), 0);
+    assert.ok(gap < 1, `${rate} kbit/s, ${late} ms late: the picture stood still for ${gap.toFixed(1)} s; ${JSON.stringify(r.targets)}`);
+  }
+});
+
+test('the relay on a slow link: after the first picture none goes out whole at its size again, as the smaller one is on its way', () => {
+  for (const rate of [300, 500, 700]) {
+    const r = fallingLink({ rate: () => rate, seconds: 8, most: 110000, smaller: 23000 });
+    assert.equal(r.sizes.length >= 1, true, 'a smaller picture was asked for');
+    assert.equal(r.wholes.filter(n => n > 60000).length, 1, `${rate} kbit/s: ${r.wholes}`);
+    assert.ok(r.wholes.length >= 2, `and the smaller one went: ${r.wholes}`);
+  }
+});
 
 test('the relay on a link that falls: the speed of what is still on its way is taken, once, not after it has all arrived', () => {
   const r = fallingLink({ rate: s => (s < 10 ? 8000 : 500), seconds: 30 });
