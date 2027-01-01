@@ -491,20 +491,41 @@ test('a keyframe asked for too soon after the last is delayed, not lost (the rel
   assert.equal(keyframes.length, 4);
 });
 
+test('a slow direct link is sent 60 frames a second too: at 30 a flicked page is a whole new picture to the encoder', () => {
+  const s = Object.assign(Object.create(Session.prototype), {
+    transport: 'rtc', quality: 'balanced', media: { bitrate: { target: 500, unspent: false } }, fpsGovernor: new FpsGovernor(),
+    governor: { setFps() {}, need: () => 1400 }, captureEdge: () => 1280,
+  });
+  s._presetRates();
+  assert.equal(s.captureFps(), 60, 'from the start');
+  for (let i = 0; i < 6; i++) s.fpsGovernor.update(200, 1400);
+  assert.equal(s.fpsGovernor.fitNow(200, 1400), undefined);
+  assert.equal(s.captureFps(), 60, 'and however slow it gets');
+});
+
 test('over the relay, 60 frames a second while today\'s use is light, 30 once its share of the free allowance is used', () => {
   const at = Date.now();
   relayDay.day = ''; relayDay.today(at);
   const session = q => Object.assign(Object.create(Session.prototype), {
     transport: 'relay', quality: q, media: null, fpsGovernor: new FpsGovernor(),
-    governor: { setFps() {}, need: () => 1000 }, captureEdge: () => 1280,
+    governor: { setFps() {}, need: () => 1000, fitNow() {} }, captureEdge: () => 1280, wantedEdge: () => 1280, hub: { fpsChanged() {} },
   });
   const smooth = session('smooth');
   smooth._presetRates();
   assert.equal(smooth.fpsGovernor.max, 60, 'Smooth goes at 60 over the relay too');
   assert.equal(smooth.captureFps(), 30, 'once the link shows room for it (no bitrate known here)');
-  for (let i = 0; i < 4; i++) smooth.fpsGovernor.update(9000, 1000);
+  for (let i = 0; i < 6; i++) smooth.fpsGovernor.update(3600, 1000);
+  assert.equal(smooth.captureFps(), 30, 'a bitrate nobody has checked is not room');
+  smooth._fitLink(690);
+  assert.equal(smooth.captureFps(), 30, 'a slow link stays at 30');
+  smooth._fitLink(780);
+  assert.equal(smooth.captureFps(), 60, 'the first reading is');
+  assert.equal(smooth.fpsGovernor.need60(4000), 700, 'over the relay 60 frames a second need 700 kbit/s, whatever the picture');
+  assert.equal(smooth.fpsGovernor.fitNow(690, 1000), 30, 'a slower one gets 30');
+  for (let i = 0; i < 6; i++) smooth.fpsGovernor.update(900, 1000);
+  assert.equal(smooth.captureFps(), 30, 'and 60 again only with room to spare');
+  for (let i = 0; i < 4; i++) smooth.fpsGovernor.update(920, 1000);
   assert.equal(smooth.captureFps(), 60);
-  assert.equal(smooth.fpsGovernor.need60(500), 3000, 'over the relay 60 frames a second need 3 Mbit/s at least');
   const balanced = session('balanced');
   balanced._presetRates();
   assert.equal(balanced.fpsGovernor.max, 60, 'Balanced may step up to 60 when the link has room');

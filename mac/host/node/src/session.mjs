@@ -17,7 +17,8 @@ import { validateInput, RateLimiter, POINTER_RATE, INPUT_RATE, CONTROL_RATE } fr
 import { ROUTE_WORDS } from '../../../site/js/shared/route.js';
 
 const HELD_UP_MS = 300;         // a relay round trip this long is said in the log (_seen)
-const RELAY_60_KBPS = 3000;     // the least link 60 frames a second go on over the Worker relay (_presetRates)
+const RELAY_60_KBPS = 700;      // the least link 60 frames a second stay on over the Worker relay (_presetRates),
+const RELAY_60_UNREAD = 3000;   // and before its speed has been read
 const ANSWER_TIMEOUT_MS = 15000; // offer sent, no answer yet
 
 export const MAX_CONTROL_BYTES = 64 * 1024;
@@ -600,7 +601,9 @@ export class Session {
   _fitLink(kbps, sure) {
     if (this.guest) return false;
     const sized = !this._holdsSize() && this.governor.fitNow(kbps, this.wantedEdge(), sure) !== undefined;
-    const timed = this.fpsGovernor.fitNow(kbps, this.governor.need(this.captureEdge())) !== undefined;
+    const relay = this.transport === 'relay';
+    if (relay) { this.relayRead = true; this.fpsGovernor.floor = RELAY_60_KBPS; }
+    const timed = this.fpsGovernor.fitNow(kbps, this.governor.need(this.captureEdge()), relay) !== undefined;
     if (sized) this.log?.info?.(`picture at most ${this.captureEdge()} wide (the link carries ${kbps} kbit/s)`);
     if (sized) this.hub.captureChanged(this, kbps); else if (timed) this.hub.fpsChanged(this, kbps);
     return sized;
@@ -674,13 +677,15 @@ export class Session {
   _presetRates() {
     const p = this._preset();
     // Over the relay Worker every frame counts against the Worker's free daily allowance: 60 frames a second there
-    // only while today's use is light (wsrelay.mjs relayDay), 30 after that, whatever the preset. And there even Smooth
-    // starts at 30 and steps up when the link has room: frames sent faster than a slow link carries back up in the one
-    // TCP connection and get dropped whole (2 Mbit/s: 15 frames a second shown, against 18.5 at 30), so 60 there needs
-    // RELAY_60_KBPS at least, not the 1.5 Mbit/s that does over WebRTC.
+    // only while today's use is light (wsrelay.mjs relayDay), 30 after that, whatever the preset.
+    // Else 60 on a slow link too: at 30 a flicked page moves on by more than Apple's encoder looks for it (about 100 px at 1280 wide),
+    // and the first picture of every flick is a whole new one. By the relay at 2 Mbit/s the longest pause in a scroll was 350 ms, and
+    // 90 at 60; a film came no worse, direct or by the relay (1 January 2027). Only by a relay slower than RELAY_60_KBPS, where
+    // everything waits in one TCP connection, 60 stood still for whole seconds (400 and 700 kbit/s): so there the first reading
+    // decides (_fitLink), and until then it takes a start that is sure to be enough.
     const relay = this.transport === 'relay';
     const cap = this.relayCap = relay ? relayDay.maxFps() : Infinity;
-    this.fpsGovernor.floor = relay ? RELAY_60_KBPS : 1500;
+    Object.assign(this.fpsGovernor, { floor: !relay ? 0 : this.relayRead ? RELAY_60_KBPS : RELAY_60_UNREAD, times: 0 });
     const min = Math.min(p.fps, relay ? 30 : cap);
     this.governor.setFps(min);
     this.fpsGovernor.set(min, Math.min(p.maxFps ?? p.fps, cap), relay && !this.media ? null : {

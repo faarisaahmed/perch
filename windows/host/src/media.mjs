@@ -1417,8 +1417,9 @@ export class ResolutionGovernor {
 // that room starts at 60: waiting eight seconds at 30 to find out what the start already says was why every session
 // on a good network began choppy.
 export class FpsGovernor {
-  // floor: the least kbit/s 60 frames a second ever needs (higher over the Worker relay: session.mjs).
-  constructor({ min = 30, max = 30, floor = 1500 } = {}) { this.floor = floor; this.set(min, max); }
+  // floor: the least kbit/s 60 frames a second ever needs (another over the Worker relay: session.mjs). times: how much more than at 30
+  // a picture needs at 60 (0: no more, as with the Mac's encoder: session.mjs _presetRates).
+  constructor({ min = 30, max = 30, floor = 1500, times = 1.5 } = {}) { this.floor = floor; this.times = times; this.set(min, max); }
 
   // `start`: the bitrate the picture starts at, what it needs at 30 frames a second, and whether the link is clean (update),
   // when known. The bitrate is the same at 30 and 60, so a clean link is spared nothing by waiting: with the margin here
@@ -1433,7 +1434,7 @@ export class FpsGovernor {
 
   // What a picture needing `need30` kbit/s at 30 frames a second needs at 60.
   static need60(need30) { return Math.max(1500, need30 * 1.5); }
-  need60(need30) { return Math.max(this.floor, need30 * 1.5); }
+  need60(need30) { return Math.max(this.floor, need30 * this.times); }
 
   _room(targetKbps, need30, clean) {
     const need = this.need60(need30);
@@ -1441,10 +1442,12 @@ export class FpsGovernor {
   }
 
   // The link was just measured (ResolutionGovernor.fitNow): the fewer pictures update would come to, at once.
-  fitNow(targetKbps, need30) {
-    if (this.fps <= this.min || targetKbps >= this.need60(need30)) return undefined;
+  // `up`: more at once too, if it came to enough for them (a session that waited at 30 for this reading).
+  fitNow(targetKbps, need30, up = false) {
+    const fps = targetKbps < this.need60(need30) ? this.min : up ? this.max : this.fps;
+    if (fps === this.fps) return undefined;
     this.up = this.down = 0;
-    return (this.fps = this.min);
+    return (this.fps = fps);
   }
 
   // `need30`: kbit/s the picture being sent needs at 30 frames a second. Returns the new rate when it changed.
