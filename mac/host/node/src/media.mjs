@@ -2582,8 +2582,16 @@ export class MediaSender {
 
   setQuality(name) {
     if (!QUALITY[name]) return;
+    const b = this.bitrate, cut = b.lastDecrease > 0;
     this.quality = name;
-    this.bitrate.setPreset(QUALITY[name]);
+    b.setPreset(QUALITY[name]);
+    // (Cut before, and well under what this one asks for: is the link still that slow? Asked now, ahead of the whole picture that comes with
+    // it, and again later: setPreset forgets the cut, and with it that there is anything to try again. Sharp chosen 2 s after a weak spell was
+    // over stood still for more than 5 s in 10 of 20 sessions, in none with this: host.log and mini-sharp.sh, 1 January 2027.)
+    if (cut && this.echo && this.enabled && b.target < b.preset.kbps * AFRESH_UNDER) {
+      Object.assign(this.afresh, { poorAt: this.now(), wait: AFRESH_MS });
+      this._burst(false, b.preset.kbps, true);
+    }
   }
 
   // Throttled: the browser may send several PLIs for one loss, and the encoder only needs one keyframe.

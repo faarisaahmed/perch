@@ -2848,6 +2848,22 @@ test('a session that began in a weak moment and never carried more: tried again 
   assert.ok(slow.target <= 800 && slow.bursts.length <= 6, JSON.stringify([slow.target, slow.targets, slow.bursts]));
 });
 
+test('a better quality chosen after a cut: the link is tried at once, ahead of its first picture, and again later', () => {
+  // `rate`: what the link carries by now; cut to 600 two seconds before Sharp is chosen.
+  const sharp = (rate, o = {}) => afterWeakSpell({ rate, before: 700, secs: 30, busy: 0.3, ...o, cuts: [[100, 0, m => {
+    Object.assign(m.bitrate, { lastDecrease: m.now(), ceiling: 700, ceilingAt: m.now() });
+    m.bitrate._set(600);
+  }], [2100, 0, m => m.setQuality('sharp')]] });
+  const r = sharp(20_000);
+  assert.ok(r.targets.find(x => x[0] > 2100 && x[1] >= 2000)?.[0] < 3500, JSON.stringify(r.targets));
+  assert.ok(r.targets.find(x => x[1] >= 5000)?.[0] < 8000, JSON.stringify(r.targets));
+  // Still that slow: it stays about there, and is asked less and less.
+  const slow = sharp(700, { secs: 115 });
+  assert.ok(slow.target <= 800 && slow.bursts.length <= 6, JSON.stringify([slow.target, slow.bursts]));
+  // Never cut: nothing to try.
+  assert.deepEqual(afterWeakSpell({ rate: 20_000, busy: 0.3, secs: 10, cuts: [[2100, 0, m => m.setQuality('sharp')]] }).bursts, []);
+});
+
 test('held under a limit that two hiccups made look like the link: looked at again after 20 s, and a link that is that slow left alone', () => {
   const twice = [[100, 0, m => {
     const b = m.bitrate, t = m.now();
