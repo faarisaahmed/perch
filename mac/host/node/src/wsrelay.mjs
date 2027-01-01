@@ -49,7 +49,7 @@ const FIRST_OK_KBPS = 1000;          // see _beforeFirstAck, onAck
 const FIRST_LATE_MS = 50;            // a round trip this much over the shortest: frames are queueing (_judgeFirst)
 const SPELL_MS = 3000, SPELL_MOST_MS = 60000, SPELL_ANSWER_MS = 3000; // see _trySpell
 const TRY_BYTES = 24000, TRY_FOR_MS = 240; // so much at most, and no more than the bitrate as it is takes in this long
-const SPELL_ECHO = 4_000_000;
+const SPELL_ECHO = 4_000_000, FIRST_ECHO = SPELL_ECHO - 1; // (see _allIn)
 const WHOLE_MOST_MS = 1500;           // the most time a whole picture is given (_behindMs)
 const LITTLE = 0.25;                  // see _littleAfter
 const SIZING_MS = 400;                // the longest a smaller picture is waited for (_judgeFirst)
@@ -577,7 +577,8 @@ export class WsMediaSender {
     this.counters = { since: this.now(), bytes: 0, frames: 0 };
     // (`at`: when the first picture has arrived (onAck), not now: a screen that came 0.7 s late, at 500 kbit/s, left its acks past FIRST_MS: no
     // reading, 3993 as the bitrate, and the picture stood still for 5 to 8 s, in 3 of 30 sessions. At 300 that picture takes 2.7 s. 1 January 2027.)
-    this.firsts = { at: Infinity, last: 0, min: Infinity, step: null, proven: 0, rtts: [], key: 0 }; // see _judgeFirst
+    this.firsts = { at: Infinity, last: 0, min: Infinity, step: null, proven: 0, rtts: [], key: 0, asked: this.now(), base: null, from: 0, head: 0, bytes: 0 }; // see _judgeFirst, _allIn
+    this.echo?.(FIRST_ECHO);
     this.askKeyframe('session started');
     // Twice a second: tell the bitrate controller how the link is doing. With acks a round trip is measured about
     // five times a second, and a queue showed in two readings once a second only when it had grown to 170–250 ms.
@@ -710,11 +711,16 @@ export class WsMediaSender {
       bytes += this.inflight[i++][2];
     }
     if (!i) return;
-    if (this.firsts?.at === Infinity) this.firsts.at = t - heldMs;
+    if (this.firsts?.at === Infinity) Object.assign(this.firsts, { at: t - heldMs, from: this.inflight[0][1], head: bytes });
+    if (this.firsts) this.firsts.bytes += bytes;
     if (this.acks && t - Math.max(this.ackAt, this.inflight[0][1]) >= STALL_MS) this.stallAt = t;
     this.ackAt = t;
-    // (A first ack that proves FIRST_OK_KBPS at least: a far link, not a slow one.)
-    if (!this.acks && sentAt !== null && bytes * 8 / Math.max(1, t - heldMs - this.inflight[0][1]) >= FIRST_OK_KBPS) this.firstFull = false;
+    // (A first ack that proves FIRST_OK_KBPS at least: a far link, not a slow one. With an empty round trip known, that is taken off and
+    // it has to prove what is asked for: one of 1050 to 1600 kbit/s passed for a far one every time, and got its second 101 kB. 1 January 2027.)
+    if (!this.acks && sentAt !== null) {
+      const base = this.firsts?.base ?? null, took = t - heldMs - this.inflight[0][1];
+      if (bytes * 8 / Math.max(1, took - (base ?? 0)) >= (base === null ? FIRST_OK_KBPS : this.bitrate.target * 0.95)) this.firstFull = false;
+    }
     if (sentAt !== null) {
       const fastest = this._carried(i, t - heldMs);
       if (fastest) {
@@ -732,7 +738,7 @@ export class WsMediaSender {
       if (carried && this._calm(t) && this.bitrate.noteTried(carried, RELAY_START_KBPS)) this.tryWait = this.tryAt = 0;
     }
     this.inflight.splice(0, i);
-    if (!this.inflight.length) this.firstFull = false;
+    if (!this.inflight.length) { if (this.firstFull) this._allIn(t - heldMs); this.firstFull = false; }
     this.acks = true;
     this.acked.push([t, bytes]);
     this.ackedBytes += bytes;
@@ -767,13 +773,29 @@ export class WsMediaSender {
     }
     q.last = at;
     q.step = step;
-    if (Number.isFinite(two) && two >= q.proven * 0.7 && this.bitrate.noteMeasured(Math.max(two, q.proven))) {
-      this.firsts = null;
-      // (The picture's size with it, not four seconds later. And nothing until that is there, 20 ms later (sizeThere): what waited
-      // for a whole picture asked for one now, and got it at the old size, 101 kB in front of the 23 kB of the new one: 1.2 to 2.1 s
-      // of a link of 500 to 700 kbit/s, in 41 of 60 sessions. 1 January 2027.)
-      if (this.onSlow(this.bitrate.target, true) && this.waitingForKeyframe) this.sizing = this.now();
-    } else this._judgeRoom(q, bytes, rtt);
+    if (!(Number.isFinite(two) && two >= q.proven * 0.7 && this._firstSays(Math.max(two, q.proven)))) this._judgeRoom(q, bytes, rtt);
+  }
+
+  // (All that went out before the first ack is in, and two acks in a row haven't said how fast: what it took, less an empty round trip,
+  // is the link's speed. Taken for a far link, one of 1000 kbit/s got a second picture of 101 kB at 1.3 s, in 4 of 8 sessions, and 14
+  // pictures a second for 3 to 6 s where the others had 60. 1 January 2027. The first picture and the rest have to say the same,
+  // as in _judgeFirst: after a moment of Wi-Fi standing still everything comes at once.)
+  _allIn(at) {
+    const q = this.firsts;
+    if (!q || q.base === null || q.bytes < PROOF_BYTES || at <= q.at) return;
+    const rate = (bytes, ms) => bytes * 8 / Math.max(1, ms), all = rate(q.bytes, at - q.from - q.base);
+    if (Math.max(rate(q.head, q.at - q.from - q.base), rate(q.bytes - q.head, at - q.at)) <= all * UNEVEN) this._firstSays(Math.max(q.proven, all));
+  }
+
+  // Returns whether the link is slower than what it is asked to carry.
+  _firstSays(kbps) {
+    if (!this.bitrate.noteMeasured(kbps)) return false;
+    this.firsts = null;
+    // (The picture's size with it, not four seconds later. And nothing until that is there, 20 ms later (sizeThere): what waited
+    // for a whole picture asked for one now, and got it at the old size, 101 kB in front of the 23 kB of the new one: 1.2 to 2.1 s
+    // of a link of 500 to 700 kbit/s, in 41 of 60 sessions. 1 January 2027.)
+    if (this.onSlow(this.bitrate.target, true) && this.waitingForKeyframe) this.sizing = this.now();
+    return true;
   }
 
   // ... and a fast link shows in them too: the first picture, two or three times the size of the next, takes hardly longer
@@ -860,6 +882,7 @@ export class WsMediaSender {
   }
 
   noteEcho(n) {
+    if (n === FIRST_ECHO) { if (this.firsts) this.firsts.base ??= this.now() - this.firsts.asked; return; }
     const s = this.spell, r = s.run, t = this.now(), b = this.bitrate;
     if (n === r?.lead) { r.leadAt = t; return; }
     if (n !== r?.behind) return;

@@ -1004,7 +1004,7 @@ test('a hiccup at sign-in is not remembered as the link for minutes', () => {
 });
 
 // A link that falls while pictures are on their way (made up: a clock, a queue at `rate()`, a page that acks as connection.js does).
-function fallingLink({ rate, seconds, busy = 1, late = 0, most = 60000, smaller = 0 }) { // (`late`: ms until the screen's first picture; `most`: bytes of a whole one; `smaller`: of one 60 ms after the link is found slow)
+function fallingLink({ rate, seconds, busy = 1, late = 0, most = 60000, smaller = 0, far = 40 }) { // (`late`: ms until the screen's first picture; `most`: bytes of a whole one; `smaller`: of one 60 ms after the link is found slow)
   let t = 1000, target = 3000, key = false, pts = 0, newest = null, ackedAt = -Infinity;
   const queue = [], coming = [], acks = [], echoes = [], targets = [], shown = [], sizes = [], wholes = [];
   let resize = Infinity;
@@ -1019,10 +1019,10 @@ function fallingLink({ rate, seconds, busy = 1, late = 0, most = 60000, smaller 
     for (let can = rate(ms / 1000); can > 0 && queue.length;) {
       const n = Math.min(can, queue[0].left);
       can -= n;
-      if ((queue[0].left -= n) <= 0) { const f = queue.shift(); if (f.pts) coming.push({ at: t + 40, pts: f.pts, key: f.key }); else if (f.n) echoes.push({ at: t + 80, n: f.n }); }
+      if ((queue[0].left -= n) <= 0) { const f = queue.shift(); if (f.pts) coming.push({ at: t + far, pts: f.pts, key: f.key }); else if (f.n) echoes.push({ at: t + far * 2, n: f.n }); }
     }
     while (coming.length && coming[0].at <= t) { newest = { ...coming.shift(), at: t }; shown.push(ms / 1000); }
-    if (newest && (newest.key || t - ackedAt >= 200)) { acks.push({ at: t + 40, pts: newest.pts, held: t - newest.at }); newest = null; ackedAt = t; }
+    if (newest && (newest.key || t - ackedAt >= 200)) { acks.push({ at: t + far, pts: newest.pts, held: t - newest.at }); newest = null; ackedAt = t; }
     while (echoes.length && echoes[0].at <= t) media.noteEcho(echoes.shift().n);
     while (acks.length && acks[0].at <= t) { const a = acks.shift(); media.onAck(a.pts, a.held); }
     if (ms % 33 === 0 && ms >= late) {
@@ -1047,11 +1047,42 @@ test('the relay on a slow link, the screen late to start: its first pictures sti
 });
 
 test('the relay on a slow link: after the first picture none goes out whole at its size again, as the smaller one is on its way', () => {
-  for (const rate of [300, 500, 700]) {
+  for (const rate of [300, 500, 700, 1000, 1200, 1500]) {
     const r = fallingLink({ rate: () => rate, seconds: 8, most: 110000, smaller: 23000 });
     assert.equal(r.sizes.length >= 1, true, 'a smaller picture was asked for');
     assert.equal(r.wholes.filter(n => n > 60000).length, 1, `${rate} kbit/s: ${r.wholes}`);
     assert.ok(r.wholes.length >= 2, `and the smaller one went: ${r.wholes}`);
+  }
+});
+
+test('the relay at 1000 kbit/s: once the first pictures are all in, what they took says it is slow, not far', () => {
+  // (Arrivals and sizes of a real session, January 2027: two acks in a row never said it.)
+  for (const [trip, slow] of [[69, true], [860, false]]) {
+    let t = 1000, asked = 0, echo = null;
+    const slower = [];
+    const media = new WsMediaSender({ peer: { av: true, bufferedAmount: 0, _send: () => {} }, now: () => t, onKeyframe: () => { asked++; },
+      echo: n => { echo = n; }, onSlow: k => { slower.push(k); return true; } });
+    media.start();
+    clearInterval(media.tick);
+    const push = (ms, kB, keyframe = false) => { t = 1000 + ms; media.pushVideo({ keyframe, ptsUs: ms * 1000, data: new Uint8Array(kB * 1000) }); };
+    push(1, 101, true);
+    push(34, 2); t = 1000 + trip; media.noteEcho?.(echo);
+    push(Math.max(35, 67), 5); push(167, 20); push(234, 13); push(334, 60); // (the last is over what may go out before the first ack)
+    for (const [at, pts] of [[881, 1], [930, 67], [1197, 234]]) { t = 1000 + at; media.onAck(pts * 1000, 0); }
+    const before = asked;
+    push(1210, 3);
+    assert.equal(slower.length, slow ? 1 : 0, `empty round trip ${trip} ms: ${slower}`);
+    if (slow) assert.ok(slower[0] > 600 && slower[0] < 1000, `${slower[0]}`);
+    assert.equal(asked - before, slow ? 0 : 1, 'a slow link gets nothing at the old size any more, a far one goes on');
+    media.stop();
+  }
+});
+
+test('the relay on a far link, or one that stands still for a moment at the start, is not taken for a slow one', () => {
+  for (const far of [10, 40, 100, 150, 300]) for (const still of [0, 0.3, 0.6, 0.9]) {
+    const r = fallingLink({ rate: s => (s > 0.05 && s < 0.05 + still ? 0 : 8000), seconds: 4, most: 110000, far });
+    const least = Math.min(...r.targets.map(([, k]) => k), 3000);
+    assert.ok(least >= 3000, `${far * 2} ms, still for ${still} s: ${JSON.stringify(r.targets)}`);
   }
 });
 
