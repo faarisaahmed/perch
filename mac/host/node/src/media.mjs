@@ -137,6 +137,7 @@ const UNSURE_OVER = 1.2, SURE_OVER = 1.25; // see unsure, noteTried
 export const FIRST_MS = 3000;      // a session's first pictures (MediaSender._judgeFirst): sent within this long of its start
 const FIRST_ECHOES = 14;    // ... and at most this many
 const UNTRIED = 0.6;        // no second has carried this much of the target yet (MediaSender._untried)
+const UNTRIED_MS = 2500;    // ... or none within this
 const REST_GAPS = 4, QUICK_GAPS = 6; // see _judgeRest
 const ANSWERED_MS = 300;    // the encoder follows a new bitrate within this
 const FIRST_EMPTY_MS = 200; // what a whole first picture left queueing is through by then (_judgeFirstWhole)
@@ -2092,10 +2093,13 @@ export class MediaSender {
   // the link carries the target. The pictures now are its first real ones, and are judged as those are. Without it, on a
   // 3 Mbit/s link each scroll began with pictures 0.4 s old and then stood still for 1.3 to 1.7 s, until the browser
   // asked (tests/e2e/latency.bench.mjs, PERCH_SYNTHETIC_READING=1, 29 December 2026).
+  // What it carried before a quiet spell says little too: with the way down from 30 to 1.5 Mbit/s while somebody read, nothing
+  // was asked in 7 of 20 sessions, as it had carried 4 in its first second, and the next scroll stood still for up to 9.5 s
+  // (the same with a page of type, 1 January 2027).
   _untried(t) {
     const q = this.firsts, b = this.bitrate;
     return !!q && t - q.at > FIRST_MS && !b.ceiling && this.watch.rtts.length >= WATCH_KNOWN
-      && this.afresh.best < b.target * UNTRIED && (this.sentKbps() ?? 0) < b.target * STILL_OFFERED;
+      && (this.afresh.best < b.target * UNTRIED || t - this.afresh.bestAt > UNTRIED_MS) && (this.sentKbps() ?? 0) < b.target * STILL_OFFERED;
   }
 
   // While going by the viewer's memory of a poor link: a message right behind a picture big enough to tell comes back once
@@ -2330,6 +2334,18 @@ export class MediaSender {
     return !!this.onSlow(b.target, true);
   }
 
+  // The picture is started again, as the link's buffer is full (_firstIsSlow): that the echoes from before are late is known by
+  // then. They had the new picture cleared away half-sent and another begun 0.4 s after it, and at 1.5 Mbit/s the scroll stood
+  // still for 1.4 to 2 s (1 January 2027).
+  _watchAnew() {
+    const w = this.watch;
+    clearTimeout(w.timer);
+    w.out.clear();
+    if (!w.eased) return;
+    w.eased = null;
+    this.encodeAt(this.bitrate.target);
+  }
+
   _watchOver() {
     const held = this.watch.eased?.held;
     clearTimeout(this.watch.timer);
@@ -2484,7 +2500,9 @@ export class MediaSender {
     // (Judged in the middle of a session, later than these pictures' own quickest too: a link of 30 Mbit/s whose round trip had just
     // gone from 38 to 78 ms and stayed there, 76, 77, 81, was read as 3.7, and another as 2.9, the picture started again and
     // 0.6 s without one. On a full link each waits behind the one before. WebKit, 1 January 2027.)
-    if (q.base && rtt - Math.min(...q.rtts.slice(1)) < FIRST_LATE_MS) return;
+    // (And so the one before is late by then as well, 26 ms or more in 87 readings of 3 and 1.5 Mbit/s. At home one reply held up by itself,
+    // 8, 13, 14, 15, then 76 ms, had 50 Mbit/s read as 3.7.)
+    if (q.base && (rtt - Math.min(...q.rtts.slice(1)) < FIRST_LATE_MS || q.rtts.at(-2) - q.base < FIRST_LATE_MS / 2)) return;
     const two = q.rates.slice(-2), kbps = two.length === 2 ? Math.max(...two)
       : q.rates.length && late >= FIRST_LATE_MS * 3 && q.first < q.rates[0] * 1.5 ? q.rates[0] : Infinity;
     if (Number.isFinite(kbps)) this._firstIsSlow(kbps, late);
@@ -2551,6 +2569,7 @@ export class MediaSender {
       this.waitingForKeyframe = true;
       this.lastKeyframeAsk = t + Math.max(late, Math.min(waits, FIRST_FULL_MS)) - KEYFRAME_MIN_GAP_MS;
       this.askKeyframe('started again for a slow link');
+      this._watchAnew();
     }
   }
 

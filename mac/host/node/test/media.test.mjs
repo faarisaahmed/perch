@@ -2405,7 +2405,8 @@ test('a first session on a slow link: its first pictures say how fast it is, wit
 
 // Reading for a while (small pictures, clean reports), then the screen moves: big pictures over a link of `rate`.
 // `held`: this echo comes so many ms late. `further`: every one does, as the way there has just become longer.
-function thenMoves({ rate, cut = false, best = 0, before = 400, held = {}, further = 0 }) {
+// `best`: what it carried, `ago` ms before.
+function thenMoves({ rate, cut = false, best = 0, ago = 1000, before = 400, held = {}, further = 0 }) {
   let t = 1000, free = 0;
   const backs = [], video = fakeSender(1111);
   const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: n => backs.push({ n, at: Math.max(free, t) + 40 + further + (held[n] ?? 0) }) });
@@ -2414,7 +2415,7 @@ function thenMoves({ rate, cut = false, best = 0, before = 400, held = {}, furth
   m.sentKbps = () => before;
   t += 8000;
   if (cut) m.bitrate.lastDecrease = t - 5000;
-  m.afresh.best = best;
+  Object.assign(m.afresh, { best, bestAt: t - ago });
   let cutAt = 0, first = 0;
   for (let ms = 1; ms <= 800; ms++, t++) {
     if (ms % 17 === 0) { const from = t; free = Math.max(free, t) + 12000 * 8 / rate; m._measure({ bytes: 12000, sentFrom: from }); if (ms > 200) m.sentKbps = () => 4000; }
@@ -2433,12 +2434,39 @@ test('somebody reads, then scrolls: the first pictures of that say how fast a li
   }
   assert.equal(thenMoves({ rate: 50000 }).target, 6000, 'a fast one is left alone');
   assert.equal(thenMoves({ rate: 3000, best: 5000 }).cutAt, 0, 'one that has carried it is not asked again');
+  const later = thenMoves({ rate: 3000, best: 5000, ago: 6000 }); // (on the way out of the house, reading)
+  assert.ok(later.cutAt > 0 && later.cutAt < 400 && later.target < 3000, `but after a quiet spell it is: ${JSON.stringify(later)}`);
+  assert.equal(thenMoves({ rate: 50000, best: 5000, ago: 6000 }).target, 6000, 'and a fast one is left alone then too');
   assert.equal(thenMoves({ rate: 3000, before: 2500 }).cutAt, 0, 'nor while the screen has been moving: _watchEcho sees to that');
+});
+
+test('... and the picture started again for it goes out once: the echoes late from before it are no news', () => {
+  let t = 1000;
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: () => {} });
+  m.start();
+  t += 8000;
+  m._askFirsts(40);
+  m.firsts.began = t;
+  t += 300;
+  m.watch.eased = { t, first: null, held: 0 };
+  m.watch.out.set(2000001, { at: t - 280, bytes: 0 });
+  m._firstIsSlow(1400, 150);
+  assert.equal(m.waitingForKeyframe, true, 'started again');
+  assert.deepEqual([m.watch.eased, m.watch.out.size], [null, 0]);
+  let cleared = 0;
+  m.pacer.clear = () => cleared++;
+  t += 400;
+  m.noteEcho(2000001);
+  assert.deepEqual([cleared, m.watch.eased], [0, null], 'the new picture is left to go');
+  m.stop();
 });
 
 test('... and a round trip that has just become longer, and stays so, is no slow link', () => {
   const held = { [-1]: 0, [-2]: 2, [-3]: 4, [-4]: 7 }; // (each a little later than the one before, as it was)
   assert.equal(thenMoves({ rate: 30000, further: 38, held }).cutAt, 0);
+  // (Those after it wait behind it, and come with it.)
+  const alone = { [-1]: 1, [-2]: 3, [-3]: 5, [-4]: 66, [-5]: 49, [-6]: 32, [-7]: 15 };
+  assert.equal(thenMoves({ rate: 50000, held: alone }).cutAt, 0, 'nor is one reply held up by itself');
   for (const rate of [1500, 3000]) { // (a slow one is still found, and as soon)
     const r = thenMoves({ rate, further: 38, held });
     assert.ok(r.cutAt > 0 && r.cutAt < 400 && r.target < rate, JSON.stringify([rate, r]));
