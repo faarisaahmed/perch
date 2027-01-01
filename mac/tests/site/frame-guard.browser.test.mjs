@@ -59,6 +59,20 @@ for (const file of ['js/shared/renew.js', 'js/connect.js', 'css/perch.css']) tes
   await page.close();
 });
 
+test('a stylesheet that does not load is asked for again by itself: the page, and what was typed or asked for in it, stays', async () => {
+  const page = await openPage(stack, 'about:blank');
+  await page.send('Network.enable');
+  await page.send('Network.setBlockedURLs', { urls: ['*/css/perch.css'] });
+  await page.goto(stack.connectUrl());
+  await page.waitFor(`window.perchRuns && (${STATE})`);
+  await page.eval('window.samePage = true');
+  await sleep(700);
+  await page.send('Network.setBlockedURLs', { urls: [] });
+  await page.waitFor(`[...document.querySelectorAll('link[rel=stylesheet]')].every(l => l.sheet)`);
+  assert.equal(await page.eval('window.samePage === true'), true, 'not loaded anew');
+  await page.close();
+});
+
 test('inside a frame on another website: works, so any page can launch Perch', async () => {
   const src = stack.connectUrl();
   const page = await openPage(stack, `${stack.otherOrigin}__test/framer.html?src=${encodeURIComponent(src)}`);

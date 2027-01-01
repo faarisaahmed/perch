@@ -445,6 +445,17 @@ test('the viewer\u2019s script does not load at first: asked for again, and the 
   await page.waitFor(`!document.getElementById('ended').hidden`, { what: 'the ended card' });
 });
 
+test('... and when it never does, the message offers to load the page again, not the same sign-in once more', async () => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, 'about:blank', { name: 'script-never' });
+  await page.send('Network.enable');
+  await page.send('Network.setBlockedURLs', { urls: ['*/viewer/viewer.js'] });
+  await page.goto(link.replace('connect.html#', `connect.html?${testParams()}#`));
+  await page.waitFor(`/Part of this page didn't load/.test(document.body.innerText) && /Reload the page/.test(document.body.innerText)`, { what: 'the message', timeoutMs: 20000 });
+  await app.call('guestStop');
+  await page.close();
+});
+
 test('a guest link: the page watches with no sign-in, shows it is view only, and can control nothing', async () => {
   const { link } = await app.call('guestStart', 30);
   assert.match(link, /connect\.html#guest=[A-Za-z0-9_-]+$/);

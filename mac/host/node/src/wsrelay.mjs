@@ -634,7 +634,8 @@ export class WsMediaSender {
   // pictures a second (1 January 2027). (With the screen moving they are large, and holding them back lets the queue drain.)
   _littleAfter(t, bytes) {
     const w = this.whole;
-    return this.inflight.length > 0 && this.inflight[0][1] <= w.sent && bytes <= w.spare && t - w.all - this._minRtt() - ACK_GAP_MS <= MAX_BEHIND_MS;
+    // (Waiting for the next whole one it would only ask for that, which is then held back itself.)
+    return !this.waitingForKeyframe && this.inflight.length > 0 && this.inflight[0][1] <= w.sent && bytes <= w.spare && t - w.all - this._minRtt() - ACK_GAP_MS <= MAX_BEHIND_MS;
   }
 
   // A viewer that acks (every one that takes sound inside video does: they came later), none acked yet, and this frame

@@ -45,12 +45,23 @@
   if (page === 'connect.html') store.set(CHOICE, here);
 
   // The connect page's first script (which looks after the rest) or a stylesheet didn't load: it stood at "Starting" for good, or bare.
-  // Loaded again once the website answers, three times a minute at most (js/connect.js counts with it).
+  // Loaded again once the website answers, three times a minute at most (js/connect.js counts with it). With that script running only the
+  // stylesheet is asked for again: a page loaded anew loses a pairing link, a passkey just asked for, and what has been typed.
   const styled = l => { try { return !!l.sheet.cssRules; } catch { return false; } }; // (one that failed: no sheet in Chrome, one that throws in WebKit)
   if (page.startsWith('connect')) window.addEventListener('load', async () => {
     const KEY = 'perch.again.v1';
-    for (let tries = 0; tries < 5; tries++) {
-      if (window.perchRuns && [...document.querySelectorAll('link[rel="stylesheet"]')].every(styled)) return;
+    for (let tries = 0; tries < 8; tries++) {
+      if (window.perchRuns) {
+        const bare = [...document.querySelectorAll('link[rel="stylesheet"]')].filter(l => !styled(l));
+        if (!bare.length) return;
+        await new Promise(r => setTimeout(r, [300, 1500][tries] ?? 4000));
+        await Promise.all(bare.map(l => new Promise(r => {
+          const again = l.cloneNode();
+          again.onload = again.onerror = r;
+          l.replaceWith(again);
+        })));
+        continue;
+      }
       try {
         const { at = 0, n = 0 } = JSON.parse(sessionStorage.getItem(KEY)) ?? {}, before = Date.now() - at < 60000 ? n : 0;
         if (before >= 3) return;

@@ -236,6 +236,9 @@ export function failureMessage(kind, { route, detail, brokers, noRelay, othersRe
     case 'protocol':
       return msg("This page and your Mac didn't understand each other",
         'Reload the page to get the latest version, then try again.', 'reload');
+    case 'incomplete':
+      return msg("Part of this page didn't load",
+        'The connection dropped one of its files. Reload the page, then sign in again.', 'reload');
     default:
       return msg('Something went wrong', detail ? `Try again. (${String(detail).slice(0, 200)})`
         : 'Try again. If it keeps happening, reload the page.');

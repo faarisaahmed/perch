@@ -541,6 +541,25 @@ test('over the relay, 60 frames a second while today\'s use is light, 30 once it
   relayDay.day = ''; relayDay.sent = 0;
 });
 
+test('held back behind a whole picture, the small frames after it ask for no other: it would only be held back itself', () => {
+  let t = 10_000;
+  const asked = [], sent = [];
+  const media = new WsMediaSender({ peer: { bufferedAmount: 0, av: true, _send: (type, p) => sent.push(p.length) }, now: () => t, onKeyframe: () => asked.push(t), onBitrate: () => {} });
+  media.start();
+  t += 1000; // (the last one was asked for long enough ago)
+  Object.assign(media, { acks: true, firsts: null, rtts: [[t, 60]], rtt: 60 });
+  asked.length = sent.length = 0;
+  media.inflight = [[1, t - 1500, 30_000], [2, t - 300, 60_000]]; // an older one not through yet, and the whole one behind it
+  media.whole = { sent: t - 300, by: t + 300, all: t + 800, spare: 10_000 };
+  media.waitingForKeyframe = false;
+  media.pushVideo({ keyframe: false, ptsUs: 3, data: new Uint8Array(200) });
+  assert.equal(sent.length, 1, 'a small one goes along');
+  media.waitingForKeyframe = true; // (a large one was held back)
+  for (let i = 0; i < 12; i++) { t += 33; media.pushVideo({ keyframe: false, ptsUs: 4 + i, data: new Uint8Array(200) }); }
+  assert.deepEqual(asked, []);
+  media.stop();
+});
+
 test('before the first ack, only a little goes out beyond the first frame: a slow link is not buried at sign-in', () => {
   // 3 Mbit/s (12.5 kB frames at 30 a second) to a viewer that acks, on a link too slow for any ack to come back yet.
   let t = 0;

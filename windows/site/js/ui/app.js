@@ -456,7 +456,8 @@ async function runSession(app, { spare: ready = null, ...target }) {
     // What "Reconnect" does later: a paired or known PC signs in with its passkey; backup asks for the password again.
     const again = route === 'guest' ? { route: 'guest', guest: target.guest }
       : saved ? { route: 'passkey', mac: saved } : { route: 'backup-form', macName: target.macName };
-    const { Viewer } = await app.viewerCode.catch(() => loadViewer()); // (given up while there was no network: there is one now)
+    const { Viewer } = await app.viewerCode.catch(() => loadViewer()) // (given up while there was no network: there is one now)
+      .catch(() => { throw new RoostError('incomplete'); });
     if (app.conn !== conn) return;
     startViewer(app, conn, hi, ready, again, Viewer);
   } catch (e) {
