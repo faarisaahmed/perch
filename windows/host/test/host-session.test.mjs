@@ -17,6 +17,7 @@ import { fromB64url, randomBytes } from '../../site/js/shared/bytes.js';
 import { startHost, TEST_ORIGIN, TEST_RP_ID, TEST_SITE } from './fake-app.mjs';
 import { SoftViewer, Refused, parsePairLink } from './soft-viewer.mjs';
 import { CLIP_PART_CHARS, Session } from '../src/session.mjs';
+import { RateLimiter, INPUT_RATE, POINTER_RATE } from '../src/input.mjs';
 import { FpsGovernor, ResolutionGovernor } from '../src/media.mjs';
 import { QUALITY } from '../../site/js/shared/proto.js';
 import { SoftAuthenticator } from './soft-authenticator.mjs';
@@ -1306,6 +1307,8 @@ test('lock on disconnect and the privacy curtain: the app is told when the owner
   since = app.commands.length;
   const second = await passkey(t, ctx, { label: 'Second device' });
   assert.equal((await v.next(['bye'])).reason, 'signed-in-elsewhere');
+  for (let i = 0; i < 50 && !app.inputs.some(i => i.ev.t === 'rel'); i++) await new Promise(r => setTimeout(r, 20));
+  assert.ok(app.inputs.some(i => i.ev.t === 'rel'), 'what the first held down is let go');
   assert.equal(app.commands.slice(since).some(c => c.c === 'lock'), false);
   second.v.send({ t: 'bye' });
   await app.waitForCommand(c => c.c === 'lock', { since });
@@ -2004,7 +2007,7 @@ test('the capture slows down only when every viewer is out of sight, and speeds 
 
 test('a relay connection that closed before the first ping: waited for three minutes, not for ever', () => {
   const ended = [];
-  const s = { state: 'ready', renews: true, pathless: true, pinged: false, heard: true, silent: 0, now: () => 0, _rest() {}, _send() {}, end: why => ended.push(why) };
+  const s = { state: 'ready', renews: true, pathless: true, pinged: false, heard: true, silent: 0, now: () => 0, hub: { input() {} }, _rest() {}, _send() {}, end: why => ended.push(why) };
   for (let i = 0; i < 18; i++) Session.prototype._checkSilent.call(s);
   assert.deepEqual(ended, []);
   Session.prototype._checkSilent.call(s);
@@ -2013,7 +2016,7 @@ test('a relay connection that closed before the first ping: waited for three min
 
 test('a viewer silent for a minute is taken as gone; not one out of sight, nor one that never pinged', async () => {
   const { Session, SILENT_CHECKS, AWAY_SILENT_CHECKS } = await import('../src/session.mjs');
-  const make = over => ({ state: 'ready', away: false, pinged: true, heard: false, silent: 0, ended: null, sent: [], _send(m) { this.sent.push(m.t); },
+  const make = over => ({ state: 'ready', away: false, pinged: true, heard: false, silent: 0, ended: null, sent: [], hub: { input() {} }, _send(m) { this.sent.push(m.t); },
     end(reason) { this.state = 'ended'; this.ended = reason; }, ...over });
   const checks = (s, n) => { for (let i = 0; i < n; i++) Session.prototype._checkSilent.call(s); return s; };
   assert.equal(checks(make(), SILENT_CHECKS - 1).ended, null);
@@ -2058,6 +2061,47 @@ test('a viewer asking for an update with none to install is told so, and the ses
   assert.equal(m.ok, false);
   assert.match(m.message, /no update/);
   assert.equal((await ctx.app.call('state')).session !== null, true, 'still connected');
+});
+
+test('more pointer moves at once than are let through: the pointer ends where the last one went, and a click comes after them', tm => {
+  tm.mock.timers.enable({ apis: ['setTimeout'] });
+  const took = [];
+  let t = 0;
+  const s = Object.assign(Object.create(Session.prototype), { state: 'ready', guest: false, now: () => t, inputDone: 0, inputEarly: new Map(), timers: new Set(),
+    inputRate: new RateLimiter({ ...INPUT_RATE, now: () => t }), pointerRate: new RateLimiter({ ...POINTER_RATE, now: () => t }),
+    stats: { inputRejected: 0, inputForwarded: 0 }, hub: { input: (_, m) => { took.push(m); return true; } } });
+  const moves = (n, o = {}) => { for (let i = 1; i <= n; i++) s._onInput(JSON.stringify({ t: 'm', x: i / 1000, y: 0.5, ...o }), 'pointer'); };
+  moves(125);
+  assert.ok(took.length <= 61);
+  t += 20; tm.mock.timers.tick(20);
+  assert.equal(took.at(-1).x, 0.125, 'the last one');
+  t += 1000; took.length = 0;
+  moves(125, { dx: 0.001, dy: 0 });
+  s._onInput(JSON.stringify({ t: 'b', b: 0, d: true, x: 0.9, y: 0.5, n: 1 }), 'input');
+  assert.deepEqual(took.slice(-2).map(m => [m.t, m.x]), [['m', 0.125], ['b', 0.9]]);
+  assert.ok(Math.abs(took.reduce((n, m) => n + (m.dx ?? 0), 0) - 0.125) < 1e-9, 'a captured mouse: all of the way');
+  took.length = 0; t += 20; tm.mock.timers.tick(20);
+  assert.deepEqual(took, [], 'once');
+  // Nothing else gets round the limit.
+  t += 1000;
+  moves(70); const before = took.length;
+  s._onInput(JSON.stringify({ t: 'txt', s: 'x' }), 'pointer');
+  assert.deepEqual([took.length, s.stats.inputRejected], [before, 1]);
+  tm.mock.timers.reset();
+});
+
+test('a viewer silent for ten seconds, or out of sight, holds nothing down; one whose relay connection just closed still does', async () => {
+  const took = [], s = Object.assign(Object.create(Session.prototype), { state: 'ready', resting: false, renews: true, pinged: true, heard: true, silent: 0, away: false, now: () => 0,
+    controlRate: { take: () => true }, clipPartRate: { take: () => true }, stats: {}, hub: { input: (_, m) => took.push(m), restChanged() {} }, media: { stop() {} }, chain: Promise.resolve(), _send() {} });
+  s._pathGone(); s._checkSilent();
+  assert.deepEqual(took, [], 'it may be back in a second');
+  s._checkSilent(); s._checkSilent();
+  assert.deepEqual(took, [{ t: 'rel' }], 'once');
+  took.length = 0;
+  s._onControl(JSON.stringify({ t: 'away', on: true }));
+  await s.chain;
+  clearTimeout(s.restTimer);
+  assert.deepEqual(took, [{ t: 'rel' }]);
 });
 
 test('input that comes twice: the first copy counts, always in order, and nothing waits for what an old path lost', () => {

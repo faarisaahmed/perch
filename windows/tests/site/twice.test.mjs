@@ -29,6 +29,36 @@ test('... only once to a computer that does not know that, and by the relay, whi
   }
 });
 
+test('by the relay, a release that went down with the old connection is said again on the new one, and only that', () => {
+  const c = linked({ pc: null, via: 'relay' }), { input } = c.channels, press = (c, d) => ({ t: 'k', c, d }), button = (b, d) => ({ t: 'b', b, d, x: 0.5, y: 0.5 });
+  c.sendInput(press('KeyA', true)); c.sendInput(press('KeyA', false));
+  for (const r of c._releases.values()) r.at -= 5000; // (long before)
+  const since = performance.now();
+  c.sendInput(button(0, true)); c.sendInput(press('ShiftLeft', true)); c.sendInput(press('KeyB', true));
+  input.readyState = 'closed'; input.sent.length = 0;
+  c.sendInput(button(0, false)); c.sendInput(press('ShiftLeft', false)); c.sendInput(press('ShiftLeft', true));
+  input.readyState = 'open';
+  c._releaseAgain(since);
+  assert.deepEqual(input.sent, [button(0, false)], 'Shift is held again, B still is');
+  c._releaseAgain(since);
+  assert.equal(input.sent.length, 2, 'again, where that one dies as well');
+  c._releaseAgain(performance.now() + 1);
+  assert.equal(input.sent.length, 2, 'not long after');
+  // Everything let go at once (the page lost the focus): each of them, but not what is pressed anew. A button where it got to.
+  const e = linked({ pc: null, via: 'relay' }), { input: lost, pointer } = e.channels, from = performance.now();
+  e.sendInput(press('KeyW', true)); e.sendInput(press('ShiftLeft', true)); e.sendInput(button(0, true));
+  e.sendPointer({ t: 'm', x: 0.7, y: 0.2 });
+  assert.equal(pointer.sent.length, 1);
+  lost.readyState = 'closed'; lost.sent.length = 0;
+  e.sendInput({ t: 'rel' }); e.sendInput(press('ShiftLeft', true)); e.sendInput(button(2, true)); e.sendInput(button(2, false));
+  lost.readyState = 'open';
+  e._releaseAgain(from);
+  assert.deepEqual(lost.sent, [press('KeyW', false), { ...button(0, false), x: 0.7, y: 0.2 }, button(2, false)]);
+  const direct = linked();
+  direct.sendInput(button(0, false));
+  assert.equal(direct._releases, undefined, 'a direct connection loses none');
+});
+
 test('the steps of signing in go twice too, numbered; once signed in, or when long, once', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const c = linked({ live: false }), { pointer } = c.channels, control = c.channels.control = channel();

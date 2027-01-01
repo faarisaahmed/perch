@@ -36,6 +36,8 @@ const WHEEL_NOTCH_PX = 100;
 // Touchpad mode: the Mac's pointer moves this many times as far as the finger, across the picture.
 const TOUCHPAD_SPEED = 1.6;
 
+const BUTTON_BITS = [1, 4, 2, 8, 16]; // PointerEvent.buttons, by PointerEvent.button
+
 export class PointerInput {
   // surface: the element that gets the events (not transformed); video: for the picture size;
   // session: {sendInput, sendPointer}; view: {get(), set(view)} for local zoom; size(): fallback picture size.
@@ -85,7 +87,8 @@ export class PointerInput {
   attach() {
     const s = this.surface;
     const on = (el, type, fn, opts) => { el.addEventListener(type, fn, opts); this.listeners.push([el, type, fn, opts]); };
-    on(s, 'pointerdown', e => this._down(e));
+    this.bits = 0; // a mouse's or pen's `buttons` at its last event
+    on(s, 'pointerdown', e => { if (e.pointerType !== 'touch') this.bits = e.buttons; this._down(e); });
     // A mouse or pen's moves as they happen (pointerrawupdate, Chrome and Edge), not lined up with the next screen
     // refresh as pointermove is: under a busy GPU (a game in another tab) refreshes come further apart, and a move
     // waited for one: 13-15 ms median, 36-69 p95 from the mouse to the Mac, against 6 and 8 with the GPU idle
@@ -93,8 +96,17 @@ export class PointerInput {
     // (pointermove then only repeats what came already; it still counts where raw updates aren't coming.)
     this.rawAt = -Infinity;
     on(s, 'pointerrawupdate', e => { if (e.pointerType === 'touch') return; this.rawAt = e.timeStamp; this._move(e); });
-    on(s, 'pointermove', e => { if (e.pointerType === 'touch' || e.timeStamp - this.rawAt > 1000) this._move(e); });
-    on(s, 'pointerup', e => this._up(e));
+    // Another button pressed or let go while one is held comes as a move that says which (`button`), not as pointerdown or
+    // pointerup: held right to aim, a left click never got there. (Only where `buttons` changed: Safari may name one still held.)
+    on(s, 'pointermove', e => {
+      if (e.pointerType !== 'touch') {
+        const bit = e.button >= 0 ? (e.buttons ^ this.bits) & BUTTON_BITS[e.button] : 0;
+        this.bits = e.buttons;
+        if (bit) { if (e.buttons & bit) this._down(e); else this._up(e); }
+      }
+      if (e.pointerType === 'touch' || e.timeStamp - this.rawAt > 1000) this._move(e);
+    });
+    on(s, 'pointerup', e => { if (e.pointerType !== 'touch') this.bits = e.buttons; this._up(e); });
     on(s, 'pointercancel', e => this._cancel(e));
     on(s, 'pointerleave', e => { if (e.pointerType !== 'touch' && !this.locked) this.onEdge(null, 0, false); });
     on(s, 'lostpointercapture', e => { if (e.pointerType !== 'touch') this._releaseButtons(e); });
@@ -194,7 +206,9 @@ export class PointerInput {
     if (this.claimDown(e)) return;
     if (!this.locked) { try { this.surface.setPointerCapture(e.pointerId); } catch {} }
     const p = this.pos(e);
-    const n = this.clicks.down(e.button, e.clientX, e.clientY, e.timeStamp);
+    // (A captured mouse's own place never changes: two clicks far apart on the Mac counted as a double one.)
+    const [w, h] = this.locked ? this.shownSize() : [];
+    const n = this.locked ? this.clicks.down(e.button, p.x * w, p.y * h, e.timeStamp) : this.clicks.down(e.button, e.clientX, e.clientY, e.timeStamp);
     this.buttons.add(e.button);
     this._flushMove();
     this.session.sendInput({ t: 'b', b: e.button, d: true, x: p.x, y: p.y, n });

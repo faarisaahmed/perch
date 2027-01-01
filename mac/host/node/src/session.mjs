@@ -24,6 +24,9 @@ const ANSWER_TIMEOUT_MS = 15000; // offer sent, no answer yet
 export const MAX_CONTROL_BYTES = 64 * 1024;
 export const MAX_INPUT_BYTES = 4096;
 const MAX_EARLY = 64; // input messages kept for one still missing (_numbered)
+const LATE_MOVE_MS = 20; // (_moveLater: five more may go by then)
+// Two moves as one: where the second went, and how far both.
+const joined = (a, b) => a?.dx === undefined || b.dx === undefined ? b : { ...b, dx: a.dx + b.dx, dy: a.dy + b.dy };
 export const MAX_CLIP_CHARS = 30000; // clipboard text, either way (the Mac app has the same limit)
 // Clipboard images go in pieces of CLIP_PART_CHARS base64 characters, each in its own control message, followed by the
 // clip-set or clip that names them. At most MAX_CLIP_IMAGE bytes (the Mac app has the same limit).
@@ -833,6 +836,7 @@ export class Session {
     this.heard = false;
     if (this.away && this.pinged) this._send({ t: 'echo' });
     const most = this.renews ? RENEW_WITHIN_MS / SILENT_EVERY_MS : this.away ? AWAY_SILENT_CHECKS : SILENT_CHECKS;
+    if (this.silent === 1) this.hub.input(this, { t: 'rel' }); // (nobody to let go of what is held down)
     if (this.silent && this.renews) this._rest();
     if (this.silent < most) return;
     this.log?.info(`nothing from the viewer for ${Math.round(most * SILENT_EVERY_MS / 1000)} s: taken as gone`);
@@ -1059,6 +1063,7 @@ export class Session {
         this.log?.info(on ? 'viewer out of sight: picture paused, sound goes on' : 'viewer back: picture resumed');
         clearTimeout(this.restTimer);
         if (on) {
+          this.hub.input(this, { t: 'rel' }); // (a button let go elsewhere isn't heard of)
           this.restTimer = setTimeout(() => {
             if (this.state !== 'ready' || !this.away) return;
             this.resting = true;
@@ -1107,16 +1112,40 @@ export class Session {
       return;
     }
     if (typeof data !== 'string' || data.length > MAX_INPUT_BYTES) { this.stats.inputRejected++; return; }
-    if (!(channel === 'pointer' ? this.pointerRate : this.inputRate).take()) { this.stats.inputRejected++; return; }
+    if (!(channel === 'pointer' ? this.pointerRate : this.inputRate).take()) {
+      if (channel !== 'pointer' || !this._moveLater(data)) this.stats.inputRejected++;
+      return;
+    }
     let msg;
     try { msg = JSON.parse(data); } catch { this.stats.inputRejected++; return; }
     if (Number.isSafeInteger(msg?.q) && msg.q > 0) this._numbered(msg, channel);
     else this._takeInput(msg, channel);
   }
 
+  // More moves at once than are let through, as after a stall: the last of them is kept, and goes as soon as there is room.
+  // Dropped, the pointer stayed where the finger had been on the way, and the next tap of a phone's touchpad landed there.
+  _moveLater(data) {
+    if (!data.startsWith('{"t":"m"')) return false;
+    let clean;
+    try { clean = validateInput(JSON.parse(data), 'pointer'); } catch {}
+    if (!clean) return false;
+    this.lateMove = joined(this.lateMove, clean);
+    this.lateTimer ??= this._timer(() => {
+      this.lateTimer = null;
+      const m = this.lateMove;
+      if (m && this.state === 'ready') this._takeInput(m, 'pointer');
+    }, LATE_MOVE_MS);
+    return true;
+  }
+
   _takeInput(msg, channel) {
-    const clean = validateInput(msg, channel);
+    let clean = validateInput(msg, channel);
     if (!clean) { this.stats.inputRejected++; return; }
+    const late = this.lateMove;
+    if (late) {
+      this.lateMove = null;
+      if (channel === 'pointer') { if (msg !== late) clean = joined(late, clean); } else this.hub.input(this, late); // (in order: before the click)
+    }
     this.lastInputAt = this.now();
     if (this.hub.input(this, clean)) this.stats.inputForwarded++;
   }

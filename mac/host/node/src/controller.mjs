@@ -596,7 +596,10 @@ export class Controller {
     // Hidden before a dropped connection or a reload: still hidden when the viewer is straight back, as they believe it is.
     if (!old && this.now() - this.hideLeftAt > HIDE_KEPT_MS) this.hideNow = null;
     this.hideFailed = false;
-    if (old && old !== session) old.end('signed-in-elsewhere');
+    if (old && old !== session) {
+      old.end('signed-in-elsewhere');
+      this.app.input({ t: 'rel' }); // (what it held down: its own release can't come any more)
+    }
     const quality = session.earlyQuality ?? (Object.hasOwn(QUALITY, this.store.settings.quality) ? this.store.settings.quality : DEFAULT_QUALITY);
     const display = this._display(old?.display);
     session.quality = quality;
@@ -767,6 +770,7 @@ export class Controller {
       // The owner's viewer left but guests are still watching: keep the picture going for them, showing exactly
       // what the owner was showing (the same display, and only the one window if one was chosen), never more.
       this.active = null;
+      this.app.input({ t: 'rel' });
       for (const g of this.guests) {
         g.display = session.display;
         g.window = session.window ?? null;

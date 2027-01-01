@@ -105,7 +105,12 @@ export class KeyboardInput {
     if (!this.enabled()) return;
     const target = e.target;
     const inSoft = target === this.softkbd;
-    if (!inSoft && target !== this.surface && target !== document.body && target !== document.documentElement) return;
+    if (!inSoft && target !== this.surface && target !== document.body && target !== document.documentElement) {
+      // Pressed on the picture, let go elsewhere (a shortcut of this page's moved the focus): the Mac hears of it, and this page too.
+      const up = e.type === 'keyup' && keyMessage(e, { map: keyMap({ swapCtrlCmd: this.swapCtrlCmd(), remap: this.remap() }), held: this.down });
+      if (up) for (const m of this.held.handle(up)) this.session.sendInput(m);
+      return;
+    }
     if (inSoft && (e.isComposing || this.composing || e.keyCode === 229)) return; // the phone keyboard's own business
     // In the text box, letters from a phone keyboard come through as text (beforeinput); a physical keyboard
     // attached to the tablet reports real key codes, so those, and the special keys, go as keys.

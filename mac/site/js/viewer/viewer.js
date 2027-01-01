@@ -189,6 +189,7 @@ export class Viewer {
     this._keepAwake();
     this._on(document, 'visibilitychange', () => { if (document.visibilityState === 'visible') this._keepAwake(); });
     this._on(document, 'visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this._releaseCmd(); // (its timer may not run any more)
       // Out of sight: the computer stops the picture (sound goes on) until the page is back (session.mjs 'away').
       if (!this.over) this.session.send({ t: 'away', on: document.visibilityState === 'hidden' });
       if (this.away.change()) this._probe();

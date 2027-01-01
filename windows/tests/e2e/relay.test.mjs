@@ -198,7 +198,8 @@ test('pairing over the relay: the PC on screen with sound, and input reaching th
     assert.equal(await page.eval(`window.__conn === window.__roost.conn && !window.__conn.closed`), true, 'the same session');
     await assertInputReachesMac(page);
   }
-  assert.equal((app.log.match(/new path after [\d.]+ s \(worker\)/g) ?? []).length, 2);
+  assert.equal((app.log.match(/new path after [\d.]+ s \(worker\)/g) ?? []).length, 2,
+    `two new paths:\n${app.log.split('\n').filter(l => /path|relay connection|heard nothing/.test(l)).slice(-16).join('\n')}`);
   const st = await app.call('state');
   assert.equal(st.session?.route, 'pair');
   assert.equal(st.session?.transport, 'relay', 'the Mac used the relay');

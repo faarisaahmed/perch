@@ -15,6 +15,8 @@ const OWN_KEYS = new Set(['Backspace', 'Enter', 'Tab', 'Escape', 'ArrowLeft', 'A
 // The text box always holds one invisible character: Android keyboards don't report Backspace in an empty box.
 const SENTINEL = ' ';
 
+const META_KEY = /^(Meta|OS)(Left|Right)$/; // ⌘ itself, whatever it stands for
+
 export class KeyboardInput {
   // shortcut(id): what a Key deck button with data-key="id" presses ({code, key, m}), or null.
   // onPasteKey(): Ctrl+V (⌘V with "⌘ is Ctrl") was pressed; true means the viewer pastes this device's clipboard on
@@ -104,7 +106,12 @@ export class KeyboardInput {
     if (!this.enabled()) return;
     const target = e.target;
     const inSoft = target === this.softkbd;
-    if (!inSoft && target !== this.surface && target !== document.body && target !== document.documentElement) return;
+    if (!inSoft && target !== this.surface && target !== document.body && target !== document.documentElement) {
+      // Pressed on the picture, let go elsewhere (a shortcut of this page's moved the focus): the PC hears of it, and this page too.
+      const up = e.type === 'keyup' && keyMessage(e, { swapCtrlCmd: this.swapCtrlCmd() });
+      if (up) for (const m of this.held.handle(up, { physicalMeta: META_KEY.test(e.code) })) this.session.sendInput(m);
+      return;
+    }
     if (inSoft && (e.isComposing || this.composing || e.keyCode === 229)) return; // the phone keyboard's own business
     // In the text box, letters from a phone keyboard come through as text (beforeinput); a physical keyboard
     // attached to the tablet reports real key codes, so those, and the special keys, go as keys.
@@ -133,7 +140,7 @@ export class KeyboardInput {
       return;
     }
     if (this.sticky && !msg.d && !isModifier(msg.c)) return; // its press already went out with the sticky keys
-    const physicalMeta = /^(Meta|OS)(Left|Right)$/.test(e.code);
+    const physicalMeta = META_KEY.test(e.code);
     for (const m of this.held.handle(msg, { physicalMeta })) this.session.sendInput(m);
   }
 
