@@ -2462,6 +2462,36 @@ test('bitrate: where the link ran out is remembered through two minutes of readi
   }
 });
 
+test('bitrate: a limit long forgotten is not climbed past while little is sent, but is in use, and up to what the link has carried', () => {
+  const run = (carried, later) => {
+    let t = 1000, sent = carried;
+    const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent, deliveredKbps: () => sent });
+    const clean = n => { for (let i = 0; i < n; i++) { t += 1000; b.onReport({ fractionLost: 0, rtt: 0.05 }); } };
+    clean(5);
+    b._cut(t, 1700, 'packets queueing 150 ms', 0);
+    b.ceiling = 2000; b.ceilingFor = 10000; // (a weak one: forgotten after ten seconds)
+    sent = 42;
+    clean(60);
+    const read = b.target;
+    sent = later;
+    if (later > 42) b.sentKbps = () => b.target;
+    clean(20);
+    return [read, b.target];
+  };
+  const [read, used] = run(1500, 2000);
+  assert.ok(read <= 2000, `read for a minute: ${read}`);
+  assert.ok(used > 3000, `in use: ${used}`);
+  assert.ok(run(4500, 42)[0] >= 4000, `a link that had carried 4500: ${run(4500, 42)[0]}`);
+  // A cut taken back (_judgeNoise: the round trips were late whatever was sent) leaves no limit, but where it was cut from.
+  let t = 1000;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => 92 });
+  b.target = 3245;
+  b._cut(t, 2305, 'packets queueing 62 ms', 0);
+  b.ceiling = 0; b.ceilingAt = -Infinity; b.trying = true;
+  for (let i = 0; i < 30; i++) { t += 1000; b.onReport({ fractionLost: 0, rtt: 0.05 }); }
+  assert.ok(b.target > 2305 && b.target <= 3245, `back to where it was, and no further: ${b.target}`);
+});
+
 test('bitrate: a limit remembered from last time isn\'t climbed past while somebody reads, and one measured as the screen moves takes its place', () => {
   let t = 1000, sent = 300;
   const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent });

@@ -1140,6 +1140,14 @@ export class BitrateController {
     else if (this._pastEarly(t) && this.target < this.ceiling * EARLY_OVER) {
       next = Math.min(next, Math.max(this.target * EARLY_STEP, this.ceiling * 0.85));
     }
+    // Nor past one that is no longer remembered while little is sent, unless this link has carried more; nor past where it was cut
+    // from, if that was taken back: 35 to 90 kbit/s say nothing. In ten minutes of real type on links of 4 and 1.5 Mbit/s, three
+    // of the four longest times the picture stood still (2.4, 2.7 and 4.8 s) were the flick after such a climb: 1066 to 2604 on
+    // the 1.5 (1 January 2027). In use, it is climbed past as ever.
+    else if ((this.ceiling > 0 ? !this.ceilingWifi : this.lastDecrease > 0) && (!this.usedFrom || t - this.usedFrom < IN_USE_MS)) {
+      const most = Math.max(this.ceiling, this._bestCarried(t), this.ceiling > 0 && !this.ceilingGuessed ? 0 : this.cutFrom);
+      next = Math.min(next, Math.max(this.target, most));
+    }
     if (this.unsure) next = Math.min(next, Math.max(this.target, this.ceiling * UNSURE_OVER));
     // The browser's estimate is a ceiling only while we are really using the link and something backs it up (onRemb).
     if (this.remb && t - this.rembAt < 5000 && !quiet && this._hinted(t)) next = Math.min(next, Math.max(this.target, this.remb));
