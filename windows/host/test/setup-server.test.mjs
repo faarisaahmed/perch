@@ -426,7 +426,9 @@ test('live updates: a snapshot now, one per change, keep-alives, and cleanup', a
       // Three changes in a row arrive as one update; a no-op change sends nothing.
       setTimeout(() => { mock.setPermissions({ screen: true }); mock.setPermissions({ accessibility: true }); mock.changed(); }, 20);
     }
-    return states.length >= 2 && evs.filter(e => e.comment).length >= 2;
+    const comments = evs.filter(e => e.comment).length;
+    if (states.length === 2 && evs.done2 === undefined) { evs.done2 = comments; mock.changed(); } // (nor does one by itself, later)
+    return states.length >= 2 && comments >= evs.done2 + 2;
   });
   assert.equal(events.status, 200);
   assert.match(events.headers['content-type'], /^text\/event-stream/);
@@ -435,6 +437,7 @@ test('live updates: a snapshot now, one per change, keep-alives, and cleanup', a
   assert.equal(states.length, 2);
   assert.deepEqual(states[0].data.permissions, { screen: false, accessibility: false });
   assert.deepEqual(states[1].data.permissions, { screen: true, accessibility: true });
+  assert.ok(states[1].data.rev > states[0].data.rev, 'numbered, for a page that gets them out of order');
   assert.ok(events.some(e => e.retry === 2000));
   // The browser going away unsubscribes.
   for (let i = 0; i < 50 && mock.listenerCount > 0; i++) await new Promise(r => setTimeout(r, 20));

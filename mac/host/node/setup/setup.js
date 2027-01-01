@@ -59,6 +59,8 @@ const parts = [tabs, header, restart, permissions, totp, pairing, devices, backu
 
 function apply(next) {
   if (!next || typeof next !== 'object' || gone) return;
+  // Snapshots can arrive out of order (an action's answer after a newer live update): never go back in time.
+  if (typeof next.rev === 'number' && typeof state?.rev === 'number' && next.rev < state.rev) return;
   state = next;
   for (const part of parts) {
     try { part.render(next); } catch (e) { console.error('Setup: render failed', e); }

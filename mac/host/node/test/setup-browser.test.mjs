@@ -664,6 +664,29 @@ test('Setup page: every step in a real browser', { skip: !existsSync(CHROME) && 
     assert.match(await text(page, '#loginItemHint'), /Login Items/);
     mock.setLoginItem({ on: true, status: 'enabled' });
     await waitFor(page, `document.getElementById('loginItemHint').hidden`);
+
+    // An answer that reaches the page after a newer live update doesn't take the page back to before it.
+    await evaluate(page, `(() => {
+      const real = window.fetch;
+      window.fetch = async (path, o) => {
+        const res = await real(path, o);
+        if (path !== '/api/updateSettings') return res;
+        window.fetch = real;
+        window.heldAnswer = true;
+        await new Promise((r) => { window.letAnswerGo = r; });
+        return res;
+      };
+    })()`);
+    await click(page, '#setKeepAwake');
+    await waitFor(page, `window.heldAnswer === true`);
+    mock.setLoginItem({ on: false, status: 'requires-approval' });
+    await waitFor(page, `!document.getElementById('loginItemHint').hidden`);
+    await evaluate(page, `window.letAnswerGo()`);
+    await waitFor(page, `/Saved/.test(document.getElementById('setKeepAwake').closest('.card').querySelector('.saved').textContent)`);
+    assert.match(await text(page, '#loginItemHint'), /Login Items/, 'still what the newer update said');
+    await click(page, '#setKeepAwake');
+    mock.setLoginItem({ on: true, status: 'enabled' });
+    await waitFor(page, `document.getElementById('loginItemHint').hidden`);
   });
 
   await t.test('current session and Disconnect', async () => {

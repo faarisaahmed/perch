@@ -168,8 +168,12 @@ fresh one.</p>
 
   // --- the controller, safely ---
 
+  // Every snapshot carries a number that only goes up, in the order the snapshots were taken: an action's answer can
+  // reach the page after a newer live update, and the page keeps whichever is newer (setup/setup.js, apply).
+  let rev = 0;
   async function currentState() {
-    return await controller.state();
+    const s = await controller.state();
+    return s && typeof s === 'object' ? { ...s, rev: ++rev } : s;
   }
 
   async function stateOrNull() {
@@ -269,11 +273,11 @@ fresh one.</p>
     const push = async () => {
       timer = null;
       if (closed) return;
-      let json;
-      try { json = JSON.stringify(await currentState()); } catch (e) { error(`state() failed: ${e?.stack || e}`); return; }
-      if (closed || json === last) return;
+      let s, json;
+      try { s = await currentState(); json = JSON.stringify({ ...s, rev: 0 }); } catch (e) { error(`state() failed: ${e?.stack || e}`); return; }
+      if (closed || json === last) return; // (the same but for its number: nothing to tell)
       last = json;
-      res.write(`event: state\ndata: ${json}\n\n`);
+      res.write(`event: state\ndata: ${JSON.stringify(s)}\n\n`);
     };
     // Several changes in a row (a pairing finishing, say) become one update.
     const schedule = () => { if (!timer && !closed) timer = setTimeout(push, COALESCE_MS); };
