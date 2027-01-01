@@ -2184,7 +2184,12 @@ export class MediaSender {
         return;
       }
       q.began ||= f.sentFrom;
-      q.out.set(-++q.n, { from: f.sentFrom, bytes: f.bytes, sentAt: t, pace: this.pacer.whole(f) ? this.pacer._bytesPerMs(f) * 8 : 0 });
+      // (All that went out since the picture asked behind before this one: the small ones between are in the time it takes, too. Without
+      // them the start of a scroll, 10.7 kB in 377 ms, had a link of 1000 kbit/s read as 226 in the middle of a session: read as 121 to 593
+      // in 6 of 14 sessions of a minute. Both ways on the same pictures: 5 of 21 readings differ, each nearer with them. 1 January 2027.)
+      const bytes = q.upto === undefined ? f.bytes : Math.max(f.bytes, this.sentBytes - q.upto);
+      q.upto = this.sentBytes;
+      q.out.set(-++q.n, { from: f.sentFrom, bytes, sentAt: t, pace: this.pacer.whole(f) ? this.pacer._bytesPerMs(f) * 8 : 0 });
       this.echo(-q.n);
       return;
     }

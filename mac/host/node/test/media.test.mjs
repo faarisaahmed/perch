@@ -2405,8 +2405,8 @@ test('a first session on a slow link: its first pictures say how fast it is, wit
 
 // Reading for a while (small pictures, clean reports), then the screen moves: big pictures over a link of `rate`.
 // `held`: this echo comes so many ms late. `further`: every one does, as the way there has just become longer.
-// `best`: what it carried, `ago` ms before.
-function thenMoves({ rate, cut = false, best = 0, ago = 1000, before = 400, held = {}, further = 0 }) {
+// `best`: what it carried, `ago` ms before. `small`: so many small pictures (2 kB) between two big ones, as a page of text scrolled has.
+function thenMoves({ rate, cut = false, best = 0, ago = 1000, before = 400, held = {}, further = 0, small = 0 }) {
   let t = 1000, free = 0;
   const backs = [], video = fakeSender(1111);
   const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: n => backs.push({ n, at: Math.max(free, t) + 40 + further + (held[n] ?? 0) }) });
@@ -2418,7 +2418,11 @@ function thenMoves({ rate, cut = false, best = 0, ago = 1000, before = 400, held
   Object.assign(m.afresh, { best, bestAt: t - ago });
   let cutAt = 0, first = 0;
   for (let ms = 1; ms <= 800; ms++, t++) {
-    if (ms % 17 === 0) { const from = t; free = Math.max(free, t) + 12000 * 8 / rate; m._measure({ bytes: 12000, sentFrom: from }); if (ms > 200) m.sentKbps = () => 4000; }
+    if (ms % 17 === 0) {
+      const bytes = ms / 17 % (small + 1) ? 2000 : 12000;
+      free = Math.max(free, t) + bytes * 8 / rate; m.sentBytes += bytes; m._measure({ bytes, sentFrom: t });
+      if (ms > 200) m.sentKbps = () => 4000;
+    }
     for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
     if (!cutAt && m.bitrate.target < 6000) { cutAt = ms; first = m.bitrate.target; }
   }
@@ -2438,6 +2442,13 @@ test('somebody reads, then scrolls: the first pictures of that say how fast a li
   assert.ok(later.cutAt > 0 && later.cutAt < 400 && later.target < 3000, `but after a quiet spell it is: ${JSON.stringify(later)}`);
   assert.equal(thenMoves({ rate: 50000, best: 5000, ago: 6000 }).target, 6000, 'and a fast one is left alone then too');
   assert.equal(thenMoves({ rate: 3000, before: 2500 }).cutAt, 0, 'nor while the screen has been moving: _watchEcho sees to that');
+});
+
+test('... and the small pictures between the big ones count: they are in the time it took', () => {
+  for (const rate of [1000, 1500]) for (const small of [2, 5]) {
+    const r = thenMoves({ rate, small });
+    assert.ok(r.cutAt > 0 && r.first > rate * 0.65 && r.target < rate * 0.95, `${rate}, ${small} between: ${JSON.stringify(r)}`);
+  }
 });
 
 test('... and the picture started again for it goes out once: the echoes late from before it are no news', () => {
