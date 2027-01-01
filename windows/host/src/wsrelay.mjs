@@ -51,6 +51,7 @@ const SPELL_MS = 3000, SPELL_MOST_MS = 60000, SPELL_ANSWER_MS = 3000; // see _tr
 const TRY_BYTES = 24000, TRY_FOR_MS = 240; // so much at most, and no more than the bitrate as it is takes in this long
 const SPELL_ECHO = 4_000_000;
 const WHOLE_MOST_MS = 1500;           // the most time a whole picture is given (_behindMs)
+const LITTLE = 0.25;                  // see _littleAfter
 const DRAIN_MS = 1000, DRAIN_EVEN = 0.6; // see _judgeDrain
 const UNEVEN = 1.6;                   // see _judgeFirst
 const PROVEN_FOR_MS = 10000;         // how long a picture that got through fast speaks for the link (provenSince)
@@ -532,7 +533,7 @@ export class WsMediaSender {
     this.ackedBytes = 0;
     this.acks = false;      // this viewer acks
     this.firstFull = false; // as much went out before the first ack as may (_beforeFirstAck), and isn't all acked yet
-    this.whole = { sent: Infinity, by: 0 }; // the last whole picture sent, and when it should be through (_behindMs)
+    this.whole = { sent: Infinity, by: 0, all: 0, spare: 0 }; // the last whole picture sent, and when it should be through (_behindMs, _littleAfter)
     this.drain = null;      // [time, bytes] of the acks since frames were first held back, until one goes out again (_judgeDrain)
     this.spell = { at: -Infinity, wait: SPELL_MS, rose: false, n: 0, run: null }; // see _trySpell
     this.firsts = null;     // the first acks, until they have said how fast the link is or FIRST_MS is over
@@ -611,6 +612,15 @@ export class WsMediaSender {
     return t - (at >= sent ? Math.max(at, by) : at) - this._minRtt() - ACK_GAP_MS;
   }
 
+  // A whole picture is on its way, this frame and all that came after it are little next to it, and it has not had the time yet that
+  // it takes with everything ahead of it. Held back for being late, as what was sent before the whole one was, a frame of 200 bytes cost another
+  // whole one of 62 kB behind the first, which then was the late one: 12 of them in 6 s on a still page at 700 kbit/s, 1 to 3
+  // pictures a second (1 January 2027). (With the screen moving they are large, and holding them back lets the queue drain.)
+  _littleAfter(t, bytes) {
+    const w = this.whole;
+    return this.inflight.length > 0 && this.inflight[0][1] <= w.sent && bytes <= w.spare && t - w.all - this._minRtt() - ACK_GAP_MS <= MAX_BEHIND_MS;
+  }
+
   // A viewer that acks (every one that takes sound inside video does: they came later), none acked yet, and this frame
   // would put more than FIRST_ACK_BYTES out beyond the first one.
   _beforeFirstAck(bytes) {
@@ -635,7 +645,7 @@ export class WsMediaSender {
     if (!this.enabled) return;
     this.totals.encoded++; // sent or not: see Session._seen
     const t = this.now();
-    if (this.peer.bufferedAmount > this._maxQueued || this._behindMs(t) > MAX_BEHIND_MS || this._beforeFirstAck(data.length)) {
+    if (this.peer.bufferedAmount > this._maxQueued || (this._behindMs(t) > MAX_BEHIND_MS && !this._littleAfter(t, data.length)) || this._beforeFirstAck(data.length)) {
       // The link can't keep up: drop this frame, and start again from a keyframe once the queue has drained. Not
       // before: a keyframe asked for now is dropped too, and the next one waits out KEYFRAME_MIN_GAP_MS (on a
       // 1 Mbit/s relay the picture stayed frozen for a second or more after catching up, every time).
@@ -660,7 +670,9 @@ export class WsMediaSender {
     const bytes = data.length;
     this.peer._send(T.VIDEO, videoPayload({ keyframe, ptsUs, data, audio }));
     this.inflight.push([ptsUs, t, bytes]);
-    if (keyframe) this.whole = { sent: t, by: t + Math.min(WHOLE_MOST_MS, bytes * 8 / this.bitrate.target) };
+    const takes = n => t + Math.min(WHOLE_MOST_MS, n * 8 / this.bitrate.target);
+    if (keyframe) this.whole = { sent: t, by: takes(bytes), all: takes(this.inflight.reduce((n, f) => n + f[2], 0)), spare: bytes * LITTLE };
+    else this.whole.spare -= bytes;
     if (this.inflight.length > 600) this.inflight.shift(); // a viewer that stopped acking
     this.window.sent++;
     this.counters.bytes += bytes;

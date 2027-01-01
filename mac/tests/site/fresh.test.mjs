@@ -1,7 +1,7 @@
 // A page left open takes up a newer version of the site while nothing is going on (js/ui/fresh.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Fresh, reopened, buildOf, LOOK_EVERY_MS } from '../../site/js/ui/fresh.js';
+import { Fresh, keepTrying, reopened, buildOf, LOOK_EVERY_MS } from '../../site/js/ui/fresh.js';
 
 const html = b => `<!doctype html><meta name="perch-build" content="${b}">`;
 function setUp(over = {}) {
@@ -64,4 +64,16 @@ test('nowhere to remember it (some frames): never', async () => {
   const { f, s } = setUp({ store: null });
   s.there = 'bbbb'; s.t = LOOK_EVERY_MS;
   assert.equal(await f.look(), false);
+});
+
+test('a part of the page that does not load is asked for again, for about five seconds', async () => {
+  const waited = [], wait = async ms => { waited.push(ms); };
+  let n = 0;
+  assert.equal(await keepTrying(async () => { if (++n < 3) throw new Error('dropped'); return 'viewer'; }, { wait }), 'viewer');
+  assert.equal(n, 3);
+  assert.equal(waited.length, 2);
+  n = 0; waited.length = 0;
+  await assert.rejects(keepTrying(async () => { n++; throw new Error('no network'); }, { wait }), /no network/);
+  assert.equal(n, 5);
+  assert.ok(waited.reduce((a, b) => a + b) > 4000);
 });

@@ -43,3 +43,12 @@ export function reopened(store = tabStorage()) {
   try { store.setItem(KEY, JSON.stringify({ build })); } catch { return null; }
   return screen;
 }
+
+// A part of the page fetched later (`load`, an import): a connection that drops it once mustn't end a sign-in that otherwise works.
+// Browsers ask again when told to (Chrome 159 and WebKit, January 2027).
+export async function keepTrying(load, { waits = [300, 700, 1500, 3000], wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  for (const ms of waits) {
+    try { return await load(); } catch { await wait(ms); }
+  }
+  return load();
+}

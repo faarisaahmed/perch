@@ -1079,7 +1079,7 @@ test('the relay on a crawling link: what waits behind a whole picture is not lat
   }
 });
 
-test('the relay sending a whole page of text: what follows it waits its turn, and is not held back for another one', () => {
+for (const ahead of [0, 500]) test(`the relay sending a whole page of text${ahead ? ' behind half a second of other pictures' : ''}: what follows it waits its turn, and is not held back for another one`, () => {
   let t = 1000, free = 0;
   const acks = [];
   const media = new WsMediaSender({ peer: { av: true, bufferedAmount: 0, _send: () => {} }, now: () => t });
@@ -1093,7 +1093,8 @@ test('the relay sending a whole page of text: what follows it waits its turn, an
     t = 1000 + ms;
     while (acks.length && acks[0].at <= t) media.onAck(acks.shift().pts, 0);
     if (ms % 33) continue;
-    const page = ms === 33 * 91, bytes = page ? Math.round(kbps * 700 / 8) : 500, before = media.totals.videoFrames;
+    const page = ms === 33 * 91, first = ms >= 33 * 88 && ms < 33 * 91; // (three pictures of a scroll before it)
+    const bytes = page ? Math.round(kbps * 700 / 8) : first && ahead ? Math.round(kbps * ahead / 3 / 8) : 500, before = media.totals.videoFrames;
     media.pushVideo({ keyframe: ms === 0 || page, ptsUs: ms * 1000 + 1, data: new Uint8Array(bytes) });
     if (media.totals.videoFrames > before) { free = Math.max(free, t) + bytes * 8 / kbps; acks.push({ at: free + 60, pts: ms * 1000 + 1 }); }
   }

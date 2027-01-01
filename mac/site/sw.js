@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '18bcdbf4894c24c5',
+    'version': 'cafa3f7b33c55bcb',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -23,7 +23,7 @@ const PAGES = {
       'img/touch-v5-152.png': '217991f253ad4310',
       'img/touch-v5-120.png': '90b5318f37b8dae4',
       'js/connect.js': 'b53b04c02fef0253',
-      'js/ui/app.js': '89ea7b1665703555',
+      'js/ui/app.js': '3dc7c8a7d0aeacd6',
       'js/ui/env.js': '37da3d0532bac448',
       'js/ui/macs.js': '5ff595a68454730b',
       'js/ui/prefs.js': 'ccc5779a07b4d28e',
@@ -41,7 +41,7 @@ const PAGES = {
       'js/shared/bytes.js': 'f0ce629981fbdbde',
       'js/shared/rendezvous.js': 'bc3ce8836000653b',
       'js/shared/wsrelay.js': '4b5a60bcc0971cab',
-      'js/ui/fresh.js': 'fb81cd7dcd180bd1',
+      'js/ui/fresh.js': '0bee8dc1ee6b99d2',
       'js/ui/warm.js': '1221a28bc4400d9c',
       'js/ui/decoderwarm.js': '93b6ee5c2433ad72',
       'js/shared/cipher.js': 'fd8d8723d7950af1',
@@ -91,13 +91,13 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '9e7bc5ba35362624',
+    'version': '4266255293e87eaf',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
       'windows/img/apple-touch-icon.png': '0b462695cbc92f58',
       'windows/js/connect.js': '6eb45117cf16950d',
-      'windows/js/ui/app.js': '116ec4f44385edc5',
+      'windows/js/ui/app.js': 'dfea6ec3322a92a8',
       'windows/js/ui/env.js': 'e7a45207aba6d25e',
       'windows/js/ui/macs.js': '3ab1ed88509ae0f0',
       'windows/js/ui/prefs.js': '747ceada83286471',
@@ -115,7 +115,7 @@ const PAGES = {
       'windows/js/shared/bytes.js': 'f0ce629981fbdbde',
       'windows/js/shared/rendezvous.js': 'bc3ce8836000653b',
       'windows/js/shared/wsrelay.js': '4b5a60bcc0971cab',
-      'windows/js/ui/fresh.js': 'fb81cd7dcd180bd1',
+      'windows/js/ui/fresh.js': '0bee8dc1ee6b99d2',
       'windows/js/ui/warm.js': '1221a28bc4400d9c',
       'windows/js/ui/decoderwarm.js': '93b6ee5c2433ad72',
       'windows/js/shared/ember.js': 'c90f2286f3e05cfe',

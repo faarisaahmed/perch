@@ -432,6 +432,19 @@ test('nothing comes in any more: noticed in about 3 s, and a new path as soon as
   await app.call('guestStop');
 });
 
+test('the viewer\u2019s script does not load at first: asked for again, and the picture comes', async () => {
+  const { link } = await app.call('guestStart', 30);
+  const page = await openPage(stack, 'about:blank', { name: 'script-late' });
+  await page.send('Network.enable');
+  await page.send('Network.setBlockedURLs', { urls: ['*/viewer/viewer.js'] });
+  await page.goto(link.replace('connect.html#', `connect.html?${testParams()}#`));
+  await sleep(1500);
+  await page.send('Network.setBlockedURLs', { urls: [] });
+  await assertPlaying(page);
+  await app.call('guestStop');
+  await page.waitFor(`!document.getElementById('ended').hidden`, { what: 'the ended card' });
+});
+
 test('a guest link: the page watches with no sign-in, shows it is view only, and can control nothing', async () => {
   const { link } = await app.call('guestStart', 30);
   assert.match(link, /connect\.html#guest=[A-Za-z0-9_-]+$/);
