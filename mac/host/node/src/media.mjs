@@ -381,10 +381,17 @@ export class BitrateController {
 
   // A new quality preset. What has been learned about the link carries over: switching to Sharp on a link that just
   // ran out at 4 Mbit/s starts a little below that, not at 10 Mbit/s only to be cut straight back down.
-  setPreset(preset) {
+  // `asks`: the link is asked at once whether it carries more (MediaSender.setQuality).
+  setPreset(preset, asks = false) {
     const t = this.now();
+    const had = this.preset?.kbps ?? 0;
     this.preset = preset;
     let start = this._knowsCeiling(t) ? Math.min(preset.kbps, this.ceiling * 0.85) : preset.kbps;
+    // Cut before: no faster than it is now, whatever is remembered of why. A limit read off the first pictures is forgotten after a while in
+    // use, and Sharp chosen then took a link of 0.4 Mbit/s from 358 to 10000: 11.8 s with no picture (mini-sharp.sh, 1 January 2027).
+    // (`cutBefore`: or that was so at the last change, and it has been well under what was asked for since.)
+    this.cutBefore = asks && (this.lastDecrease > 0 || (this.cutBefore && this.target < had * 0.5));
+    if (this.cutBefore) start = Math.min(start, this.target);
     // A preset chosen in the first moments (the viewer's own saved choice) still starts no faster than the link was.
     if (this.startHint && t - this.bornAt < HINT_FOR_MS) start = Math.min(start, this.startHint);
     // A cautious start (the relay's 3 Mbit/s) says nothing about the link: above it is climbed as rampUp climbs, a
@@ -2582,13 +2589,13 @@ export class MediaSender {
 
   setQuality(name) {
     if (!QUALITY[name]) return;
-    const b = this.bitrate, cut = b.lastDecrease > 0;
+    const b = this.bitrate;
     this.quality = name;
-    b.setPreset(QUALITY[name]);
+    b.setPreset(QUALITY[name], !!this.echo && this.enabled);
     // (Cut before, and well under what this one asks for: is the link still that slow? Asked now, ahead of the whole picture that comes with
     // it, and again later: setPreset forgets the cut, and with it that there is anything to try again. Sharp chosen 2 s after a weak spell was
     // over stood still for more than 5 s in 10 of 20 sessions, in none with this: host.log and mini-sharp.sh, 1 January 2027.)
-    if (cut && this.echo && this.enabled && b.target < b.preset.kbps * AFRESH_UNDER) {
+    if (b.cutBefore && b.target < b.preset.kbps * AFRESH_UNDER) {
       Object.assign(this.afresh, { poorAt: this.now(), wait: AFRESH_MS });
       this._burst(false, b.preset.kbps, true);
     }

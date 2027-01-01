@@ -2864,6 +2864,19 @@ test('a better quality chosen after a cut: the link is tried at once, ahead of i
   assert.deepEqual(afterWeakSpell({ rate: 20_000, busy: 0.3, secs: 10, cuts: [[2100, 0, m => m.setQuality('sharp')]] }).bursts, []);
 });
 
+test('another quality chosen after a cut whose limit is no longer remembered: no faster than it was going', () => {
+  let t = 1_000_000;
+  const b = new BitrateController({ preset: QUALITY.balanced, now: () => t });
+  t += 1000;
+  b._cut(t, 360, 'the first pictures');
+  Object.assign(b, { ceiling: 0, ceilingAt: 0 });
+  t += 20_000;
+  for (const q of ['sharp', 'balanced', 'sharp']) { b.setPreset(QUALITY[q], true); assert.equal(b.target, 360, q); }
+  const fast = new BitrateController({ preset: QUALITY.balanced, now: () => t });
+  fast.setPreset(QUALITY.sharp, true);
+  assert.equal(fast.target, QUALITY.sharp.kbps, 'never cut: all of it');
+});
+
 test('held under a limit that two hiccups made look like the link: looked at again after 20 s, and a link that is that slow left alone', () => {
   const twice = [[100, 0, m => {
     const b = m.bitrate, t = m.now();

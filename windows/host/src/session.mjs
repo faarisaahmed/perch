@@ -102,6 +102,7 @@ export class Session {
     this.governor = new ResolutionGovernor();
     this.qpLift = 0;            // how far Sharp's detail cap has given way to a slow link (see QP_MIN_FPS)
     this.qpLiftFor = null;
+    this.qpUntried = false;     // ... before any picture of its own was too much for the link (_fitSharp)
     this.fpsGovernor = new FpsGovernor();
     this.lastSample = null;     // the last status period's measured send rate and frame rate
     this.endReason = null;
@@ -626,15 +627,33 @@ export class Session {
   // See QP_MIN_FPS. True when the cap moved.
   _adjustQp(sample) {
     const base = this._preset().maxQp;
-    if (this.qpLiftFor !== this.quality) { this.qpLiftFor = this.quality; this.qpLift = 0; }
+    if (this.qpLiftFor !== this.quality) { this.qpLiftFor = this.quality; this.qpLift = 0; this.qpUntried = false; }
     if (!base || !sample || !(sample.target > 0)) return false;
     const before = this.qpLift;
     const full = sample.kbps >= 0.7 * sample.target;
     if (full && sample.fps < QP_MIN_FPS && base + this.qpLift < QP_NONE) this.qpLift = Math.min(QP_NONE - base, this.qpLift + QP_UP);
-    else if (sample.fps >= QP_BACK_FPS && this.qpLift > 0 && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = Math.max(0, this.qpLift - QP_DOWN);
+    // (Left off only because the link was slow, and it isn't: all of it at once. In steps, a link of 30 Mbit/s had it after 14 s.)
+    else if (this.qpUntried && this.qpLift > 0 && this._carriesFull() && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = 0;
+    else if (sample.fps >= QP_BACK_FPS && this.qpLift > 0 && this._carriesFull() && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = Math.max(0, this.qpLift - QP_DOWN);
     if (this.qpLift === before) return false;
+    this.qpUntried = false;
     this.log?.info(`detail cap ${this.captureMaxQp() ? `QP ${this.captureMaxQp()}` : 'off'} (${sample.fps} frames a second at ${sample.kbps} kbit/s of ${sample.target})`);
     return true;
+  }
+
+  // Whether the link, as far as it is known, carries this preset's full size at all.
+  _carriesFull() { return !(this.media?.bitrate.target < this.governor.need(this.wantedEdge())); }
+
+  // Sharp chosen on a link known to be too slow for it: no cap, and the size that fits, at once. Its first whole picture at full size and
+  // detail took 3.7 s at 539 kbit/s, and the cap then gave way a step every two seconds.
+  _fitSharp() {
+    const p = this._preset();
+    if (this.guest || !p.holdSize || !p.maxQp || this._carriesFull()) return;
+    this.qpLiftFor = this.quality;
+    this.qpLift = QP_NONE - p.maxQp;
+    this.qpUntried = true;
+    this.governor.fitNow(this.media.bitrate.target, this.wantedEdge());
+    this.log?.info(`detail cap off, at most ${this.captureEdge()} wide (the link carries ${this.media.bitrate.target} kbit/s)`);
   }
 
   _preset() { return QUALITY[this.quality] ?? QUALITY.balanced; }
@@ -887,6 +906,7 @@ export class Session {
         this.media.setQuality(msg.preset);
         this.governor.reset();
         this._presetRates();
+        this._fitSharp();
         this.hub.captureChanged(this);
         return;
       case 'hide':

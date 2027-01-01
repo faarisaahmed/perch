@@ -1512,7 +1512,7 @@ test('Sharp keeps its picture size on a slow link; the other presets step down',
 // A stand-in for a session with the picture-sizing methods only.
 function standIn(quality) {
   const s = { quality, viewEdge: null, governor: new ResolutionGovernor(), qpLift: 0, qpLiftFor: null };
-  for (const name of ['wantedEdge', 'captureEdge', 'captureMaxQp', '_preset', '_holdsSize', '_adjustQp']) s[name] = Session.prototype[name].bind(s);
+  for (const name of ['wantedEdge', 'captureEdge', 'captureMaxQp', '_preset', '_holdsSize', '_adjustQp', '_carriesFull', '_fitSharp']) s[name] = Session.prototype[name].bind(s);
   return s;
 }
 
@@ -1543,6 +1543,31 @@ test('Sharp on a link too slow for its detail: the cap gives way, then the size;
   const b = standIn('balanced');
   assert.equal(b._adjustQp({ fps: 2, kbps: 950, target: 1000 }), false);
   assert.equal(b.captureMaxQp(), undefined);
+});
+
+test('Sharp chosen on a link known to be too slow for it: no cap and the size that fits, at once, and all of it back once the link carries it', () => {
+  const at = kbps => { const s = standIn('sharp'); s.viewEdge = 1280; s.media = { bitrate: { target: kbps } }; s._fitSharp(); return s; };
+  const s = at(540);
+  assert.deepEqual([s.captureEdge(), s.captureMaxQp()], [960, undefined]);
+  // Small pictures flow: that is no reason for the full size and detail.
+  for (let i = 0; i < 5; i++) s._adjustQp({ fps: 30, kbps: 400, target: 540 });
+  assert.deepEqual([s.captureEdge(), s.captureMaxQp()], [960, undefined]);
+  // The link is well again, the size first: the detail with it, not a step every two seconds.
+  s.media.bitrate.target = 6000;
+  s._adjustQp({ fps: 30, kbps: 400, target: 6000 });
+  assert.equal(s.captureMaxQp(), undefined, 'not before the size');
+  s.governor.cap = null;
+  assert.equal(s._adjustQp({ fps: 12, kbps: 400, target: 6000 }), true);
+  assert.deepEqual([s.captureEdge(), s.captureMaxQp()], [1280, 30]);
+  // Too much for it after all: a step at a time from there, both ways.
+  s._adjustQp({ fps: 3, kbps: 5900, target: 6000 });
+  s._adjustQp({ fps: 3, kbps: 5900, target: 6000 });
+  s._adjustQp({ fps: 30, kbps: 900, target: 6000 });
+  assert.equal(s.captureMaxQp(), 41);
+  // Fast enough, or Balanced: as ever.
+  assert.deepEqual([at(6000).captureEdge(), at(6000).captureMaxQp()], [1280, 30]);
+  const b = standIn('balanced'); b.media = { bitrate: { target: 540 } }; b._fitSharp();
+  assert.equal(b.governor.cap, null);
 });
 
 test('what the viewer showed goes in the log as one line, at most every 10 s, and nonsense is left out', async () => {
