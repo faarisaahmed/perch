@@ -2554,6 +2554,29 @@ test('bitrate: a limit long forgotten is not climbed past while little is sent, 
   assert.ok(b.target > 2305 && b.target <= 3245, `back to where it was, and no further: ${b.target}`);
 });
 
+test('bitrate: a cut taken back soon after the first reading does not let reading climb to where the session started', () => {
+  let t = 1000, sent = 1600, rtt = 0.05;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent, receivedKbps: () => sent });
+  const reports = n => { for (let i = 0; i < n; i++) { t += 1000; b.onReport({ fractionLost: 0, rtt }); } };
+  reports(1);
+  assert.ok(b.noteMeasured(2000), 'the first pictures: 2 Mbit/s');
+  reports(2);
+  rtt = 0.25; // late, and it stays so with little being sent
+  for (let i = 0; i < 20 && !b.cutTrial; i++) reports(1);
+  const from = b.cutTrial.target;
+  assert.ok(from < 2000 && b.target < from, `cut from ${from}`);
+  sent = 70;
+  for (let i = 0; i < 12 && !/not a queue/.test(b.why); i++) reports(1);
+  assert.match(b.why, /not a queue/);
+  rtt = 0.05;
+  reports(40);
+  assert.ok(b.target <= from, `read for 40 s: ${b.target}, cut from ${from}`);
+  sent = 1900;
+  b.sentKbps = b.receivedKbps = () => b.target;
+  reports(30);
+  assert.ok(b.target > from * 1.5, `in use it is climbed past: ${b.target}`);
+});
+
 test('bitrate: a limit remembered from last time isn\'t climbed past while somebody reads, and one measured as the screen moves takes its place', () => {
   let t = 1000, sent = 300;
   const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent });

@@ -923,6 +923,10 @@ export class BitrateController {
     this.noiseAt = t;
     this.ceiling = 0;
     this.ceilingAt = this.fullAt = this.quietCutAt = -Infinity;
+    // (Where that cut began, not the start's 6000 that the first reading cut from seconds before: with nothing else known now, it is how
+    // far reading may take it (_raised). A 2 Mbit/s link went from 1860 to 2251 and more with 70 kbit/s being sent, a larger picture was
+    // asked for on that, lost 200 packets and more to the full buffer, and the picture stood still for 4 s: 1 January 2027.)
+    this.cutFrom = trial.target;
     this.why = `round trips ${Math.round(late)} ms late whatever is sent: not a queue`;
     this._set(Math.max(this.target, Math.min(trial.target, trial.got)));
     this.trying = true;
