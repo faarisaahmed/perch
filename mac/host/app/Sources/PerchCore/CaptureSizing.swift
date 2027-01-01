@@ -9,6 +9,8 @@ public struct CaptureRequest: Equatable {
     public var audio: Bool
     /// Show only this window (the picture follows it) instead of the whole display.
     public var window: UInt32?
+    /// Nothing at all once that window or display is gone, rather than another: only guests are watching.
+    public var only: Bool = false
     /// H.264 Constrained High (every viewer's browser agreed to it) rather than Constrained Baseline.
     public var high: Bool = false
     /// HEVC (every viewer decodes it in hardware, over the relay); High where this Mac can't make it.
@@ -32,6 +34,7 @@ public struct CaptureRequest: Equatable {
         kbps = CaptureSizing.clampKbps(JSONValue.int(c["kbps"]) ?? 5000)
         audio = JSONValue.bool(c["audio"]) ?? true
         window = JSONValue.number(c["window"]).flatMap { $0 >= 1 && $0 <= Double(UInt32.max) ? UInt32($0) : nil }
+        only = JSONValue.bool(c["only"]) ?? false
         high = JSONValue.string(c["profile"]) == "high"
         hevc = JSONValue.string(c["profile"]) == "hevc"
         maxQP = JSONValue.int(c["maxQp"]).map(CaptureSizing.clampQP)

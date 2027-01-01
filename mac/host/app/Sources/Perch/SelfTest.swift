@@ -172,6 +172,32 @@ enum SelfTest {
               at10.rate <= 14 && at30.rate <= 36 && (most > at30.rate || (at30.rate < 25 && most > 14)) && at1.rate <= 4
               && at10.width == 640 && at60.width == 640 && at30.width == 320 && at1.width == 320 && atEnd.width == 640,
               "10: \(at10), 60: \(at60), 30 small: \(at30), 1: \(at1), 60 again: \(atEnd)")
+        // One window, reshaped after the link got slower: the bitrate is the link's, not the first one. Then only guests are
+        // left and it is gone: nothing at all, not the whole screen.
+        var one = CaptureRequest(maxEdge: 640, fps: 30, kbps: 6000, audio: false, window: 7)
+        c.capture(one)
+        _ = settled(10)
+        c.setBitrate(kbps: 2000)
+        if let w = Windows.find(7, synthetic: true) { _ = Windows.fit(w, aspect: 2.2, in: Windows.usableArea(displayID: 1, synthetic: true), synthetic: true) }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        _ = settled(10)
+        let reshaped = lock.withLock { lines.last { $0.hasPrefix("capture changed") } } ?? "no change"
+        check("one window reshaped keeps the link's bitrate", reshaped.contains("2000 kbit/s"), reshaped)
+        one.window = 99
+        one.only = true
+        c.capture(one)
+        _ = settled(10)
+        lock.withLock { frames = [] }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        check("guests left with one window see nothing once it is gone",
+              !c.isCapturing && lock.withLock { events.last == "window-gone" && frames.isEmpty }, "\(lock.withLock { events.suffix(3) })")
+        one.window = nil
+        one.displayID = 77
+        c.capture(one)
+        _ = settled(10)
+        check("... nor another display than theirs", !c.isCapturing && lock.withLock { events.last } == "display-gone", "\(lock.withLock { events.suffix(3) })")
+        c.stop(reason: "test")
+        _ = settled(10)
     }
 
     /// The width a decoder reads from a keyframe's parameter sets.

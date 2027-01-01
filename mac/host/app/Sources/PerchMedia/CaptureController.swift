@@ -326,6 +326,7 @@ final class CaptureSession: @unchecked Sendable {
         let fresh = try H264Encoder(width: w, height: h, fps: rate, bitsPerSecond: kbps * 1000, high: request.high, hevc: request.hevc, maxQP: maxQP)
         fresh.warmUp(ptsMicros: hostMicros())
         wire(fresh)
+        var kept: CVPixelBuffer?
         videoQueue.sync {
             let old = encoder
             old.onFrame = nil
@@ -352,6 +353,7 @@ final class CaptureSession: @unchecked Sendable {
                 if let pb = lastPixelBuffer { encode(pb, pts: hostMicros()) } // the same pictures as before, encoded anew
                 return
             }
+            kept = lastPixelBuffer
             lastPixelBuffer = nil // the old size; a picture of the new size arrives in a moment
             if synthetic && !Self.pretendChangesHang {
                 videoTimers.forEach { $0.cancel() }
@@ -367,7 +369,12 @@ final class CaptureSession: @unchecked Sendable {
         } catch {
             guard adapts, error is NoAnswer else { throw error }
             log("\(error.localizedDescription): going on with the capture there is")
-            videoQueue.sync { (sourceWidth, sourceHeight, sourceFPS) = was; sourceWas = nil }
+            videoQueue.sync {
+                (sourceWidth, sourceHeight, sourceFPS) = was
+                sourceWas = nil
+                // (A still screen sends no other: nothing to make a picture of until something on it changed.)
+                if lastPixelBuffer == nil, let kept { lastPixelBuffer = kept; encode(kept, pts: hostMicros()) }
+            }
         }
     }
 
@@ -700,6 +707,11 @@ public final class CaptureController: @unchecked Sendable {
     }
 
     private func follow() {
+        if lock.withLock({ lastRequest?.window }) == nil { // (three wake-ups a second for good, after the first window shown)
+            followTimer?.cancel()
+            followTimer = nil
+            return
+        }
         let state = lock.withLock { () -> (CaptureRequest, CaptureSession, Int)? in
             guard let r = lastRequest, let c = current, let wid = r.window, c.windowID == wid else { return nil }
             return (r, c, generation)
@@ -803,8 +815,14 @@ public final class CaptureController: @unchecked Sendable {
     private func isLatest(_ gen: Int) -> Bool { lock.withLock { gen == generation } }
 
     /// `afresh`: a new stream even where the running one could be kept.
-    private func start(_ request: CaptureRequest, generation gen: Int, afresh: Bool = false) async {
+    private func start(_ asked: CaptureRequest, generation gen: Int, afresh: Bool = false) async {
         guard isLatest(gen) else { return }
+        // What the link has called for since it was asked. (A window reshaped in mid-session went back to the first bitrate.)
+        var request = asked
+        lock.withLock {
+            if let pendingKbps { request.kbps = pendingKbps }
+            if let lastRequest { request.maxQP = lastRequest.maxQP }
+        }
         guard var display = Displays.find(request.displayID, synthetic: synthetic) else {
             if !synthetic && Displays.lidClosed {
                 onEvent?(["e": "capture-error", "code": "lid-closed",
@@ -815,6 +833,12 @@ public final class CaptureController: @unchecked Sendable {
             return
         }
         if let wanted = request.displayID, wanted != display.id {
+            if request.only && request.window == nil {
+                log("display \(wanted) is not connected; only guests are watching, who see no other")
+                await teardown()
+                onEvent?(["e": "display-gone", "display": Int(wanted)])
+                return
+            }
             log("display \(wanted) is not connected; capturing display \(display.id) instead")
         }
         // One window: the part of its display it covers right now. A window that is gone (closed, minimised, on
@@ -827,6 +851,12 @@ public final class CaptureController: @unchecked Sendable {
                    let other = Displays.list(synthetic: synthetic).first(where: { $0.bounds.contains(middle) }) { display = other }
                 region = Windows.region(of: w.bounds, on: display.bounds)
             }
+            if region == nil && request.only {
+                log("window \(wid) is no longer on screen; only guests are watching, who see nothing else")
+                await teardown()
+                onEvent?(["e": "window-gone", "window": Int(wid)])
+                return
+            }
             if region == nil {
                 lock.withLock { if lastRequest?.window == wid { lastRequest?.window = nil } }
                 log("window \(wid) is no longer on screen; showing the whole display")
@@ -834,7 +864,9 @@ public final class CaptureController: @unchecked Sendable {
             }
         }
         let size = CaptureSession.outputSize(display: display, region: region, maxEdge: request.maxEdge)
-        if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id, cur.width == size.width, cur.height == size.height,
+        // (Another resolution or scaling, or a display moved in the arrangement: a new stream, as if it were another display.)
+        let same = lock.withLock { current }.map { $0.display.id == display.id && $0.display.bounds == display.bounds && $0.display.pixelWidth == display.pixelWidth } ?? false
+        if !afresh, same, let cur = lock.withLock({ current }), cur.width == size.width, cur.height == size.height,
            cur.region == region, cur.request.fps == request.fps, cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc,
            cur.request.pointer == request.pointer {
             // Same picture: keep the stream running, take the new bitrate (and detail cap), and send a keyframe so
@@ -848,7 +880,7 @@ public final class CaptureController: @unchecked Sendable {
             emitStarted(cur)
             return
         }
-        if !afresh, let cur = lock.withLock({ current }), cur.display.id == display.id,
+        if !afresh, same, let cur = lock.withLock({ current }),
            cur.request.audio == request.audio, cur.request.high == request.high, cur.request.hevc == request.hevc,
            cur.request.pointer == request.pointer {
             // Same display, new size or frame rate (the viewer's window changed, or the link got faster or slower):
@@ -856,6 +888,7 @@ public final class CaptureController: @unchecked Sendable {
             do {
                 try await cur.resize(width: size.width, height: size.height, kbps: request.kbps, region: region, windowID: request.window,
                                      fps: request.fps, maxQP: request.maxQP)
+                catchUp(cur, request)
                 log("capture changed to \(size.width)x\(size.height) at \(request.fps) fps, \(request.kbps) kbit/s\(Self.capNote(request))\(region == nil ? "" : ", one window")")
                 emitStarted(cur)
                 return
@@ -901,6 +934,7 @@ public final class CaptureController: @unchecked Sendable {
             s.setLevels(sound)
             s.setTapFed(tapped)
             if let kbps { s.setBitrate(kbps: kbps) }
+            catchUp(s, request)
             log("capture started: display \(display.id) at \(s.width)x\(s.height), \(request.fps) fps, \(request.kbps) kbit/s\(Self.capNote(request)), audio \(request.audio) "
                 + "(\(Int(Date().timeIntervalSince(began) * 1000)) ms: \(took.joined(separator: ", ")))")
             emitStarted(s)
@@ -909,6 +943,13 @@ public final class CaptureController: @unchecked Sendable {
             log("capture failed to start: \(error)")
             onEvent?(["e": "capture-error", "code": Self.errorCode(error), "message": Self.message(error)])
         }
+    }
+
+    /// What the link called for while a change was on its way went to the encoder it replaced.
+    private func catchUp(_ s: CaptureSession, _ request: CaptureRequest) {
+        let (kbps, last) = lock.withLock { (pendingKbps, lastRequest) }
+        if let kbps, kbps != request.kbps { s.setBitrate(kbps: kbps) }
+        if let last, last.maxQP != request.maxQP { s.setMaxQP(last.maxQP) }
     }
 
     private func teardown() async {

@@ -10,6 +10,8 @@ pub struct CaptureRequest {
     pub audio: bool,
     /// Show only this window (the picture follows it) instead of the whole display.
     pub window: Option<u32>,
+    /// Nothing at all once that window or display is gone, rather than another: only guests are watching.
+    pub only: bool,
     /// The viewer agreed to H.264 High. OpenH264 always makes Constrained Baseline, which every decoder plays.
     pub high: bool,
     /// The coarsest quantiser the encoder may use (detail first: it drops frames instead), or None for no limit.
@@ -20,7 +22,7 @@ pub struct CaptureRequest {
 
 impl Default for CaptureRequest {
     fn default() -> Self {
-        Self { display: None, max_edge: 1920, fps: 30, kbps: 5000, audio: true, window: None, high: false, max_qp: None, pointer: true }
+        Self { display: None, max_edge: 1920, fps: 30, kbps: 5000, audio: true, window: None, only: false, high: false, max_qp: None, pointer: true }
     }
 }
 
@@ -43,6 +45,7 @@ impl CaptureRequest {
             kbps: clamp_kbps(jsonv::i(c, "kbps").unwrap_or(5000)),
             audio: jsonv::b(c, "audio").unwrap_or(true),
             window: id("window").filter(|w| *w >= 1),
+            only: jsonv::b(c, "only").unwrap_or(false),
             high: jsonv::s(c, "profile") == Some("high"),
             max_qp: jsonv::i(c, "maxQp").map(clamp_qp),
             pointer: jsonv::b(c, "pointer").unwrap_or(true),
@@ -147,7 +150,7 @@ mod tests {
     fn capture_commands_are_clamped() {
         let c = json!({"c":"capture","on":true,"display":3,"maxEdge":99999,"fps":0,"kbps":7,"audio":false,"window":0,"profile":"high","maxQp":2});
         let r = CaptureRequest::from_command(c.as_object().unwrap());
-        assert_eq!(r, CaptureRequest { display: Some(3), max_edge: 3840, fps: 1, kbps: 100, audio: false, window: None, high: true, max_qp: Some(18), pointer: true });
+        assert_eq!(r, CaptureRequest { display: Some(3), max_edge: 3840, fps: 1, kbps: 100, audio: false, window: None, only: false, high: true, max_qp: Some(18), pointer: true });
         assert!(!CaptureRequest::from_command(json!({"pointer": false}).as_object().unwrap()).pointer);
         let r = CaptureRequest::from_command(json!({"display":-1,"window":2.5}).as_object().unwrap());
         assert_eq!((r.display, r.window), (None, None));

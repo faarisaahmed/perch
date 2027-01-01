@@ -171,6 +171,7 @@ impl CaptureController {
 
     pub fn set_bitrate(&mut self, kbps: u32) {
         let kbps = sizing::clamp_kbps(kbps as i64);
+        if let Some(r) = &mut self.last_request { r.kbps = kbps; } // (a window reshaped went back to the first bitrate)
         if let Some(s) = &mut self.session { s.request.kbps = kbps; let _ = s.tx.send(Msg::Bitrate(kbps)); }
         self.fit_sound(kbps);
     }
@@ -219,6 +220,12 @@ impl CaptureController {
             self.sink.event(json!({"e": "capture-error", "code": "capture-failed", "message": "This PC has no display to capture."}));
             return;
         };
+        if let Some(want) = request.display.filter(|want| *want != display.id && request.only && request.window.is_none()) {
+            info!("display {want} is not connected; only guests are watching, who see no other");
+            self.silence();
+            self.sink.event(json!({"e": "display-gone", "display": want}));
+            return;
+        }
         if let Some(want) = request.display { if want != display.id { info!("display {want} is not connected; capturing display {} instead", display.id); } }
         // One window: the part of its display it covers right now. A window that is gone (closed, minimised, on
         // another desktop) means the whole display again, and the host is told.
@@ -230,6 +237,12 @@ impl CaptureController {
                     if let Some(other) = all.iter().find(|d| system::contains(d.rect, mid)) { display = other.clone(); }
                 }
                 region = system::region_of(w.rect, display.rect);
+            }
+            if region.is_none() && request.only {
+                info!("window {wid} is no longer on screen; only guests are watching, who see nothing else");
+                self.silence();
+                self.sink.event(json!({"e": "window-gone", "window": wid}));
+                return;
             }
             if region.is_none() {
                 if let Some(r) = self.last_request.as_mut() { if r.window == Some(wid) { r.window = None; } }
@@ -244,7 +257,8 @@ impl CaptureController {
 
         let current = self.shown.lock().unwrap().clone();
         if let (Some(cur), Some(s)) = (current, self.session.as_mut()) {
-            if cur.display.id == display.id && cur.audio == request.audio {
+            // (Another resolution or scaling: everything anew, as if it were another display.)
+            if cur.display.id == display.id && cur.display.rect == display.rect && cur.audio == request.audio {
                 if s.request.pointer != request.pointer { let _ = s.tx.send(Msg::Pointer(request.pointer)); }
                 if cur.width == w && cur.height == h && cur.region == region && cur.fps == request.fps && s.request.max_qp == request.max_qp && s.request.high == request.high {
                     // Same picture: keep the stream, take the new bitrate, and send a keyframe for whoever asked.
@@ -301,7 +315,7 @@ impl CaptureController {
         let req = request.clone();
         let source_name = source.name();
         let thread = std::thread::Builder::new().name("roost-video".into()).spawn(move || {
-            run_session(rx, source, encoder, req, display, sink, sources, failures);
+            run_session(rx, source, encoder, req, display, region, sink, sources, failures);
         }).expect("video thread");
         info!("capture started: {source_name} at {w}x{h}, {} fps, {} kbit/s{}, audio {} (in {} ms: screen {}, encoder {} alongside)",
             request.fps, request.kbps, request.max_qp.map(|q| format!(", detail cap QP {q}")).unwrap_or_default(), request.audio,
@@ -349,11 +363,16 @@ impl CaptureController {
     }
 
     /// Stops capture. `notify` false is for when there is no host left to tell.
-    pub fn stop(&mut self, reason: &str, notify: bool) {
-        self.last_request = None;
+    /// No picture and no sound any more.
+    fn silence(&mut self) {
         self.teardown();
         if let Some(mut a) = self.audio.take() { a.stop(); }
         *self.pipeline.lock().unwrap() = None;
+    }
+
+    pub fn stop(&mut self, reason: &str, notify: bool) {
+        self.last_request = None;
+        self.silence();
         if notify { self.sink.event(json!({"e": "capture-stopped", "reason": reason})); }
     }
 
@@ -369,8 +388,10 @@ impl CaptureController {
     /// Called a few times a second by the controller: follows the one window being shown, and notices a session
     /// that ended by itself (the display went away for good).
     pub fn tick(&mut self) {
-        let failed: Vec<String> = std::mem::take(&mut *self.failures.lock().unwrap());
-        if !failed.is_empty() && self.session.as_ref().is_some_and(|s| s.thread.as_ref().is_some_and(|t| t.is_finished())) {
+        // (Said just before the thread is over: kept until it is, or nobody was told.)
+        let over = self.session.as_ref().is_some_and(|s| s.thread.as_ref().is_some_and(|t| t.is_finished()));
+        let failed: Vec<String> = if over { std::mem::take(&mut *self.failures.lock().unwrap()) } else { vec![] };
+        if !failed.is_empty() {
             self.teardown();
             if let Some(mut a) = self.audio.take() { a.stop(); }
             *self.pipeline.lock().unwrap() = None;
@@ -402,6 +423,19 @@ impl CaptureController {
     }
 }
 
+/// When to try for the better capture again: after 1 s, then twice as long each time, five minutes at most (a PC may never have it, and a try may cost a picture or two).
+struct SecondBest { next: Instant, wait: Duration }
+
+impl SecondBest {
+    fn new(now: Instant) -> Self { let wait = Duration::from_secs(1); Self { next: now + wait, wait } }
+    fn due(&mut self, now: Instant) -> bool {
+        if now < self.next { return false; }
+        self.wait = (self.wait * 2).min(Duration::from_secs(300));
+        self.next = now + self.wait;
+        true
+    }
+}
+
 /// Until a keyframe has gone out, and again after any frame that couldn't be sent, only a keyframe may: every other
 /// frame builds on pictures the viewer would never have had.
 struct Gate { awaiting: bool }
@@ -416,14 +450,14 @@ impl Gate {
 
 #[allow(clippy::too_many_arguments)]
 fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H264, request: CaptureRequest, display: DisplayInfo,
-               sink: Arc<dyn Sink>, sources: SourceFactory, failures: Arc<Mutex<Vec<String>>>) {
+               mut region: Option<Rect>, sink: Arc<dyn Sink>, sources: SourceFactory, failures: Arc<Mutex<Vec<String>>>) {
     let mut gate = Gate { awaiting: true };
     let mut pic = I420::new(enc.width, enc.height);
     let mut have = false;
     let mut fps = request.fps;
     let mut max_qp = request.max_qp;
     let mut pointer = request.pointer;
-    let mut region: Option<Rect> = None;
+    let mut second_best = SecondBest::new(Instant::now());
     let mut last_encode = Instant::now() - Duration::from_secs(10);
     let mut pacer = Pacer { due: Instant::now() };
     let (mut tally, began) = (Tally::default(), Instant::now());
@@ -473,6 +507,18 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
         if !wait.is_zero() { std::thread::sleep(wait.min(LONGEST_SLEEP)); }
         if wait > LONGEST_SLEEP { continue; }
 
+        // Back from a UAC prompt or the lock screen just before the better capture was: that one is tried again, now and then.
+        if source.second_best() && second_best.due(Instant::now()) {
+            if let Ok(mut s) = sources(&display, fps) {
+                if !s.second_best() {
+                    s.configure(region, enc.width, enc.height);
+                    s.draw_pointer(pointer);
+                    info!("capture: {} again", s.name());
+                    source = s;
+                }
+            }
+        }
+
         let got = match source.next(&mut pic, Duration::from_millis(40)) {
             Ok(g) => { lost_since = None; g }
             Err(SourceError::Lost(why)) => {
@@ -482,7 +528,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
                 lost_since.get_or_insert_with(Instant::now);
                 std::thread::sleep(Duration::from_millis(250));
                 match sources(&display, fps) {
-                    Ok(mut s) => { s.configure(region, enc.width, enc.height); s.draw_pointer(pointer); source = s; rebuilds += 1; }
+                    Ok(mut s) => { s.configure(region, enc.width, enc.height); s.draw_pointer(pointer); source = s; rebuilds += 1; second_best = SecondBest::new(Instant::now()); }
                     Err(e) => if rebuilds == 0 { warn!("capture can't restart yet: {e}") },
                 }
                 false
@@ -675,6 +721,87 @@ mod tests {
         assert!(named(from, "capture-started")[0].get("pointer").is_none(), "in the picture again");
         assert!(named(from, "pointer-at").is_empty() && named(from, "pointer-shape").is_empty(), "and no more of it");
         c.stop("requested", true);
+    }
+
+    /// A source that notes what it was told to show; the first one made is interrupted once, or is second best.
+    struct Noting { told: Arc<Mutex<Vec<(usize, Option<Rect>)>>>, nr: usize, lost: bool, second: bool }
+    impl VideoSource for Noting {
+        fn configure(&mut self, region: Option<Rect>, _: usize, _: usize) { self.told.lock().unwrap().push((self.nr, region)); }
+        fn next(&mut self, _: &mut I420, t: Duration) -> Result<bool, SourceError> {
+            if std::mem::take(&mut self.lost) { return Err(SourceError::Lost("a prompt".into())); }
+            std::thread::sleep(t.min(Duration::from_millis(5)));
+            Ok(true)
+        }
+        fn second_best(&self) -> bool { self.second }
+        fn name(&self) -> String { "noting".into() }
+    }
+    type Told = Arc<Mutex<Vec<(usize, Option<Rect>)>>>;
+    fn noting(lost: bool, second: bool) -> (CaptureController, Arc<Collect>, Told) {
+        let (sink, told, made) = (Arc::new(Collect::default()), Told::default(), Arc::new(Mutex::new(0)));
+        let mut c = controller(sink.clone());
+        let t = told.clone();
+        c.sources = Arc::new(move |_, _| {
+            let mut n = made.lock().unwrap();
+            *n += 1;
+            Ok(Box::new(Noting { told: t.clone(), nr: *n, lost: lost && *n == 1, second: second && *n == 1 }) as Box<dyn VideoSource>)
+        });
+        (c, sink, told)
+    }
+    fn until(secs: u64, ok: impl Fn() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while !ok() && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
+        ok()
+    }
+
+    #[test]
+    fn one_window_stays_one_window_after_an_interruption() {
+        let (mut c, _, told) = noting(true, false);
+        c.capture(CaptureRequest { window: Some(system::SYNTHETIC_WINDOW), audio: false, ..Default::default() });
+        assert!(until(5, || told.lock().unwrap().iter().any(|t| t.0 == 2)), "captured again");
+        c.stop("requested", false);
+        let told = told.lock().unwrap();
+        assert!(told.iter().all(|t| t.1.is_some() && t.1 == told[0].1), "{told:?}");
+    }
+
+    #[test]
+    fn the_better_capture_is_taken_when_it_is_there_again() {
+        let (mut c, _, told) = noting(false, true);
+        c.capture(CaptureRequest { audio: false, ..Default::default() });
+        assert!(until(5, || told.lock().unwrap().iter().any(|t| t.0 == 2)));
+        std::thread::sleep(Duration::from_millis(1500));
+        c.stop("requested", false);
+        assert!(!told.lock().unwrap().iter().any(|t| t.0 > 2), "and nothing is tried after that");
+        // Where there is none: 1 s, then twice as long each time, five minutes at most.
+        let t0 = Instant::now();
+        let (mut s, mut tries) = (SecondBest::new(t0), vec![]);
+        for i in 0..3600 { if s.due(t0 + Duration::from_secs(i)) { tries.push(i); } }
+        assert_eq!(tries[..6], [1, 3, 7, 15, 31, 63]);
+        assert!(tries.windows(2).all(|w| w[1] - w[0] <= 300) && tries.len() < 22, "{tries:?}");
+    }
+
+    #[test]
+    fn guests_left_with_one_window_see_nothing_once_it_is_gone() {
+        let sink = Arc::new(Collect::default());
+        let mut c = controller(sink.clone());
+        let there = Arc::new(Mutex::new(true));
+        let t = there.clone();
+        c.find_window = Arc::new(move |id| (id == system::SYNTHETIC_WINDOW && *t.lock().unwrap()).then(system::synthetic_window));
+        c.capture(CaptureRequest { window: Some(system::SYNTHETIC_WINDOW), only: true, kbps: 6000, ..Default::default() });
+        assert!(until(5, || !sink.frames.lock().unwrap().is_empty()));
+        // (What the link called for since is kept for when the window is reshaped.)
+        c.set_bitrate(2000);
+        assert_eq!(c.last_request.as_ref().unwrap().kbps, 2000);
+        *there.lock().unwrap() = false;
+        c.tick();
+        assert!(!c.is_capturing());
+        assert_eq!(sink.events.lock().unwrap().last().unwrap()["e"], "window-gone");
+        let n = sink.frames.lock().unwrap().len();
+        for _ in 0..3 { c.tick(); std::thread::sleep(Duration::from_millis(50)); }
+        assert_eq!(sink.frames.lock().unwrap().len(), n, "not the whole screen");
+        assert!(c.audio.is_none(), "nor the sound");
+        c.capture(CaptureRequest { display: Some(77), only: true, ..Default::default() });
+        assert!(!c.is_capturing());
+        assert_eq!(sink.events.lock().unwrap().last().unwrap()["e"], "display-gone");
     }
 
     #[test]

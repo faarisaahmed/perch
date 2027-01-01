@@ -76,6 +76,7 @@ function cleanWindows(list) {
 }
 
 // What a capture is, without what the running encoder can be told (bitrate, detail cap).
+const LIMIT_DISPLAY_MS = 15_000; // how long the display guests are limited to may be missing before their link is over
 const captureKey = ({ kbps, maxQp, ...rest }) => rest;
 
 export class Controller {
@@ -95,6 +96,8 @@ export class Controller {
     this.hideFailed = false;   // the app could not black out the screen
     this.hideLeftAt = -Infinity; // when the session that chose it ended
     this.guestTimer = null;
+    // {display, window} the owner was showing when they left: whoever holds the guest link sees no more until they are back.
+    this.guestLimit = null;
     this.listeners = new Set();
     this.changeQueued = false;
     this.started = false;
@@ -269,8 +272,16 @@ export class Controller {
         this.active?.sendStatus();
         break;
       }
-      case 'displays':
+      case 'displays': {
+        const before = this.displays;
         this.displays = cleanDisplays(ev.displays);
+        this._limitDisplay();
+        // Another resolution or scaling for the one being shown, or moved in the arrangement: captured anew. (The picture was the old
+        // size's part of it, or squeezed into the old shape, and clicks landed beside what was clicked.)
+        if (this.leader && this.captureOn && this.hasDisplay(this.leader.display)) {
+          const at = l => { const d = l.find(d => d.id === this.leader.display); return d && [d.x, d.y, d.width, d.height].join(); };
+          if (at(before) && at(before) !== at(this.displays)) this._sendCapture(this.leader);
+        }
         if (this.active) {
           // The display being shown was unplugged: carry on with the main one instead of a frozen picture.
           if (!this.hasDisplay(this.active.display)) {
@@ -280,6 +291,7 @@ export class Controller {
           this.active.sendStatus({ displays: this.displays.map(d => ({ ...d })), display: this.active.display });
         }
         break;
+      }
       case 'capture-started':
         this.capture = {
           display: ev.display, width: ev.width | 0, height: ev.height | 0, fps: ev.fps | 0,
@@ -307,9 +319,18 @@ export class Controller {
         if (this.windowAsker && this.windowAsker === this.active) this.windowAsker.sendWindows(cleanWindows(ev.list));
         this.windowAsker = null;
         break;
-      case 'window-gone':
-        // The window being shown was closed or put away: the app is already showing the whole display again.
-        if (this.active && this.active.window === ev.window) this.active.window = null;
+      case 'window-gone': {
+        // The window being shown was closed or put away. With a guest link out the app shows nothing then (only), and that
+        // was it for the link: whoever has it was to see that window and no more. (They got the whole screen, until January
+        // 2027, also while the owner's connection was dead and nobody knew yet.) The owner gets the whole display.
+        const own = !!this.active && this.active.window === ev.window;
+        if (own) this.active.window = null;
+        if (own ? this.auth.guestInfo() : !this.active && this.guestLimit?.window === ev.window) this.guestStop('window-gone').catch(() => {});
+        if (own && this.lastCapture?.only) this._sendCapture(this.active);
+        break;
+      }
+      case 'display-gone':
+        this._limitDisplay();
         break;
       case 'window-fit':
         this.active?.sendFit(ev.ok === true);
@@ -515,12 +536,16 @@ export class Controller {
     const maxQp = session.captureMaxQp ? session.captureMaxQp() : preset.maxQp;
     this.captureOn = true;
     const capture = {
-      on: true, display: this._display(session.display).id,
+      // (A limited guest's own, there or not: never the main one instead.)
+      on: true, display: session.limited && !this.active ? session.display : this._display(session.display).id,
       // The size the link and the viewer's screen call for, and the bitrate the link is carrying right now (not the
       // preset's starting value, which would undo what bitrate control has learned).
       maxEdge: session.captureEdge?.() ?? preset.maxEdge, fps: (this.slowed = this._allResting()) ? 1 : session.captureFps?.() ?? preset.fps,
       kbps: kbps ?? preset.kbps, audio: true,
       ...(session.window ? { window: session.window } : {}),
+      // For guests: this display or window, and nothing at all once it is gone. Without the owner it isn't brought to the front.
+      ...((this.active ? session.window && this.auth.guestInfo() : session.limited) ? { only: true } : {}),
+      ...(this.active ? {} : { raise: false }),
       ...(maxQp ? { maxQp } : {}),
       // Left out of the picture for a viewer that draws the pointer itself, unless a guest is watching the same picture.
       ...(this.active?.drawsPointer && !this.guests.size ? { pointer: false } : {}),
@@ -593,6 +618,10 @@ export class Controller {
   sessionSignedIn(session) {
     const old = this.active;
     this.active = session;
+    // (With a guest link out, the one window stays the one window: nobody chose to show the whole screen.)
+    const limit = this.auth.guestInfo() ? this.guestLimit ?? old : null;
+    this.guestLimit = null;
+    if (limit?.window) session.window = limit.window;
     // Hidden before a dropped connection or a reload: still hidden when the viewer is straight back, as they believe it is.
     if (!old && this.now() - this.hideLeftAt > HIDE_KEPT_MS) this.hideNow = null;
     this.hideFailed = false;
@@ -601,7 +630,7 @@ export class Controller {
       this.app.input({ t: 'rel' }); // (what it held down: its own release can't come any more)
     }
     const quality = session.earlyQuality ?? (Object.hasOwn(QUALITY, this.store.settings.quality) ? this.store.settings.quality : DEFAULT_QUALITY);
-    const display = this._display(old?.display);
+    const display = this._display(old?.display ?? limit?.display);
     session.quality = quality;
     session.display = display.id;
     this.app.command('session', { active: true, viewer: session.label, route: session.route, curtain: this._curtain() });
@@ -721,9 +750,11 @@ export class Controller {
     this.guests.add(session);
     const leader = this.active;
     const quality = leader?.quality ?? (Object.hasOwn(QUALITY, this.store.settings.quality) ? this.store.settings.quality : DEFAULT_QUALITY);
-    const display = this._display(leader?.display);
+    const limit = leader ? null : this.guestLimit;
+    const display = this._display(leader?.display ?? limit?.display);
     session.quality = quality;
-    session.display = display.id;
+    session.display = limit?.display ?? display.id;
+    if (limit) Object.assign(session, { window: limit.window, limited: true });
     if (!leader && this.guests.size === 1) {
       this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: false });
       this._sendCapture(session);
@@ -759,22 +790,22 @@ export class Controller {
         this.capture = null;
         this.app.command('capture', { on: false });
         this.app.command('session', { active: false });
-      } else if (!this.active) {
+      } else if (!this.active && this.auth.guestInfo()) { // (without a link they are all on their way out: guestStop)
         this._sendCapture(this.leader); // the next guest's link now sets the bitrate
       }
       this._changed();
       return;
     }
-    if (this.active === session) this.hideLeftAt = this.now();
+    if (this.active === session) {
+      this.hideLeftAt = this.now();
+      if (this.guests.size || this.auth.guestInfo()) this.guestLimit = { display: session.display, window: session.window ?? null };
+    }
     if (this.active === session && this.guests.size > 0) {
       // The owner's viewer left but guests are still watching: keep the picture going for them, showing exactly
       // what the owner was showing (the same display, and only the one window if one was chosen), never more.
       this.active = null;
       this.app.input({ t: 'rel' });
-      for (const g of this.guests) {
-        g.display = session.display;
-        g.window = session.window ?? null;
-      }
+      for (const g of this.guests) Object.assign(g, this.guestLimit, { limited: true });
       this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: false });
       this._sendCapture(this.leader);
       if (wasReady && reason !== 'signed-in-elsewhere') {
@@ -834,23 +865,46 @@ export class Controller {
   // --- guest link: show the screen to someone, view only ---
 
   async guestStart(minutes = 30, site = null) {
+    if (!this.guests.size) this.guestLimit = null; // (else those still watching would see more)
     const info = this.auth.createGuest({ minutes: Number(minutes), siteOrigin: typeof site === 'string' && site ? site : null });
     await this.signaling.setGuest(this.auth.guest);
     clearTimeout(this.guestTimer);
     // When the link runs out, everyone watching through it is disconnected.
     this.guestTimer = setTimeout(() => this.guestStop('expired').catch(() => {}), this.auth.guest.expiresAt - this.now() + 50);
     this.guestTimer.unref?.();
+    if (this.active?.window) this._sendCapture(this.active); // (from now on that window or nothing)
     this._changed();
     return info;
   }
 
+  // The display guests are limited to is missing: asleep or unplugged, and back in a moment or not. They see nothing
+  // meanwhile, it again if it is back, and the link is over if it isn't.
+  _limitDisplay() {
+    const missing = () => !this.active && !!this.guestLimit && !this.guestLimit.window && !this.hasDisplay(this.guestLimit.display);
+    if (missing()) {
+      this.limitTimer ??= setTimeout(() => {
+        this.limitTimer = null;
+        if (missing()) this.guestStop('display-gone').catch(() => {});
+      }, LIMIT_DISPLAY_MS);
+      this.limitTimer.unref?.();
+    } else if (this.limitTimer) {
+      clearTimeout(this.limitTimer);
+      this.limitTimer = null;
+      if (!this.active && this.leader) this._sendCapture(this.leader);
+    }
+  }
+
   async guestStop(why = 'stopped') {
     clearTimeout(this.guestTimer);
+    clearTimeout(this.limitTimer);
+    this.limitTimer = null;
     const had = !!this.auth.guest;
+    this.guestLimit = null;
     this.auth.stopGuest();
+    this._endSessions(s => s.route === 'guest', 'removed'); // (at once: the broker may take its time)
     await this.signaling.setGuest(null);
-    this._endSessions(s => s.route === 'guest', 'removed');
-    if (had) this.store.activity('guest', why === 'expired' ? 'The guest link ran out' : 'Guest link stopped');
+    if (had) this.store.activity('guest', { expired: 'The guest link ran out', 'window-gone': 'Guest link stopped: the window it showed was closed or put away',
+      'display-gone': 'Guest link stopped: the display it showed was unplugged or asleep' }[why] ?? 'Guest link stopped');
     this._changed();
   }
 

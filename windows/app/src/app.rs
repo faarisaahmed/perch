@@ -385,7 +385,8 @@ impl App {
                     let request = CaptureRequest::from_command(&cmd);
                     // A window just chosen comes to the front, so what the viewer sees is what their clicks reach.
                     if let Some(w) = request.window {
-                        if Some(w) != self.capture.window_id() && !self.o.synthetic && allowed { sys::raise_window(w); }
+                        // (Not for guests by themselves: one put away by whoever is at the PC stays away.)
+                        if Some(w) != self.capture.window_id() && jsonv::b(&cmd, "raise") != Some(false) && !self.o.synthetic && allowed { sys::raise_window(w); }
                     }
                     self.capture.capture(request);
                 }

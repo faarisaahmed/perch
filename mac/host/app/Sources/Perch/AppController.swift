@@ -330,7 +330,8 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
                 }
                 let request = CaptureRequest(command: cmd)
                 // A window just chosen comes to the front, so what the viewer sees is what their clicks reach.
-                if let wid = request.window, wid != capture.windowID { raiseWindow(wid) }
+                // (Not for guests by themselves: one put away by whoever is at the Mac stays away.)
+                if let wid = request.window, wid != capture.windowID, JSONValue.bool(cmd["raise"]) != false { raiseWindow(wid) }
                 capture.capture(request)
             case false?: capture.stop(reason: "requested")
             case nil: warn("capture without on")

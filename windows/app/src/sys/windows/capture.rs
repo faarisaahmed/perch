@@ -620,6 +620,7 @@ impl GdiSource {
 }
 
 impl VideoSource for GdiSource {
+    fn second_best(&self) -> bool { true }
     fn draw_pointer(&mut self, on: bool) { self.draws = on; }
 
     fn configure(&mut self, region: Option<Rect>, w: usize, h: usize) {

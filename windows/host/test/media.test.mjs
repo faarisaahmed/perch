@@ -124,6 +124,7 @@ test('a sound clock a little off the computer\'s leaves no holes in sound that m
       last = ts;
     }
     assert.equal(holes, 0, `${off * 1e6} in a million`);
+    assert.ok(Math.abs(c.behindUs / 20_000 - Math.max(0, off) * 90_000) <= 1, `counted for the log: ${c.behindUs}`);
     if (off < 0) continue; // (a fast clock is ahead by then, and a pause is shorter by that much, as it always was)
     const { ts, marker } = c.next(pts + 520_000);
     assert.ok(marker && Math.abs(((ts - last) >>> 0) / 960 - 26) <= 3, `a pause of half a second: ${((ts - last) >>> 0) / 960} steps`);

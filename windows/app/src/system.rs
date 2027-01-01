@@ -73,6 +73,8 @@ pub trait VideoSource: Send {
     fn taken(&self) -> Option<Instant> { None }
     /// What the last picture took: waiting for the graphics chip's copy, reading it out, converting it.
     fn took(&self) -> [Duration; 3] { Default::default() }
+    /// Works, but another way to capture would be better if Windows gave it (GDI for Desktop Duplication).
+    fn second_best(&self) -> bool { false }
     fn name(&self) -> String;
 }
 

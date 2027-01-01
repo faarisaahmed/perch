@@ -514,6 +514,7 @@ export class Session {
   }
 
   _signedIn() {
+    if (this.state === 'ended') return; // (while the proof was being checked: a guest whose link just stopped came back to life)
     this.state = 'ready';
     this.step = null;
     this.signedInAt = this.now();
@@ -1285,6 +1286,9 @@ export class Session {
     this.subs = [];
     for (const s of this.peerSubs) s.unSubscribe?.();
     this.peerSubs = [];
+    // (Before January 2027 each 20 ms of it was a hole the browser filled with made-up sound: does it happen for real?)
+    const clock = this.media?.aclock;
+    if (wasReady && clock?.behindUs) this.log?.info(`sound clock ${Math.round(clock.behindUs / 1000)} ms behind the computer's after ${Math.round(clock.lastStep / 50)} s, ${clock.gaps} pauses`);
     if (wasReady) this.log?.info(`session ended (${reason})`);
     // A moment's grace so the last message (bye or denied) actually leaves before the connection closes.
     const closeTimer = setTimeout(() => this.peer.close(), CLOSE_DELAY_MS);

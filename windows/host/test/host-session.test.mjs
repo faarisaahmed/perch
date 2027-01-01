@@ -1471,6 +1471,140 @@ test('guest link: watch only, alongside the owner or alone; ends when stopped or
   assert.equal((await app.call('state')).guest, null);
 });
 
+test('another resolution in mid-session: captured anew, once', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app } = ctx;
+  const s = await passkey(t, ctx);
+  assert.equal(s.end.t, 'ready');
+  await app.waitForCommand(c => c.c === 'capture' && c.on);
+  const list = (await app.call('state')).displays ?? app.hello?.displays;
+  const own = app.commands.filter(c => c.c === 'capture').at(-1).display;
+  const base = (list ?? [{ id: own, name: 'One', main: true, x: 0, y: 0, width: 1470, height: 956 }]).map(d => ({ ...d }));
+  app.event({ e: 'displays', displays: base });
+  await new Promise(r => setTimeout(r, 100));
+  const n = app.commands.length, asked = () => app.commands.slice(n).filter(c => c.c === 'capture').length;
+  app.event({ e: 'displays', displays: base });
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal(asked(), 0, 'the same displays: nothing');
+  app.event({ e: 'displays', displays: base.map(d => d.id === own ? { ...d, width: 1280, height: 720 } : d) });
+  await app.waitFor(() => asked() === 1, { what: 'a capture of the new size' });
+});
+
+test('guests left with the one window the owner showed see that and no more: back after a drop, joining later, or once it is closed', async (t) => {
+  const ctx = await pairedHost(t, { streamAlways: true });
+  const { app } = ctx;
+  const b = Buffer.from(new URL((await app.call('guestStart', 30)).link).hash.replace('#guest=', ''), 'base64url');
+  const g = { guestId: new Uint8Array(b.subarray(0, 16)), guestSecret: new Uint8Array(b.subarray(16, 48)) };
+  const join = async label => {
+    const v = viewer(t, { label });
+    await v.open({ route: 'guest', ...g });
+    assert.equal((await v.signInGuest({ guestSecret: g.guestSecret })).t, 'ready');
+    return v;
+  };
+  const shown = from => { const c = app.commands.slice(from).filter(c => c.c === 'capture' && c.on).at(-1); return [c?.display, c?.window, c?.only]; };
+  const first = await join('First');
+  const owner = await passkey(t, ctx);
+  owner.v.send({ t: 'window', id: 7 });
+  await app.waitForCommand(c => c.c === 'capture' && c.window === 7);
+  assert.equal(shown(0)[2], true, 'with a link out, that window or nothing');
+  let n = app.commands.length;
+  owner.v.send({ t: 'bye' });
+  await app.waitFor(() => shown(n)[1], { what: 'the picture for the guest' });
+  assert.deepEqual(shown(n), [1, 7, true]);
+
+  // The only guest drops out and is back, alone.
+  await first.close();
+  await app.waitForCommand(c => c.c === 'capture' && c.on === false);
+  n = app.commands.length;
+  const again = await join('Back again');
+  await app.waitFor(() => shown(n)[0], { what: 'the picture again' });
+  assert.deepEqual(shown(n), [1, 7, true], 'not the whole screen');
+  // Another joins, and is the only one left.
+  const second = await join('Second');
+  n = app.commands.length;
+  await again.close();
+  await app.waitFor(() => shown(n)[0], { what: 'the picture for the second' });
+  assert.deepEqual(shown(n), [1, 7, true]);
+
+  // The owner is back (another device, or after a drop): still the one window, as nobody chose the whole screen. Then
+  // the guest goes just before the owner does, and comes back: still no more.
+  n = app.commands.length;
+  const back = await passkey(t, ctx);
+  await app.waitFor(() => shown(n)[0], { what: 'the picture for the owner' });
+  assert.deepEqual(shown(n), [1, 7, true]);
+  await second.close();
+  await app.waitFor(async () => (await app.call('state')).guest.watching === 0, { what: 'no guest' });
+  back.v.send({ t: 'bye' });
+  await app.waitFor(async () => (await app.call('state')).session === null, { what: 'the owner to leave' });
+  n = app.commands.length;
+  const last = await join('Last');
+  await app.waitFor(() => shown(n)[0], { what: 'the picture for the last' });
+  assert.deepEqual(shown(n), [1, 7, true]);
+  // A new link doesn't show more to who is still watching.
+  await app.call('guestStart', 30);
+  app.event({ e: 'permissions', screen: true, accessibility: true });
+  assert.ok(app.commands.slice(n).filter(c => c.c === 'capture' && c.on).every(c => c.window === 7 && c.only));
+
+  // The window is closed: that was it, for the link too.
+  n = app.commands.length;
+  app.event({ e: 'window-gone', window: 7 });
+  assert.equal((await last.next(['bye'])).reason, 'removed');
+  assert.equal(shown(n)[0], undefined, 'nothing is asked for again on the way out');
+  await app.waitFor(async () => !(await app.call('state')).guest, { what: 'the link to stop' });
+  assert.match((await app.call('state')).activity.map(a => a.text).join('\n'), /the window it showed was closed/);
+});
+
+test('the one window shown is closed with a guest link out: the link is over, the owner gets the whole display', async (t) => {
+  const ctx = await pairedHost(t, { streamAlways: true });
+  const { app } = ctx;
+  const owner = await passkey(t, ctx);
+  owner.v.send({ t: 'window', id: 7 });
+  const c = await app.waitForCommand(c => c.c === 'capture' && c.window === 7);
+  assert.equal(c?.only, undefined, 'no link: the app shows the whole display by itself');
+  let n = app.commands.length;
+  const captures = () => app.commands.slice(n).filter(c => c.c === 'capture' && c.on);
+  const b = Buffer.from(new URL((await app.call('guestStart', 30)).link).hash.replace('#guest=', ''), 'base64url');
+  await app.waitFor(() => captures().some(c => c.window === 7 && c.only), { what: 'that window or nothing' });
+  const guest = viewer(t, { label: 'Guest' });
+  const guestSecret = new Uint8Array(b.subarray(16, 48));
+  await guest.open({ route: 'guest', guestId: new Uint8Array(b.subarray(0, 16)), guestSecret });
+  assert.equal((await guest.signInGuest({ guestSecret })).t, 'ready');
+  n = app.commands.length;
+  app.event({ e: 'window-gone', window: 7 });
+  assert.equal((await guest.next(['bye'])).reason, 'removed');
+  await app.waitFor(() => captures().length > 0, { what: 'the picture for the owner' });
+  assert.deepEqual(captures().map(c => [c.window, c.only]), [[undefined, undefined]]);
+  assert.equal((await app.call('state')).guest, null);
+  assert.ok((await app.call('state')).session, 'the owner stays');
+});
+
+test('guests left with the second display see no other once it is unplugged', async (t) => {
+  const ctx = await pairedHost(t, { streamAlways: true });
+  const { app } = ctx;
+  const b = Buffer.from(new URL((await app.call('guestStart', 30)).link).hash.replace('#guest=', ''), 'base64url');
+  const g = { guestId: new Uint8Array(b.subarray(0, 16)), guestSecret: new Uint8Array(b.subarray(16, 48)) };
+  const guest = viewer(t, { label: 'Guest' });
+  await guest.open({ route: 'guest', ...g });
+  assert.equal((await guest.signInGuest({ guestSecret: g.guestSecret })).t, 'ready');
+  const owner = await passkey(t, ctx);
+  owner.v.send({ t: 'display', id: 2 });
+  await app.waitForCommand(c => c.c === 'capture' && c.display === 2);
+  owner.v.send({ t: 'bye' });
+  await app.waitForCommand(c => c.c === 'capture' && c.display === 2 && c.only);
+  const n = app.commands.length;
+  const one = { id: 1, name: 'One', main: true, x: 0, y: 0, width: 1470, height: 956 };
+  // Asleep for a moment: theirs again once it is back.
+  app.event({ e: 'displays', displays: [one] });
+  app.event({ e: 'displays', displays: [one, { ...one, id: 2, main: false, x: 1470 }] });
+  await app.waitFor(() => app.commands.slice(n).some(c => c.c === 'capture'), { what: 'the display that is back' });
+  assert.ok(app.commands.slice(n).filter(c => c.c === 'capture').every(c => c.display === 2 && c.only && c.raise === false));
+  assert.ok((await app.call('state')).guest, 'the link goes on');
+  app.event({ e: 'displays', displays: [one] });
+  assert.equal((await guest.next(['bye'], 20_000)).reason, 'removed');
+  assert.ok(!app.commands.slice(n).some(c => c.c === 'capture' && c.on && c.display !== 2), 'never the other display');
+  assert.equal((await app.call('state')).guest, null);
+});
+
 test('sign-in security switches: a passkey, the backup password or a pairing link alone, when the owner says so', async (t) => {
   const ctx = await pairedHost(t);
   const { app } = ctx;

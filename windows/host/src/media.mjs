@@ -1697,12 +1697,13 @@ export class VideoClock {
 // and a step left out then is 20 ms the browser makes up from the last few it has, in sound that misses nothing.
 const SOUND_GAP_STEPS = 3;
 export class AudioClock {
-  constructor() { this.base = randomU32(); this.pts0 = null; this.lastPts = 0; this.lastStep = -1; }
+  constructor() { this.base = randomU32(); this.pts0 = null; this.lastPts = 0; this.lastStep = -1; this.behindUs = this.gaps = 0; }
   next(ptsUs) {
     if (this.pts0 === null) this.pts0 = this.lastPts = ptsUs;
     const due = this.lastStep + 1, over = Math.round((ptsUs - this.pts0) / 20000) - due;
     const gap = over >= SOUND_GAP_STEPS && ptsUs - this.lastPts >= (SOUND_GAP_STEPS + 0.5) * 20000;
-    if (over > 0 && !gap) this.pts0 = ptsUs - due * 20000;
+    if (over > 0 && !gap) { this.behindUs += ptsUs - due * 20000 - this.pts0; this.pts0 = ptsUs - due * 20000; }
+    if (gap) this.gaps++;
     const step = gap ? due + over : due;
     const marker = gap || this.lastStep < 0;
     this.lastPts = ptsUs;
