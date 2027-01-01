@@ -44,6 +44,25 @@
   // Using a computer's sign-in page is a choice of that kind of computer.
   if (page === 'connect.html') store.set(CHOICE, here);
 
+  // The connect page's first script (which looks after the rest) or a stylesheet didn't load: it stood at "Starting" for good, or bare.
+  // Loaded again once the website answers, three times a minute at most (js/connect.js counts with it).
+  const styled = l => { try { return !!l.sheet.cssRules; } catch { return false; } }; // (one that failed: no sheet in Chrome, one that throws in WebKit)
+  if (page.startsWith('connect')) window.addEventListener('load', async () => {
+    const KEY = 'perch.again.v1';
+    for (let tries = 0; tries < 5; tries++) {
+      if (window.perchRuns && [...document.querySelectorAll('link[rel="stylesheet"]')].every(styled)) return;
+      try {
+        const { at = 0, n = 0 } = JSON.parse(sessionStorage.getItem(KEY)) ?? {}, before = Date.now() - at < 60000 ? n : 0;
+        if (before >= 3) return;
+        await new Promise(r => setTimeout(r, [300, 1500, 4000][before])); // (at once each time, three were over within a second)
+        if (!(await fetch(location.pathname + location.search, { cache: 'no-cache', signal: AbortSignal.timeout(4000) })).ok) continue;
+        sessionStorage.setItem(KEY, JSON.stringify({ at: Date.now(), n: before + 1 }));
+        location.reload();
+        return;
+      } catch { await new Promise(r => setTimeout(r, 1000)); } // (no network yet, or a frame that may keep nothing)
+    }
+  });
+
   // Android (Chrome, Edge, Samsung Internet) offers its own install prompt, which can be shown from a button.
   let deferred = null;
   window.addEventListener('beforeinstallprompt', e => {

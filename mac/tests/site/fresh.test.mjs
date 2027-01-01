@@ -77,3 +77,20 @@ test('a part of the page that does not load is asked for again, for about five s
   assert.equal(n, 5);
   assert.ok(waited.reduce((a, b) => a + b) > 4000);
 });
+
+test('a page that cannot get one of its files any more loads itself again: when idle, when the website answers, three times a minute', async () => {
+  const { f, s, store } = setUp();
+  s.idle = false;
+  assert.equal(await f.again(), false, 'not under a sign-in');
+  s.idle = true; s.there = new Error('offline');
+  assert.equal(await f.again(), false, 'not without a network: the browser\u2019s own error page would take its place');
+  s.there = 'aaaa';
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(await f.again(), true);
+    assert.equal(s.loads, i);
+    assert.equal(reopened(store), 'backup', 'the same screen again');
+  }
+  assert.equal(await f.again(), false, 'and then no more');
+  s.t += 61_000;
+  assert.equal(await f.again(), true, 'until a minute later');
+});

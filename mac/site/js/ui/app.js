@@ -23,7 +23,15 @@ import { Rendezvous } from '../shared/rendezvous.js';
 import { warmDecoder } from './decoderwarm.js';
 import { startCipher } from '../shared/cipher.js';
 
-const loadViewer = () => keepTrying(() => import('../viewer/viewer.js'));
+const loadViewer = waits => keepTrying(() => import('../viewer/viewer.js'), { waits });
+
+// The viewer didn't load with the page: asked for until it does, or the page is loaded again (ui/fresh.js again()).
+async function getViewer(app) {
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1000));
+    try { app.viewerCode = Promise.resolve(await loadViewer([])); return; } catch { if (await app.fresh.again()) return; }
+  }
+}
 
 const $ = id => document.getElementById(id);
 
@@ -72,8 +80,8 @@ export function start() {
   // The viewer (a third of the page's scripts) is only needed once signed in: fetched now, after the first screen is
   // up, rather than before it. On a phone's slow first visit that was 0.4-0.5 s of the first screen's 2 s
   // (tests/e2e/pageload.bench.mjs, 300 ms latency at 1.5 Mbit/s, December 2026); signing in takes longer than this.
-  app.viewerCode = loadViewer();
-  app.viewerCode.catch(() => {});
+  app.viewerCode = loadViewer([300, 700]);
+  app.viewerCode.catch(() => getViewer(app));
   // Tests and the demo look inside through this; the real site never sets it.
   if (env.test || env.demo) window.__perch = app;
 
@@ -415,7 +423,7 @@ async function runSession(app, { spare: ready = null, ...target }) {
     // What "Reconnect" does later: a paired or known Mac signs in with its passkey; backup asks for the password again.
     const again = route === 'guest' ? { route: 'guest', guest: target.guest }
       : saved ? { route: 'passkey', mac: saved } : { route: 'backup-form', macName: target.macName };
-    const { Viewer } = await app.viewerCode.catch(loadViewer); // (given up while there was no network: there is one now)
+    const { Viewer } = await app.viewerCode.catch(() => loadViewer()); // (given up while there was no network: there is one now)
     if (app.conn !== conn) return;
     startViewer(app, conn, hi, ready, again, Viewer);
   } catch (e) {

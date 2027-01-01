@@ -4,7 +4,8 @@
 // and loads itself again if it is another, as long as nobody has typed anything and nothing is connecting. Once for each version:
 // a website that says one thing and serves another mustn't keep a page reloading.
 export const LOOK_EVERY_MS = 10 * 60 * 1000;
-const KEY = 'perch.fresh.v1'; // {build, screen}, for this tab
+const KEY = 'perch.fresh.v1'; // {build, screen, again}, for this tab
+const AGAIN_MS = 60_000, AGAIN_MOST = 3; // (js/connect.js counts its own)
 
 export const buildOf = html => /<meta name="perch-build" content="([0-9a-f]+)">/.exec(html)?.[1] ?? null;
 
@@ -33,19 +34,33 @@ export class Fresh {
     this.reload();
     return true;
   }
+
+  // For a page that can't get one of its own files any more: WebKit remembers a file that didn't load, when another asks for it or it was
+  // preloaded, for as long as the page is open (January 2027). Loaded again, then, if nothing is going on and the website answers.
+  async again() {
+    if (!this.store || !this.idle()) return false;
+    const kept = read(this.store), now = this.now(), n = now - (kept.again?.at ?? -Infinity) < AGAIN_MS ? kept.again.n : 0;
+    if (n >= AGAIN_MOST) return false;
+    let there = '';
+    try { there = await this.page(); } catch { /* offline */ }
+    if (!there || !this.idle()) return false;
+    try { this.store.setItem(KEY, JSON.stringify({ ...kept, screen: this.screen(), again: { at: now, n: n + 1 } })); } catch { return false; }
+    this.reload();
+    return true;
+  }
 }
 
 // The screen a page that has just loaded itself again was showing, once; null otherwise.
 export function reopened(store = tabStorage()) {
   if (!store) return null;
-  const { build, screen } = read(store);
+  const { screen, ...rest } = read(store);
   if (!screen) return null;
-  try { store.setItem(KEY, JSON.stringify({ build })); } catch { return null; }
+  try { store.setItem(KEY, JSON.stringify(rest)); } catch { return null; }
   return screen;
 }
 
 // A part of the page fetched later (`load`, an import): a connection that drops it once mustn't end a sign-in that otherwise works.
-// Browsers ask again when told to (Chrome 159 and WebKit, January 2027).
+// Chrome asks again when told to; WebKit does for the file itself, not for one that it imports: Fresh.again.
 export async function keepTrying(load, { waits = [300, 700, 1500, 3000], wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   for (const ms of waits) {
     try { return await load(); } catch { await wait(ms); }

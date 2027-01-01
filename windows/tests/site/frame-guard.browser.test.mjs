@@ -47,6 +47,18 @@ test('opened directly: runs', async () => {
   await page.close();
 });
 
+for (const file of ['js/shared/renew.js', 'js/connect.js', 'css/perch.css']) test(`one of its files (${file}) does not load at first: the page still starts, by itself`, async () => {
+  const page = await openPage(stack, 'about:blank');
+  await page.send('Network.enable');
+  await page.send('Network.setBlockedURLs', { urls: [`*/${file}`] });
+  await page.goto(stack.connectUrl());
+  await sleep(1500);
+  await page.send('Network.setBlockedURLs', { urls: [] });
+  const st = await page.waitFor(`[...document.querySelectorAll('link[rel=stylesheet]')].every(l => l.sheet) && (${STATE})`);
+  assert.equal(st.home, true);
+  await page.close();
+});
+
 test('inside a frame on another website: works, so any page can launch Roost', async () => {
   const src = stack.connectUrl();
   const page = await openPage(stack, `${stack.otherOrigin}__test/framer.html?src=${encodeURIComponent(src)}`);
