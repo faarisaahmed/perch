@@ -64,6 +64,10 @@ const CLOSE_DELAY_MS = 250;
 export const QP_MIN_FPS = 10;
 const QP_BACK_FPS = 24;
 const QP_UP = 7, QP_DOWN = 3, QP_NONE = 51;
+// A page of type scrolled at that detail takes this many times what its size does without the cap. At 1280 wide the picture stood still for 7
+// to 14 of 38 s on links of 2 and 3 Mbit/s (0.2 to 2.4 in Balanced), and for 0.3 on 4.5 (mini-sharpmid.sh, 1 January 2027).
+const SHARP_ROOM = 2.2, SHARP_MOST = 0.8; // ... and never more than this share of the preset's own bitrate
+const SHARP_BACK = 1.15;                  // the cap comes back with this much to spare
 
 const seconds = ms => Math.max(1, Math.ceil(ms / 1000));
 const cleanLabel = s => (typeof s === 'string' ? s.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64) : '');
@@ -555,7 +559,8 @@ export class Session {
     this._timer(() => {
       if (this.pathless) return;
       this.lastSample = this.media.sample();
-      if (!this.guest && this._adjustQp(this.lastSample)) this.hub.maxQpChanged?.(this);
+      const sharp = this.guest ? null : this._followLink(this.lastSample);
+      if (sharp === 'size') this.hub.captureChanged(this); else if (sharp) this.hub.maxQpChanged?.(this);
       // A link that can't carry this picture size at full frame rate gets a smaller picture (and the size comes back
       // when the link does), except in a preset that holds its size (Sharp): there it gets fewer frames instead.
       if (!this.guest) {
@@ -633,19 +638,30 @@ export class Session {
     const full = sample.kbps >= 0.7 * sample.target;
     if (full && sample.fps < QP_MIN_FPS && base + this.qpLift < QP_NONE) this.qpLift = Math.min(QP_NONE - base, this.qpLift + QP_UP);
     // (Left off only because the link was slow, and it isn't: all of it at once. In steps, a link of 30 Mbit/s had it after 14 s.)
-    else if (this.qpUntried && this.qpLift > 0 && this._carriesFull() && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = 0;
-    else if (sample.fps >= QP_BACK_FPS && this.qpLift > 0 && this._carriesFull() && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = Math.max(0, this.qpLift - QP_DOWN);
+    else if (this.qpUntried && this.qpLift > 0 && this._carriesFull(SHARP_BACK) && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = 0;
+    else if (sample.fps >= QP_BACK_FPS && this.qpLift > 0 && this._carriesFull(SHARP_BACK) && (this.governor.cap ?? Infinity) >= this.wantedEdge()) this.qpLift = Math.max(0, this.qpLift - QP_DOWN);
     if (this.qpLift === before) return false;
     this.qpUntried = false;
     this.log?.info(`detail cap ${this.captureMaxQp() ? `QP ${this.captureMaxQp()}` : 'off'} (${sample.fps} frames a second at ${sample.kbps} kbit/s of ${sample.target})`);
     return true;
   }
 
-  // Whether the link, as far as it is known, carries this preset's full size at all.
-  _carriesFull() { return !(this.media?.bitrate.target < this.governor.need(this.wantedEdge())); }
+  // Whether the link, as far as it is known, carries this preset's full size and detail.
+  _carriesFull(room = 1) {
+    const needs = Math.min(this.governor.from(this.wantedEdge()) * SHARP_ROOM, this._preset().kbps * SHARP_MOST);
+    return !(this.media?.bitrate.target < needs * room);
+  }
 
-  // Sharp chosen on a link known to be too slow for it: no cap, and the size that fits, at once. Its first whole picture at full size and
-  // detail took 3.7 s at 539 kbit/s, and the cap then gave way a step every two seconds.
+  // Sharp as the link changes, once a status period: what moved, 'size' or 'qp', or null.
+  _followLink(sample) {
+    if (!this._holdsSize() || this._carriesFull()) return this._adjustQp(sample) ? 'qp' : null;
+    const edge = this.captureEdge();
+    this._fitSharp();
+    return this.captureEdge() === edge ? 'qp' : 'size';
+  }
+
+  // Sharp on a link known to be too slow for it, chosen there or slower since: no cap, and the size that fits, at once. Its first
+  // whole picture at full size and detail took 3.7 s at 539 kbit/s, and the cap then gave way a step every two seconds.
   _fitSharp() {
     const p = this._preset();
     if (this.guest || !p.holdSize || !p.maxQp || this._carriesFull()) return;

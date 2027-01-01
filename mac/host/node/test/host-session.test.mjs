@@ -1470,7 +1470,7 @@ test('Sharp keeps its picture size on a slow link; the other presets step down',
 // A stand-in for a session with the picture-sizing methods only.
 function standIn(quality) {
   const s = { quality, viewEdge: null, governor: new ResolutionGovernor(), qpLift: 0, qpLiftFor: null };
-  for (const name of ['wantedEdge', 'captureEdge', 'captureMaxQp', '_preset', '_holdsSize', '_adjustQp', '_carriesFull', '_fitSharp']) s[name] = Session.prototype[name].bind(s);
+  for (const name of ['wantedEdge', 'captureEdge', 'captureMaxQp', '_preset', '_holdsSize', '_adjustQp', '_carriesFull', '_fitSharp', '_followLink']) s[name] = Session.prototype[name].bind(s);
   return s;
 }
 
@@ -1526,6 +1526,21 @@ test('Sharp chosen on a link known to be too slow for it: no cap and the size th
   assert.deepEqual([at(6000).captureEdge(), at(6000).captureMaxQp()], [1280, 30]);
   const b = standIn('balanced'); b.media = { bitrate: { target: 540 } }; b._fitSharp();
   assert.equal(b.governor.cap, null);
+});
+
+test('Sharp on a link that carries its size but not its detail while a page scrolls: no cap, until there is room for it', () => {
+  const s = standIn('sharp'); s.viewEdge = 1280; s.media = { bitrate: { target: 6000 } };
+  const period = (target, fps = 30) => { s.media.bitrate.target = target; return [s._followLink({ fps, kbps: 400, target }), s.captureEdge(), s.captureMaxQp()]; };
+  assert.deepEqual(period(6000), [null, 1280, 30]);
+  assert.deepEqual(period(2800), ['qp', 1280, undefined], 'a link of 3 Mbit/s: the size stays');
+  assert.deepEqual(period(3200), [null, 1280, undefined], 'a little more is no reason');
+  assert.deepEqual(period(4500), ['qp', 1280, 30], 'all of it at once');
+  assert.deepEqual(period(1000), ['size', 960, undefined], 'slower still: the size as well');
+  assert.deepEqual(period(1000), [null, 960, undefined], 'said once');
+  // The largest sizes ask for no more than a share of what Sharp starts with: a fast link is never short of it.
+  const big = standIn('sharp'); big.viewEdge = 2560; big.media = { bitrate: { target: QUALITY.sharp.kbps } };
+  assert.equal(big._followLink({ fps: 30, kbps: 400, target: QUALITY.sharp.kbps }), null);
+  assert.equal(big.captureMaxQp(), 30);
 });
 
 test('what the viewer showed goes in the log as one line, at most every 10 s, and nonsense is left out', async () => {
