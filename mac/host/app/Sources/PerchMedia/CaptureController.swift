@@ -761,6 +761,7 @@ public final class CaptureController: @unchecked Sendable {
     /// A new detail cap on the running capture (51: none), with no new encoder and no keyframe.
     public func setMaxQP(_ qp: Int) {
         let cap: Int? = qp >= H264Encoder.noQPCap ? nil : qp
+        lock.withLock { lastRequest?.maxQP = cap } // (a capture started again keeps it)
         guard let s = lock.withLock({ current }), s.request.maxQP != cap else { return }
         s.setMaxQP(cap)
         log("detail cap now \(cap.map { "QP \($0)" } ?? "off") (the link)")

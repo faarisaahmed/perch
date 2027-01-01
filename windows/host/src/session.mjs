@@ -923,7 +923,7 @@ export class Session {
         this.governor.reset();
         this._presetRates();
         this._fitSharp();
-        this.hub.captureChanged(this);
+        this.hub.qualityChanged(this);
         return;
       case 'hide':
         // The PC's own screen black and its speakers off, or back.

@@ -75,6 +75,9 @@ function cleanWindows(list) {
   }));
 }
 
+// What a capture is, without what the running encoder can be told (bitrate, detail cap).
+const captureKey = ({ kbps, maxQp, ...rest }) => rest;
+
 export class Controller {
   constructor({ config, store, auth, rendezvous, app, log = silentLog(), updater = null, now = () => Date.now(),
     authTimeoutMs = AUTH_TIMEOUT_MS, relay = null }) {
@@ -501,12 +504,16 @@ export class Controller {
 
   _sendCapture(session, kbps = session.media?.bitrate.target) {
     session.log?.debug?.('capture asked for');
+    this.app.command('capture', this._capture(session, kbps));
+  }
+
+  _capture(session, kbps) {
     const preset = QUALITY[session.quality] ?? QUALITY[DEFAULT_QUALITY];
     // Detail first (Sharp): the encoder drops frames rather than go coarser than this. An older app ignores it.
     // (undefined from the session is no cap: Sharp's may have given way to a slow link.)
     const maxQp = session.captureMaxQp ? session.captureMaxQp() : preset.maxQp;
     this.captureOn = true;
-    this.app.command('capture', {
+    const capture = {
       on: true, display: this._display(session.display).id,
       // The size the link and the viewer's screen call for, and the bitrate the link is carrying right now (not the
       // preset's starting value, which would undo what bitrate control has learned).
@@ -519,7 +526,9 @@ export class Controller {
       speakers: this._speakers(), stream: this.store.settings.streamVolume,
       // One picture goes to every viewer: HEVC or High only when all of them agreed to it.
       profile: (this.lastProfile = this._captureProfile()),
-    });
+    };
+    this.lastCapture = captureKey(capture);
+    return capture;
   }
 
   // Every viewer's page has been out of sight for a while (session.mjs REST_AFTER_MS).
@@ -662,12 +671,23 @@ export class Controller {
     this._sendCapture(session, kbps);
   }
 
+  // Another quality. When only the bitrate and the detail cap differ, the running encoder is told, with no whole picture: in the middle of
+  // a scroll that one backed a 1 Mbit/s relay link up for 5 s, at 4 pictures a second (mini-relaysharp.sh, 1 January 2027).
+  qualityChanged(session) {
+    if (session !== this.leader) return;
+    const was = this.lastCapture;
+    if (!this.captureOn || this.firstCaptureTimer || !was) return this.captureChanged(session);
+    const c = this._capture(session, session.media?.bitrate.target);
+    if (JSON.stringify(this.lastCapture) !== JSON.stringify(was)) return this.captureChanged(session);
+    this.app.command('bitrate', { kbps: c.kbps, maxQp: c.maxQp ?? 51 });
+  }
+
   // Only the frames a second changed: told to the running encoder, with no whole picture. As a new capture it took one, and a
   // 3 Mbit/s link stood still for 0.6 s for it, 4 s into every session (real.bench.mjs, December 2026).
   fpsChanged(session, kbps = session.media?.bitrate.target ?? 0) {
     if (session !== this.leader) return;
     if (!this.captureOn) return this.captureChanged(session, kbps);
-    if (!this.slowed) this.app.command('bitrate', { kbps, fps: session.captureFps() }); // (else with the next capture: restChanged)
+    if (!this.slowed) { this.app.command('bitrate', { kbps, fps: session.captureFps() }); if (this.lastCapture) this.lastCapture.fps = session.captureFps(); } // (else with the next capture: restChanged)
   }
 
   // Any viewer may need a fresh picture to start from (a guest joining, a lost packet).

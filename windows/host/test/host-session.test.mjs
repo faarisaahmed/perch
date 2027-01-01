@@ -1095,11 +1095,37 @@ test('the picture is no bigger than the viewer\'s screen, and capture keeps the 
   v.send({ t: 'view', edge: 'big' });
   v.send({ t: 'view', edge: 1200 });
   v.send({ t: 'quality', preset: 'fast' });
-  const fast = await app.waitForCommand(c => c.c === 'capture' && c.on, { since });
-  assert.deepEqual([fast.maxEdge, fast.fps, fast.kbps], [1280, 60, QUALITY.smooth.kbps],
-    'Smooth\'s old name still works: 60 frames a second, still phone-sized');
-  assert.equal(app.commands.slice(since).filter(c => c.c === 'capture').length, 1);
+  const fast = await app.waitForCommand(c => c.c === 'bitrate' && c.maxQp, { since });
+  assert.deepEqual([phone.fps, fast.kbps, fast.maxQp], [60, QUALITY.smooth.kbps, 51], 'Smooth\'s old name still works: the same size and frames a second');
+  assert.equal(app.commands.slice(since).filter(c => c.c === 'capture').length, 0);
   assert.ok(v.firstReply.caps.includes('fps60') && v.firstReply.caps.includes('view'));
+});
+
+test('another quality at the same size goes to the running encoder, with no whole picture; at another size it is a new capture', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app } = ctx;
+  const { v, end } = await passkey(t, ctx, { answerExtra: { view: 1 }, codeExtra: { view: { edge: 1170 } } });
+  assert.equal(end.t, 'ready');
+  const captures = since => app.commands.slice(since).filter(c => ['capture', 'keyframe'].includes(c.c)).length;
+  await app.waitForCommand(c => c.c === 'capture' && c.on);
+  await sleep(600); // past the first picture
+  let since = app.commands.length;
+  v.send({ t: 'quality', preset: 'sharp' });
+  const sharp = await app.waitForCommand(c => c.c === 'bitrate' && c.maxQp, { since });
+  assert.deepEqual([sharp.kbps, sharp.maxQp], [QUALITY.sharp.kbps, 30]);
+  await sleep(200);
+  assert.equal(captures(since), 0);
+  since = app.commands.length;
+  v.send({ t: 'quality', preset: 'balanced' });
+  assert.equal((await app.waitForCommand(c => c.c === 'bitrate' && c.maxQp, { since })).maxQp, 51, 'and the cap goes with Sharp');
+  assert.equal(captures(since), 0);
+  // A screen large enough to show the difference in size.
+  v.send({ t: 'view', edge: 3000 });
+  await app.waitForCommand(c => c.c === 'capture' && c.maxEdge === QUALITY.balanced.maxEdge, { since });
+  since = app.commands.length;
+  v.send({ t: 'quality', preset: 'sharp' });
+  const big = await app.waitForCommand(c => c.c === 'capture' && c.on, { since });
+  assert.deepEqual([big.maxEdge, big.maxQp], [QUALITY.sharp.maxEdge, 30]);
 });
 
 test('a viewer that says it reports its screen size at once gets its first picture at that size', async (t) => {
