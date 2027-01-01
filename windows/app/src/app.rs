@@ -2,7 +2,7 @@
 //! tray, power and notification changes, and reports what happens on the PC back to it as events.
 //! docs/PROTOCOL.md "App ⇄ host process (IPC)" and docs/WINDOWS-APP.md. Runs on its own thread; the Windows UI
 //! (tray, curtain) lives on the main thread in sys.
-use crate::capture::{CaptureController, Shown, Sink};
+use crate::capture::{Dragged, CaptureController, Shown, Sink};
 use crate::host::{HostEvent, HostProcess, Link};
 use crate::ipc::{self, kind};
 use crate::jsonv::{self, Obj};
@@ -103,7 +103,7 @@ impl App {
         });
         let mut capture = CaptureController::new(Arc::new(out.clone()), sources, audio, displays, find);
         capture.looker = Some(Arc::new(move || if synthetic { crate::pointer::synthetic() } else { sys::pointer_looker() }));
-        let input_tx = Self::start_input(&o, out.clone(), capture.shown.clone());
+        let input_tx = Self::start_input(&o, out.clone(), capture.shown.clone(), capture.dragged.clone());
         let mic: Arc<Mutex<Option<sys::MicPlayer>>> = Arc::new(Mutex::new(None));
         let (mic_tx, mic_rx) = mpsc::channel::<Vec<u8>>();
         let m = mic.clone();
@@ -115,7 +115,7 @@ impl App {
             test_clipboard: (String::new(), None), last_status: Obj::new() }
     }
 
-    fn start_input(o: &Options, out: HostOut, shown: Arc<Mutex<Option<Shown>>>) -> Sender<InputMsg> {
+    fn start_input(o: &Options, out: HostOut, shown: Arc<Mutex<Option<Shown>>>, dragged: Dragged) -> Sender<InputMsg> {
         let (tx, rx) = mpsc::channel::<InputMsg>();
         let echo = o.echo_input;
         let synthetic = o.synthetic;
@@ -125,9 +125,13 @@ impl App {
             let mut planner = Planner::new(Rect::default());
             let focus_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let bounds = |shown: &Arc<Mutex<Option<Shown>>>| -> Rect {
-                if let Some(s) = shown.lock().unwrap().as_ref() { return s.input_bounds(); }
+                if let Some(s) = shown.lock().unwrap().as_ref() { return s.bounds_in(&dragged); }
                 if synthetic { return system::synthetic_display().rect; }
                 sys::displays().into_iter().find(|d| d.main).map(|d| d.rect).unwrap_or(Rect::new(0.0, 0.0, 1920.0, 1080.0))
+            };
+            let hold = |planner: &Planner| {
+                let mut d = dragged.lock().unwrap();
+                *d = if planner.holds_button() { d.or(Some(planner.bounds)) } else { None };
             };
             let perform = |plan: Vec<Planned>, msg: Value| {
                 if echo {
@@ -161,7 +165,9 @@ impl App {
                         if !echo && sys::lock_screen_input(&payload) { continue; }
                         let Some(msg) = ipc::parse_object(&payload) else { warn!("ignored an input frame that isn't a JSON object"); continue };
                         planner.bounds = bounds(&shown);
-                        perform(planner.plan(&msg), Value::Object(msg.clone()));
+                        let plan = planner.plan(&msg);
+                        hold(&planner);
+                        perform(plan, Value::Object(msg.clone()));
                         // After a left click is let go: does the PC now wait for typing? (So a phone opens its keyboard.)
                         if jsonv::s(&msg, "t") == Some("b") && jsonv::b(&msg, "d") == Some(false) && jsonv::i(&msg, "b") == Some(0) {
                             let y = jsonv::n(&msg, "y").unwrap_or(0.0);
@@ -192,6 +198,7 @@ impl App {
                     }
                     InputMsg::ReleaseAll(done) => {
                         let plan = planner.release_all();
+                        hold(&planner);
                         if !plan.is_empty() { perform(plan, json!({"t": "rel", "source": "app"})); }
                         if let Some(d) = done { let _ = d.send(()); }
                     }

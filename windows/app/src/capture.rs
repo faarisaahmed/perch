@@ -102,7 +102,16 @@ pub struct Shown {
     pub audio: bool,
 }
 
+/// The part of the screen in the picture when the button now held went down, with one window shown by itself. The picture goes
+/// after a window being dragged: each move then counted from the window's new place, and it ran away from the finger.
+pub type Dragged = Arc<Mutex<Option<Rect>>>;
+
 impl Shown {
+    /// Where input goes, and where the pointer is said to be.
+    pub fn bounds_in(&self, dragged: &Dragged) -> Rect {
+        match *dragged.lock().unwrap() { Some(r) if self.region.is_some() => r, _ => self.input_bounds() }
+    }
+
     /// The part of the virtual desktop in the picture: input maps onto it.
     pub fn input_bounds(&self) -> Rect {
         match self.region {
@@ -126,6 +135,7 @@ pub struct CaptureController {
     find_window: FindWindow,
     session: Option<Session>,
     pub shown: Arc<Mutex<Option<Shown>>>,
+    pub dragged: Dragged,
     audio: Option<Box<dyn AudioCapture>>,
     pipeline: Arc<Mutex<Option<AudioPipeline>>>,
     levels: AudioLevels,
@@ -141,7 +151,7 @@ pub struct CaptureController {
 
 impl CaptureController {
     pub fn new(sink: Arc<dyn Sink>, sources: SourceFactory, audio_factory: AudioFactory, displays: Displays, find_window: FindWindow) -> Self {
-        Self { sink, sources, audio_factory, displays, find_window, session: None, shown: Arc::new(Mutex::new(None)),
+        Self { sink, sources, audio_factory, displays, find_window, session: None, shown: Arc::new(Mutex::new(None)), dragged: Arc::default(),
             audio: None, pipeline: Arc::new(Mutex::new(None)), levels: AudioLevels::NORMAL, last_request: None,
             pending_size: None, failures: Arc::new(Mutex::new(vec![])), looker: None, pointer: None }
     }
@@ -335,7 +345,7 @@ impl CaptureController {
         let without = self.session.as_ref().is_some_and(|s| !s.request.pointer);
         if without { e["pointer"] = json!(false); }
         self.sink.event(e);
-        if let (true, Some(l)) = (without, &self.looker) { self.pointer = Some(PointerWatch::start(l(), self.shown.clone(), self.sink.clone())); }
+        if let (true, Some(l)) = (without, &self.looker) { self.pointer = Some(PointerWatch::start(l(), self.shown.clone(), self.dragged.clone(), self.sink.clone())); }
     }
 
     /// Stops capture. `notify` false is for when there is no host left to tell.
@@ -665,6 +675,19 @@ mod tests {
         assert!(named(from, "capture-started")[0].get("pointer").is_none(), "in the picture again");
         assert!(named(from, "pointer-at").is_empty() && named(from, "pointer-shape").is_empty(), "and no more of it");
         c.stop("requested", true);
+    }
+
+    #[test]
+    fn a_window_being_dragged_is_measured_from_where_the_button_went_down() {
+        let display = crate::system::synthetic_display();
+        let (from, now) = (Rect::new(10.0, 20.0, 400.0, 300.0), Rect::new(90.0, 20.0, 400.0, 300.0));
+        let mut s = Shown { display: display.clone(), region: Some(now), window: Some(7), width: 400, height: 300, fps: 30, audio: false };
+        let dragged = Dragged::default();
+        assert_eq!(s.bounds_in(&dragged), s.input_bounds());
+        *dragged.lock().unwrap() = Some(from);
+        assert_eq!(s.bounds_in(&dragged), from);
+        s.region = None; // the whole screen again meanwhile
+        assert_eq!(s.bounds_in(&dragged), display.rect);
     }
 
     #[test]

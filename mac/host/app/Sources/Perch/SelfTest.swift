@@ -740,6 +740,20 @@ enum SelfTest {
             && CaptureRequest(command: ["on": true, "window": "7"]).window == nil)
         check("capture request: the pointer is in the picture unless told otherwise", r.pointer
             && !CaptureRequest(command: ["on": true, "pointer": false]).pointer && CaptureRequest(command: ["on": true, "pointer": "no"]).pointer)
+        // One window shown by itself, dragged: the picture goes after it, the finger's way counts from where the button went down.
+        let drag = InputHandler(echo: true, synthetic: true)
+        var shownPart = CGRect(x: 100, y: 50, width: 800, height: 500)
+        var went: [Double] = []
+        drag.region = { shownPart }
+        drag.onEcho = { for e in $0["out"] as? [[String: Any]] ?? [] { went.append(e["x"] as? Double ?? -1) } }
+        let send = { (s: String) in drag.handle(Data(s.utf8)); drag.settle() }
+        send(#"{"t":"b","b":0,"d":true,"x":0.5,"y":0,"n":1}"#)
+        shownPart.origin.x = 180
+        send(#"{"t":"m","x":0.6,"y":0}"#)
+        let whileHeld = drag.bounds().minX
+        send(#"{"t":"b","b":0,"d":false,"x":0.6,"y":0,"n":1}"#)
+        send(#"{"t":"m","x":0.5,"y":0}"#)
+        check("input: dragging the one window shown goes as far as the finger", went == [500, 500, 580, 580, 580] && whileHeld == 100 && drag.bounds().minX == 180, "\(went) \(whileHeld)")
         // The pointer told apart from the picture: its shape once, with its image, and where it is; then nothing until it changes.
         _ = NSApplication.shared // (without one there is no standard arrow)
         let pw = PointerWatch(synthetic: true)

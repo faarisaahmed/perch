@@ -72,3 +72,33 @@ test('a key held on the picture and let go after the focus moved (a shortcut of 
   assert.equal(k.held.size, 0);
   assert.equal(stopped, 0, 'the toolbar keeps its own keys');
 });
+
+test('Enter typed right after a paste waits for it; not for ever, nor after the focus is gone', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const make = () => {
+    const sent = [], k = new KeyboardInput({ surface: thing(), softkbd: thing(), keysBar: thing(), session: { sendInput: m => sent.push(m) }, swapCtrlCmd: () => false, onPasteKey: () => true });
+    const key = (type, code, key, held) => k._key({ type, code, key, target: k.surface, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, metaKey: held, preventDefault() {}, stopPropagation() {} });
+    key('keydown', 'MetaLeft', 'Meta', true); key('keydown', 'KeyV', 'v', true); key('keyup', 'MetaLeft', 'Meta', false);
+    key('keydown', 'Enter', 'Enter', false); key('keyup', 'Enter', 'Enter', false);
+    return { k, key, said: () => sent.splice(0).map(m => m.t === 'rel' ? 'rel' : m.c + (m.d ? '+' : '-')).join(' ') };
+  };
+  let m = make();
+  assert.equal(m.said(), 'MetaLeft+ MetaLeft-', 'a click meanwhile is a plain one');
+  m.k.pasteKey();
+  const all = m.said();
+  assert.ok(all.indexOf('KeyV-') > 0 && all.indexOf('KeyV-') < all.indexOf('Enter+') && all.endsWith('Enter+ Enter-'), all);
+  m.key('keydown', 'KeyA', 'a', false);
+  assert.equal(m.said(), 'KeyA+', 'and nothing waits after it');
+  m = make(); m.said();
+  t.mock.timers.tick(3000);
+  assert.ok(m.said().endsWith('Enter+ Enter-'), 'no paste came');
+  m = make(); m.said();
+  m.k.releaseAll(); t.mock.timers.tick(5000);
+  assert.equal(m.said(), 'rel');
+  // Another shortcut while the keys are still down: in order, and nothing stays down when the focus goes.
+  m = make(); m.k.pasteOver(); m.said();
+  m.key('keydown', 'MetaLeft', 'Meta', true); m.key('keydown', 'KeyV', 'v', true); m.key('keydown', 'KeyA', 'a', true); m.key('keyup', 'MetaLeft', 'Meta', false);
+  assert.equal(m.said(), 'MetaLeft+', 'the letting go waits behind the A');
+  m.k.releaseAll();
+  assert.equal(m.said(), 'rel');
+});

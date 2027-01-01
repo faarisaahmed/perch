@@ -17,6 +17,8 @@ const SENTINEL = ' ';
 
 const META_KEY = /^(Meta|OS)(Left|Right)$/; // ⌘ itself, whatever it stands for
 
+const AFTER_PASTE_MS = 3000; // longer than this what is typed doesn't wait for a paste
+
 export class KeyboardInput {
   // shortcut(id): what a Key deck button with data-key="id" presses ({code, key, m}), or null.
   // onPasteKey(): Ctrl+V (⌘V with "⌘ is Ctrl") was pressed; true means the viewer pastes this device's clipboard on
@@ -89,7 +91,10 @@ export class KeyboardInput {
   // Lets go of every key and button on the PC (the viewer lost focus, so it would never see them come back up).
   releaseAll() {
     this.down.clear();
-    if (this.held.size || this.sticky) this.session.sendInput({ t: 'rel' });
+    const waited = this.afterPaste?.length; // (one let go may be among them)
+    this.afterPaste = null;
+    clearTimeout(this.afterTimer);
+    if (this.held.size || this.sticky || waited) this.session.sendInput({ t: 'rel' });
     this.held.clear();
     this._setSticky(0);
   }
@@ -109,7 +114,7 @@ export class KeyboardInput {
     if (!inSoft && target !== this.surface && target !== document.body && target !== document.documentElement) {
       // Pressed on the picture, let go elsewhere (a shortcut of this page's moved the focus): the PC hears of it, and this page too.
       const up = e.type === 'keyup' && keyMessage(e, { swapCtrlCmd: this.swapCtrlCmd() });
-      if (up) for (const m of this.held.handle(up, { physicalMeta: META_KEY.test(e.code) })) this.session.sendInput(m);
+      if (up) for (const m of this.held.handle(up, { physicalMeta: META_KEY.test(e.code) })) this._typed(m);
       return;
     }
     if (inSoft && (e.isComposing || this.composing || e.keyCode === 229)) return; // the phone keyboard's own business
@@ -123,6 +128,9 @@ export class KeyboardInput {
         this.onPasteKey()) {
       this.onActivity(e);
       this.heldBackV = true;
+      this.afterPaste ??= [];
+      clearTimeout(this.afterTimer);
+      this.afterTimer = setTimeout(() => this.pasteOver(), AFTER_PASTE_MS);
       return;
     }
     if (msg.c === 'KeyV' && msg.d) this.heldBackV = false; // (a Mac viewer never sends V's keyup while ⌘ is down)
@@ -135,13 +143,23 @@ export class KeyboardInput {
     e.stopPropagation();
     this.onActivity(e);
     if (this.sticky && msg.d && !isModifier(msg.c)) {
-      for (const m of pressMessages(msg.c, msg.k, msg.m | this.sticky)) this.session.sendInput(m);
+      for (const m of pressMessages(msg.c, msg.k, msg.m | this.sticky)) this._typed(m);
       this._setSticky(0);
       return;
     }
     if (this.sticky && !msg.d && !isModifier(msg.c)) return; // its press already went out with the sticky keys
     const physicalMeta = META_KEY.test(e.code);
-    for (const m of this.held.handle(msg, { physicalMeta })) this.session.sendInput(m);
+    for (const m of this.held.handle(msg, { physicalMeta })) this._typed(m);
+  }
+
+  // What is typed after a paste waits for it: Enter got to the PC before the picture or text it was meant to send.
+  // (Not the letting go of the paste's own keys: clicks and scrolling meanwhile would be with Ctrl or ⌘ held.)
+  _typed(m) { if (this.afterPaste && (m.d || this.afterPaste.length)) this.afterPaste.push(m); else this.session.sendInput(m); }
+  pasteOver() {
+    clearTimeout(this.afterTimer);
+    const typed = this.afterPaste ?? [];
+    this.afterPaste = null;
+    for (const m of typed) this.session.sendInput(m);
   }
 
   // --- phone keyboard ---
@@ -237,6 +255,7 @@ export class KeyboardInput {
       ? [{ t: 'k', c: 'KeyV', k: 'v', d: true, m: CTRL }, { t: 'k', c: 'KeyV', k: 'v', d: false, m: CTRL }]
       : pressMessages('KeyV', 'v', CTRL);
     for (const m of msgs) this.session.sendInput(m);
+    this.pasteOver();
   }
 
   _press(s) {

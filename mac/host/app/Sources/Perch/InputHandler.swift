@@ -19,6 +19,11 @@ final class InputHandler: @unchecked Sendable {
     /// When one window is being shown: the part of the screen in the picture (global points). Input maps onto that.
     var region: () -> CGRect? = { nil }
 
+    /// That part as it was when the button now held went down. The picture goes after a window being dragged, a few times a
+    /// second: each move then counted from the window's new place, and it ran away from the finger.
+    private let dragLock = NSLock()
+    private var dragPart: CGRect?
+
     private let queue = DispatchQueue(label: "perch.input", qos: .userInteractive)
     private let echo: Bool
     private let synthetic: Bool
@@ -114,7 +119,11 @@ final class InputHandler: @unchecked Sendable {
         if wait { queue.sync(execute: work) } else { queue.async(execute: work) }
     }
 
+    /// Waits until everything handed in so far is done (self-test).
+    func settle() { queue.sync {} }
+
     private func perform(_ plan: [PlannedEvent], for msg: [String: Any]) {
+        dragLock.withLock { dragPart = planner.heldButtons.isEmpty ? nil : dragPart ?? planner.bounds }
         if echo {
             // `at`: when it would have been posted (wall-clock ms), so a test can time the trip from the browser.
             onEcho?(["e": "input-echo", "ev": msg, "out": plan.map(\.json), "at": Int64(Date().timeIntervalSince1970 * 1000)])
@@ -133,7 +142,7 @@ final class InputHandler: @unchecked Sendable {
     }
 
     func bounds() -> CGRect {
-        if let r = region(), !r.isEmpty { return r }
+        if let r = region(), !r.isEmpty { return dragLock.withLock { dragPart } ?? r }
         if synthetic { return Displays.synthetic.bounds }
         let id = displayID() ?? CGMainDisplayID()
         let b = CGDisplayBounds(id)

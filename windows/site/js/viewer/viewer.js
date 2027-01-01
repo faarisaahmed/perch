@@ -504,6 +504,7 @@ export class Viewer {
         this.keys.pasteKey();
         if (this.clipSentImage) this._clipNote('Pasted on your PC.', 'paste');
       } else {
+        this.keys.pasteOver();
         this._clipNote('Your PC didn’t take that.', 'paste');
       }
       return;
@@ -552,7 +553,7 @@ export class Viewer {
     if (file && file.size > MAX_CLIP_IMAGE) {
       this._clipNote('That picture is too big to send (20 MB at most).', 'paste');
       file = null;
-      if (!text) return;
+      if (!text) return this.keys.pasteOver();
     }
     if (!text && !file) { this.keys.pasteKey(); return; }
     const msg = { t: 'clip-set', paste: false };
@@ -560,7 +561,7 @@ export class Viewer {
     if (file) {
       if (file.size > 1024 * 1024) this._clipNote('Sending the picture…', 'paste', 0);
       let b64;
-      try { b64 = await blobToBase64(file); } catch { this._clipNote('Couldn’t read that picture.', 'paste'); return; }
+      try { b64 = await blobToBase64(file); } catch { this._clipNote('Couldn’t read that picture.', 'paste'); return this.keys.pasteOver(); }
       const id = Math.random().toString(36).slice(2, 12);
       const n = Math.ceil(b64.length / CLIP_PART);
       for (let i = 0; i < n; i++) {

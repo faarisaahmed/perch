@@ -109,6 +109,7 @@ impl Planner {
         Self { bounds, held_buttons: vec![], held_keys: vec![], cursor: None, wheel_rest: (0.0, 0.0), pinch: None }
     }
 
+    pub fn holds_button(&self) -> bool { !self.held_buttons.is_empty() }
     pub fn is_holding_anything(&self) -> bool { !self.held_buttons.is_empty() || !self.held_keys.is_empty() || self.pinch.is_some() }
 
     pub fn plan(&mut self, msg: &Obj) -> Vec<Planned> {

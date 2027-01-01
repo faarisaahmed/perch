@@ -5,7 +5,7 @@
 //!   {"e":"pointer-shape","n":0}                      hidden
 //!   {"e":"pointer-at","x":0…1,"y":0…1}               where it is in the shown part
 //! `png` comes only the first time a shape is seen; after that `n` names it.
-use crate::capture::{Shown, Sink};
+use crate::capture::{Dragged, Shown, Sink};
 use crate::planner::Rect;
 use base64::Engine;
 use serde_json::{json, Value};
@@ -112,12 +112,12 @@ pub fn synthetic() -> Looker {
 pub struct PointerWatch { stop: Option<mpsc::Sender<()>>, thread: Option<std::thread::JoinHandle<()>> }
 
 impl PointerWatch {
-    pub fn start(mut looker: Looker, shown: Arc<Mutex<Option<Shown>>>, sink: Arc<dyn Sink>) -> Self {
+    pub fn start(mut looker: Looker, shown: Arc<Mutex<Option<Shown>>>, dragged: Dragged, sink: Arc<dyn Sink>) -> Self {
         let (stop, stopped) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new().name("roost-pointer".into()).spawn(move || {
             let mut teller = Teller::default();
             loop {
-                let bounds = shown.lock().unwrap().as_ref().map(|s| s.input_bounds());
+                let bounds = shown.lock().unwrap().as_ref().map(|s| s.bounds_in(&dragged));
                 if let Some(b) = bounds { for e in teller.news(looker(), b) { sink.event(e); } }
                 if !matches!(stopped.recv_timeout(EVERY), Err(mpsc::RecvTimeoutError::Timeout)) { return; }
             }
