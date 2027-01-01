@@ -2833,6 +2833,21 @@ test('a weak spell that is over: the speed is back in seconds, and the size with
   assert.deepEqual([r.sizes.length, r.sizes[0]?.[1] >= 3000, r.ceiling], [1, true, 0]);
 });
 
+test('a session that began in a weak moment and never carried more: tried again once nothing has cut it for a while', () => {
+  const weak = [[100, 0, m => { // (from 700: more than half of it still goes, so that is no reason to look)
+    Object.assign(m.bitrate, { lastDecrease: m.now(), ceiling: 700, ceilingAt: m.now() });
+    m.bitrate._set(600);
+  }]];
+  const r = afterWeakSpell({ rate: 20_000, before: 700, secs: 30, busy: 0.3, cuts: weak });
+  assert.ok(r.bursts.length > 0 && r.bursts[0][0] > 8, `not at once: ${JSON.stringify(r.bursts)}`);
+  assert.ok(r.targets.find(x => x[1] >= 3000)?.[0] < 16_000, JSON.stringify(r.targets));
+  // Not while a scroll fills it.
+  assert.deepEqual(afterWeakSpell({ rate: 20_000, before: 700, secs: 30, busy: 0.9, cuts: weak }).bursts, []);
+  // Still that slow: a few packets, less and less often, and it stays about there.
+  const slow = afterWeakSpell({ rate: 700, before: 700, secs: 115, busy: 0.3, cuts: weak });
+  assert.ok(slow.target <= 800 && slow.bursts.length <= 6, JSON.stringify([slow.target, slow.targets, slow.bursts]));
+});
+
 test('held under a limit that two hiccups made look like the link: looked at again after 20 s, and a link that is that slow left alone', () => {
   const twice = [[100, 0, m => {
     const b = m.bitrate, t = m.now();
@@ -2950,7 +2965,7 @@ test('no try: a target that is not far below, nothing ever cut, a page that does
   assert.deepEqual(afterWeakSpell({ rate: 20_000, low: 3500 }).bursts, []);
   const mute = afterWeakSpell({ rate: 20_000, answers: false });
   assert.equal(mute.target, 120);
-  assert.deepEqual(afterWeakSpell({ rate: 20_000, before: 200 }).bursts, [], 'one that never carried more');
+  assert.deepEqual(afterWeakSpell({ rate: 20_000, before: 200 }).bursts, [], 'one that never carried more, and is in use');
 });
 
 test('a new path: losses on the old one, and its shorter round trip, bring no cut', () => {

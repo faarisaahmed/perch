@@ -1743,6 +1743,10 @@ const NOT_AS_POOR = 2; // ... unless pictures came through at this many times wh
 // And where the target is held under a limit found twice, once nothing has cut it for this long: two hiccups about as bad are taken for the
 // link, and one of 3 Mbit/s stood at 1621 for five minutes, then for four, 960 wide at 30 pictures a second (tools/soak.mjs, 30 December 2026).
 const HELD_MS = 20_000;
+// Once nothing has cut it for this long, what the preset asks for counts, not what the link has carried before: a session that began in
+// a weak moment never carried more, and 50 s after the link was well again three of four were still 960 wide at 1.5 Mbit/s of 30
+// (host.log, 1 January 2027: a phone at home, 640 wide for 42 s). Only while little goes out, as above.
+const CALM_MS = 8000;
 // And at the first report after a cut that only delay spoke for (doubtAt), or the browser's estimate: mobile networks delay
 // packets by 100 ms and more with no queue. One at a 126 ms round trip was cut four times in a minute with nothing lost, to 960
 // wide (host.log, 25 December 2026), and a pretend one of 20 Mbit/s ended at 120 kbit/s and 8 pictures a second (latency.bench.mjs,
@@ -2163,12 +2167,15 @@ export class MediaSender {
     if (b.lastDecrease) a.poorAt = 0; // (this session's own findings, from here on)
     else if (b.ceilingHinted && !a.poorAt) a.poorAt = t;
     if (!this.echo || !this.enabled || !(b.lastDecrease || a.poorAt)) return;
-    const held = b.heldFor(HELD_MS), best = a.poorAt || b.earlyVerdict || held ? b.preset.kbps : a.best;
-    if (b.target >= best * AFRESH_UNDER) {
+    const held = b.heldFor(HELD_MS);
+    const known = a.poorAt || b.earlyVerdict || held ? b.preset.kbps : a.best, near = b.target >= known * AFRESH_UNDER;
+    const calm = near && b.target < b.preset.kbps * AFRESH_UNDER
+      && t - b.lastDecrease > (b.ceilingFound && !b.ceilingHinted && !b.ceilingGuessed ? HELD_MS : CALM_MS);
+    if (near) {
       // (Up there, and the report after it clean: the size that goes with it at once, not two or three readings later.)
       if (a.rose > a.sized && b.lastDecrease < a.rose) { a.sized = a.rose; this.onSlow(b.target, true); }
-      if (t - b.lastDecrease > AFRESH_SOON_MS) a.wait = AFRESH_MS;
-      return;
+      if (!calm && t - b.lastDecrease > AFRESH_SOON_MS) a.wait = AFRESH_MS;
+      if (!calm) return;
     }
     if (a.run && t - a.run.at < AFRESH_ANSWER_MS) return;
     // (A cut soon after it rose: it was too much after all.)
@@ -2178,9 +2185,9 @@ export class MediaSender {
     // (Unless its first picture has shown it is not: sharpening that one keeps it busy for its first 2 to 4 s, and the picture was 960 wide
     // for as long on a link of 8 Mbit/s that was remembered as 300 kbit/s: WebKit, 30 December 2026.)
     if (a.poorAt && (sent > b.target * AFRESH_IDLE && !b.notAsPoor || b.queueMs >= QUEUE_HINT_MS)) return;
-    if (held && (sent > b.target * AFRESH_IDLE || b.queueMs >= QUEUE_HINT_MS || t - a.at < HELD_MS)) return;
+    if ((held || calm) && (sent > b.target * AFRESH_IDLE || b.queueMs >= QUEUE_HINT_MS || (held && t - a.at < HELD_MS))) return;
     if (t - b.lastDecrease < a.wait || (t - a.at < a.wait && a.at !== a.rose)) return;
-    this._burst(false, best, true);
+    this._burst(false, calm ? b.preset.kbps : known, true);
   }
 
   // A few of the last packets once more, between two echoes. `feeler`: only a quarter of them, to see whether the rest is worth it.
