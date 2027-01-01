@@ -1692,14 +1692,20 @@ export class VideoClock {
 }
 
 // 48 kHz Opus clock in steps of 960 samples (20 ms). A gap in the app's timestamps (a pause in capture) becomes the
-// same gap in RTP time, and the first packet after one carries the marker bit, as RFC 7587 asks.
+// same gap in RTP time, and the first packet after one carries the marker bit, as RFC 7587 asks. Only a gap between two
+// packets is one: a sound clock a little slower than the computer's (50 in a million) was 10 ms behind every few minutes,
+// and a step left out then is 20 ms the browser makes up from the last few it has, in sound that misses nothing.
+const SOUND_GAP_STEPS = 3;
 export class AudioClock {
-  constructor() { this.base = randomU32(); this.pts0 = null; this.lastStep = -1; }
+  constructor() { this.base = randomU32(); this.pts0 = null; this.lastPts = 0; this.lastStep = -1; }
   next(ptsUs) {
-    if (this.pts0 === null) this.pts0 = ptsUs;
-    let step = Math.round((ptsUs - this.pts0) / 20000);
-    if (step <= this.lastStep) step = this.lastStep + 1;
-    const marker = step !== this.lastStep + 1 || this.lastStep < 0;
+    if (this.pts0 === null) this.pts0 = this.lastPts = ptsUs;
+    const due = this.lastStep + 1, over = Math.round((ptsUs - this.pts0) / 20000) - due;
+    const gap = over >= SOUND_GAP_STEPS && ptsUs - this.lastPts >= (SOUND_GAP_STEPS + 0.5) * 20000;
+    if (over > 0 && !gap) this.pts0 = ptsUs - due * 20000;
+    const step = gap ? due + over : due;
+    const marker = gap || this.lastStep < 0;
+    this.lastPts = ptsUs;
     this.lastStep = step;
     return { ts: (this.base + step * 960) % U32, marker };
   }

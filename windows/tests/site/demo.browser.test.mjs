@@ -346,6 +346,57 @@ test('clipboard: Ctrl+V (⌘V on a Mac) pastes this device’s picture or text o
   await page.close();
 });
 
+test('a video the phone stopped (a call, Siri, earphones taken out) starts again by itself, with its sound only when that is wanted', async () => {
+  const page = await openPage(stack, demoUrl());
+  const video = s => page.eval(`(() => { const v = document.getElementById('video'); return ${s}; })()`);
+  const look = on => page.eval(`(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, value: '${on ? 'visible' : 'hidden'}' }); document.dispatchEvent(new Event('visibilitychange')); })()`);
+  const touch = () => page.eval(`document.dispatchEvent(new PointerEvent('pointerdown'))`);
+  const now = () => video(`[v.paused, v.muted, document.getElementById('soundPrompt').hidden]`);
+  const playing = () => page.waitFor(`!document.getElementById('video').paused`);
+  await page.waitFor(`(() => { const v = document.getElementById('video'); return v.videoWidth > 0 && !v.paused; })()`);
+  // (The test picture has no sound of its own; say it has.)
+  await page.eval(`(() => { const v = window.__roost.viewer, s = v.video.srcObject; s.getAudioTracks = () => [{}]; v.ready.audio = true; v._setMuted(false); })()`);
+  assert.deepEqual(await now(), [false, false, true]);
+
+  // Stopped while the page shows: the phone gets time to do it; then the picture, and the sound after a tap.
+  await video('v.pause()');
+  await sleep(1500);
+  assert.equal((await now())[0], true);
+  await playing();
+  assert.deepEqual(await now(), [false, true, false]);
+  // Away and back: still not out of the speaker.
+  await look(false); await video('v.pause()'); await look(true);
+  await playing(); await sleep(100);
+  assert.deepEqual(await now(), [false, true, false], 'sound that stopped waits to be asked for');
+  await video(`document.getElementById('soundPrompt').click()`);
+  assert.deepEqual(await now(), [false, false, true]);
+
+  // Away and back with nothing else: as it was, also when the page is touched at once, or the pause is told late.
+  for (const how of ['wait', 'touch', 'late']) {
+    await look(false);
+    if (how === 'late') { // (the pause is told after the page shows again)
+      await page.eval(`(() => { document.getElementById('video').pause(); Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange')); })()`);
+    } else {
+      await video('v.pause()'); await sleep(50); await look(true);
+    }
+    if (how === 'touch') await touch();
+    await playing(); await sleep(100);
+    assert.deepEqual(await now(), [false, false, true], how);
+    await sleep(1100);
+  }
+  // By the relay the phone stops the page's own sound too: a touch starts that, and the offer stays while the video is silent.
+  await page.eval(`(() => { const v = window.__roost.viewer; v.session.media = { soundPaused: true, resume() {} }; v.video.pause(); })()`);
+  await sleep(50); await touch(); await sleep(50);
+  await page.eval(`window.__roost.viewer.session.media.soundPaused = false`);
+  await sleep(700);
+  assert.deepEqual(await now(), [false, true, false], 'by the relay');
+  await page.eval(`window.__roost.viewer.session.media = undefined`);
+  // A touch brings a stopped picture back at once; sound that was off is not offered.
+  await page.eval(`(() => { const v = window.__roost.viewer; v._setMuted(true); v.mutedShown = true; })()`);
+  await video('v.pause()'); await sleep(50); await touch(); await sleep(100);
+  assert.deepEqual(await now(), [false, true, true]);
+});
+
 test('desktop: mouse moves, clicks, double clicks, right clicks and scrolling', async () => {
   const page = await openPage(stack, demoUrl());
   await ready(page);

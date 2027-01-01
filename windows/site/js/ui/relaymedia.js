@@ -169,6 +169,7 @@ export class RelayMedia {
     this.stream.addTrack(dest.stream.getAudioTracks()[0]);
     // Browsers start an audio context paused until the person taps, clicks or types, and a paused one plays nothing:
     // the sound came through the relay but was never heard. Start it now if allowed, and on the first touch otherwise.
+    // (And on any later one: a call or Siri stops it too, and a phone doesn't always start it again.)
     this.resume();
     this._onGesture = () => this.resume();
     for (const type of ['pointerdown', 'keydown', 'touchend']) document.addEventListener(type, this._onGesture, true);
@@ -218,11 +219,7 @@ export class RelayMedia {
     const ac = this.audio?.ac;
     if (!ac || this.closed || ac.state === 'running' || ac.state === 'closed') return;
     ac.resume?.().then(() => {
-      if (ac.state === 'running' && this._onGesture) {
-        for (const type of ['pointerdown', 'keydown', 'touchend']) document.removeEventListener(type, this._onGesture, true);
-        this._onGesture = null;
-        this.log('relay sound: started');
-      }
+      if (ac.state === 'running') this.log('relay sound: started');
     }, () => {});
   }
 

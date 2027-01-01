@@ -49,6 +49,8 @@ const MAX_CLIP = 30000; // clipboard text, either way (the Mac has the same limi
 const MAX_CLIP_IMAGE = 20 * 1024 * 1024; // clipboard pictures, either way (the Mac has the same limit)
 const CLIP_PART = 48 * 1024;             // base64 characters per piece of a picture
 const CLIP_BACKLOG = 2 * 1024 * 1024;    // pieces wait while this much is still queued on the connection
+const PLAY_BACK_MS = 1000;               // back at the page: a video still stopped after this long is started again
+const PLAY_STOPPED_MS = 5000;            // and one stopped while the page shows (Siri, an alarm): the phone mostly does it itself when that is over
 const PASTE_WAIT_MS = 400;               // after ⌘V, how long the browser's paste event gets before the Mac pastes its own
 
 // How long "Tap for sound" shows at the start of a visit when sound is switched off.
@@ -195,6 +197,14 @@ export class Viewer {
       if (this.away.change()) this._probe();
       if (document.visibilityState === 'visible') this.autoTick?.();
     });
+    // A call, Siri, an alarm or earphones taken out stop the video on a phone, and the phone doesn't always start it again: a still
+    // picture and no sound until the person connected anew (everything still arrives, so nothing else notices).
+    this._on(this.video, 'pause', () => { if (!this.cameBack) this._playSoon(PLAY_STOPPED_MS); });
+    this._on(document, 'visibilitychange', () => {
+      this.cameBack = document.visibilityState === 'visible';
+      this._playSoon(PLAY_BACK_MS);
+    });
+    this._on(document, 'pointerdown', () => this._playAgain(), true);
     if (window.visualViewport) {
       const vv = window.visualViewport;
       const fit = () => {
@@ -312,6 +322,7 @@ export class Viewer {
     this._clearTimers();
     clearTimeout(this.hideTimer);
     clearTimeout(this.viewTimer);
+    clearTimeout(this.playTimer);
     this._micOff();
     if (this.session) { this.session.onmessage = this.session.onstream = this.session.onlink = this.session.onmicended = () => {}; }
     if (this.video) { this.video.pause(); this.video.srcObject = null; }
@@ -956,10 +967,11 @@ export class Viewer {
   async _play() {
     const v = this.video;
     const hasAudio = this.ready.audio !== false && (v.srcObject?.getAudioTracks?.().length ?? 0) > 0;
-    v.muted = !hasAudio || this.prefs.get('muted');
+    v.muted = !hasAudio || this.prefs.get('muted') || !!this.soundStopped;
     try { v.volume = this.prefs.get('volume'); } catch {}
     try {
       await v.play();
+      if (!v.muted) this.$('soundPrompt').hidden = true;
     } catch (e) {
       if (e.name !== 'NotAllowedError') return;
       // The browser wants a tap before it plays sound: play silently now, and offer the tap.
@@ -973,7 +985,7 @@ export class Viewer {
       this.$('soundPrompt').hidden = false;
       const check = () => {
         if (this.session.media?.soundPaused) return;
-        this.$('soundPrompt').hidden = true;
+        if (!this.video.muted) this.$('soundPrompt').hidden = true;
         clearInterval(this.soundCheck);
       };
       clearInterval(this.soundCheck);
@@ -989,6 +1001,23 @@ export class Viewer {
       this.timers.push(setTimeout(() => { if (this.prefs.get('muted')) this.$('soundPrompt').hidden = true; }, MUTED_HINT_MS));
     }
     this._soundUi();
+  }
+
+  _playSoon(ms) {
+    clearTimeout(this.playTimer);
+    this.playTimer = setTimeout(() => { this._playAgain(); this.cameBack = false; }, ms);
+  }
+
+  // Back from another app: as it was. Stopped while the person was looking: without sound, and the tap for it is offered
+  // (out of a phone's speaker because the earphones came out, nobody wants it), until they ask for it.
+  _playAgain() {
+    const v = this.video;
+    if (this.over || !v.srcObject || !v.paused || document.visibilityState === 'hidden') return;
+    if (!this.cameBack && !v.muted) {
+      this.soundStopped = true;
+      this.soundBlocked();
+    }
+    this._play();
   }
 
   soundBlocked() {
@@ -1012,6 +1041,7 @@ export class Viewer {
   _setMuted(muted) {
     const v = this.video;
     v.muted = muted;
+    this.soundStopped = false;
     this.prefs.set('muted', muted);
     if (!muted) v.play().catch(() => {});
     // Over the Worker relay the sound comes from an audio context the browser may have paused: this tap starts it.

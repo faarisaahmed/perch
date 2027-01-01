@@ -223,6 +223,8 @@ impl Resampler {
 
 pub struct Loopback {
     stop: Arc<AtomicBool>,
+    /// Waiting for Windows to hand the sound over: up to 5 s, which whoever stops the capture doesn't wait for.
+    opening: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -230,22 +232,62 @@ pub fn capture(mut sink: AudioSink) -> Result<Box<dyn AudioCapture>, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
     let s = stop.clone();
+    let opening = Arc::new(AtomicBool::new(false));
+    let o = opening.clone();
     let thread = std::thread::Builder::new().name("roost-sound".into()).spawn(move || {
         com();
-        let (client, process_mode) = match process_loopback_available().then(process_loopback_client) {
-            Some(Ok(c)) => (c, true),
-            other => {
-                if let Some(Err(e)) = other { info!("{e}; using ordinary loopback"); }
-                match default_loopback_client() { Ok(c) => (c, false), Err(e) => { let _ = ready_tx.send(Err(e)); return; } }
-            }
-        };
-        match run_capture(client, process_mode, &s, &mut sink, &ready_tx) {
-            Ok(()) => {}
-            Err(e) => { let _ = ready_tx.send(Err(e.clone())); warn!("sound capture stopped: {e}"); }
-        }
+        keep_going(&s, ready_tx, |start| {
+            o.store(true, Ordering::Relaxed);
+            let opened = open_loopback(start.tell.is_some());
+            o.store(false, Ordering::Relaxed);
+            let (client, process_mode) = opened?;
+            run_capture(client, process_mode, &s, &mut sink, start)
+        });
     }).map_err(|e| e.to_string())?;
-    ready_rx.recv_timeout(Duration::from_secs(6)).map_err(|_| "sound capture didn't start".to_string())??;
-    Ok(Box::new(Loopback { stop, thread: Some(thread) }))
+    // (Too late is never: started after all, it would feed its sound beside the next capture's.)
+    ready_rx.recv_timeout(Duration::from_secs(6)).map_err(|_| { stop.store(true, Ordering::Relaxed); "sound capture didn't start".to_string() })??;
+    Ok(Box::new(Loopback { stop, opening, thread: Some(thread) }))
+}
+
+/// Who waits for the first start, and when the capture last started.
+struct Start { tell: Option<mpsc::Sender<Result<(), String>>>, at: Option<std::time::Instant> }
+
+impl Start {
+    fn started(&mut self) {
+        self.at = Some(std::time::Instant::now());
+        match self.tell.take() { Some(t) => { let _ = t.send(Ok(())); } None => info!("sound capture runs again") }
+    }
+}
+
+const SOUND_AGAIN: Duration = Duration::from_millis(250);
+const SOUND_AGAIN_MOST: Duration = Duration::from_secs(4);
+
+/// Runs the capture, and again after an error: Windows takes the sound back when its audio service starts anew, or an output
+/// goes away or changes its format. (One such error was the end of the sound until everybody had left.) If it never
+/// started at all, whoever waits for it is told, and goes on without sound.
+fn keep_going(stop: &AtomicBool, tell: mpsc::Sender<Result<(), String>>, mut run: impl FnMut(&mut Start) -> Result<(), String>) {
+    let mut start = Start { tell: Some(tell), at: None };
+    let mut wait = SOUND_AGAIN;
+    while !stop.load(Ordering::Relaxed) {
+        start.at = None;
+        let Err(e) = run(&mut start) else { return };
+        if let Some(tell) = start.tell.take() { let _ = tell.send(Err(e)); return; }
+        if start.at.is_some_and(|t| t.elapsed() > SOUND_AGAIN_MOST) { wait = SOUND_AGAIN; }
+        if wait == SOUND_AGAIN { warn!("sound capture stopped: {e}; starting it again"); }
+        let until = std::time::Instant::now() + wait;
+        while std::time::Instant::now() < until && !stop.load(Ordering::Relaxed) { std::thread::sleep(Duration::from_millis(20)); }
+        wait = (wait * 2).min(SOUND_AGAIN_MOST);
+    }
+}
+
+fn open_loopback(first: bool) -> Result<(IAudioClient, bool), String> {
+    match process_loopback_available().then(process_loopback_client) {
+        Some(Ok(c)) => Ok((c, true)),
+        other => {
+            if let (true, Some(Err(e))) = (first, other) { info!("{e}; using ordinary loopback"); }
+            default_loopback_client().map(|c| (c, false))
+        }
+    }
 }
 
 fn default_loopback_client() -> Result<IAudioClient, String> {
@@ -257,7 +299,7 @@ fn default_loopback_client() -> Result<IAudioClient, String> {
 }
 
 fn run_capture(client: IAudioClient, process_mode: bool, stop: &AtomicBool, sink: &mut AudioSink,
-               ready: &mpsc::Sender<Result<(), String>>) -> Result<(), String> {
+               start: &mut Start) -> Result<(), String> {
     unsafe {
         let event = CreateEventW(None, false, false, None).map_err(|e| e.to_string())?;
         let _guard = scopeguard(event);
@@ -277,7 +319,7 @@ fn run_capture(client: IAudioClient, process_mode: bool, stop: &AtomicBool, sink
         };
         let cap: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
         client.Start().map_err(|e| e.to_string())?;
-        let _ = ready.send(Ok(()));
+        start.started();
         let mut stereo = Vec::new();
         let mut resampled = Vec::new();
         let mut rs = Resampler { ratio: format.rate as f64 / RATE as f64, pos: 0.0, last: (0.0, 0.0) };
@@ -316,7 +358,8 @@ fn scopeguard(h: HANDLE) -> EventGuard { EventGuard(h) }
 impl AudioCapture for Loopback {
     fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() { let _ = t.join(); }
+        // (Left alone while opening, it ends by itself: nothing is heard from it once `stop` is set.)
+        if let Some(t) = self.thread.take() { if !self.opening.load(Ordering::Relaxed) { let _ = t.join(); } }
     }
 }
 
@@ -472,6 +515,26 @@ mod tests {
         speakers(1.0);
         assert!(!note().exists());
         assert!(look().iter().zip(&before).all(|(a, b)| (a - b).abs() < 0.01), "{before:?} then {:?}", look());
+    }
+
+    #[test]
+    fn sound_taken_back_by_windows_is_opened_again() {
+        let stop = AtomicBool::new(false);
+        let (tx, rx) = mpsc::channel();
+        let mut runs = 0;
+        keep_going(&stop, tx, |start| {
+            runs += 1;
+            start.started();
+            if runs == 3 { stop.store(true, Ordering::Relaxed); return Ok(()); }
+            Err("the device went away".into())
+        });
+        assert_eq!(runs, 3);
+        assert_eq!(rx.recv().unwrap(), Ok(()));
+        // No sound to begin with: said, and not tried for ever.
+        let (tx, rx) = mpsc::channel();
+        let mut runs = 0;
+        keep_going(&AtomicBool::new(false), tx, |_| { runs += 1; Err("no output".into()) });
+        assert_eq!((runs, rx.recv().unwrap()), (1, Err("no output".to_string())));
     }
 
     #[test]

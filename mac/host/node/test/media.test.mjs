@@ -113,6 +113,23 @@ test('RTP clocks: 90 kHz video that never goes backwards, 48 kHz audio in steps 
   assert.equal((dup.ts - gap.ts) >>> 0, 960);
 });
 
+test('a sound clock a little off the computer\'s leaves no holes in sound that misses nothing; a real pause still does', () => {
+  for (const off of [-100e-6, 20e-6, 100e-6, 1e-3]) {
+    const c = new AudioClock();
+    let last = c.next(1e9).ts, holes = 0, pts = 1e9;
+    for (let i = 1; i < 90_000; i++) { // half an hour
+      pts = 1e9 + i * 20_000 * (1 + off);
+      const { ts, marker } = c.next(pts);
+      if (marker || ((ts - last) >>> 0) !== 960) holes++;
+      last = ts;
+    }
+    assert.equal(holes, 0, `${off * 1e6} in a million`);
+    if (off < 0) continue; // (a fast clock is ahead by then, and a pause is shorter by that much, as it always was)
+    const { ts, marker } = c.next(pts + 520_000);
+    assert.ok(marker && Math.abs(((ts - last) >>> 0) / 960 - 26) <= 3, `a pause of half a second: ${((ts - last) >>> 0) / 960} steps`);
+  }
+});
+
 function fakeClock() {
   let t = 0;
   return { now: () => t, tick: ms => { t += ms; } };

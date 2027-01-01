@@ -83,3 +83,23 @@ test('far too much waiting: the next of it is still played, without a hole', () 
   const holes = kept.slice(1).filter((s, i) => s.t - kept[i].t > 0.0201).length;
   assert.equal(holes, 1, 'only the hold-up itself is heard as a gap');
 });
+
+test('sound the phone stopped (a call, Siri) starts again at the next touch, not only at the first', async t => {
+  const heard = new Map(), was = [globalThis.document, globalThis.AudioContext];
+  t.after(() => { [globalThis.document, globalThis.AudioContext] = was; });
+  globalThis.document = { addEventListener: (k, f) => heard.set(k, f), removeEventListener: k => heard.delete(k) };
+  let ac;
+  globalThis.AudioContext = class { constructor() { ac = this; this.state = 'suspended'; this.asked = 0; } createMediaStreamDestination() { return { stream: { getAudioTracks: () => [{}] } }; }
+    async resume() { this.asked++; this.state = 'running'; } };
+  const m = Object.create(RelayMedia.prototype);
+  Object.assign(m, { log() {}, closed: false, stats: {}, stream: { addTrack() {} }, _soundDecoder() {} });
+  m._startAudio();
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(ac.state, 'running');
+  ac.state = 'interrupted';
+  assert.ok(m.soundPaused);
+  heard.get('pointerdown')?.();
+  assert.equal(ac.state, 'running', 'a later touch');
+  heard.get('pointerdown')();
+  assert.equal(ac.asked, 2, 'and nothing is asked while it runs');
+});
