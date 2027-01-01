@@ -219,3 +219,22 @@ test('a slow path, a still screen, the relay: left alone', async () => {
   const slow = await silence(200, { says: i => i % 10 === 0, bytes: () => 1000 });
   assert.ok(slow.length <= 2, `so slow that it looks like it: rarely (${slow})`);
 });
+
+test('asked for a new path by mistake, on a still screen: the computer heard for seconds says that the old one works; a word now and then, or a trickle without one, does not', async () => {
+  // `came`: how many bytes have come in after so many ms; `words`: one of the computer's every so many ms.
+  const revives = async (came, words = Infinity) => {
+    const from = performance.now(), run = { asked: false, over: false }, past = () => performance.now() - from;
+    const it = { closed: false, via: 'direct', pc: { connectionState: 'connected' }, _bytes: async () => came(past()), get _heardAt() { return Math.floor(past() / words); } };
+    const r = await Promise.race([Connection.prototype._revival.call(it, run, 1500), new Promise(ok => setTimeout(ok, 11_000, null))]);
+    run.over = true;
+    return r && Math.round(past());
+  };
+  const few = ms => Math.floor(ms / 1000) * 300;
+  const [still, slow, word, trickle, picture, dead] = await Promise.all([revives(few, 1000), revives(few, 2100), revives(few, 3700), revives(ms => Math.floor(ms / 300) * 1000), revives(ms => ms * 20), revives(() => 0)]);
+  assert.ok(still >= 5500 && still < 8000, `a still screen: ${still} ms`);
+  assert.ok(slow >= 5500 && slow < 9500, `its words 2.1 s apart: ${slow} ms`);
+  assert.equal(word, null, 'a word every 3.7 s');
+  assert.equal(trickle, null, '27 kbit/s without a word');
+  assert.ok(picture < 1000, `pictures: ${picture} ms`);
+  assert.equal(dead, null);
+});

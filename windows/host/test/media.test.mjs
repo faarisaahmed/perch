@@ -2133,6 +2133,54 @@ test('a whole picture that leaves slowly speeds up while nothing queues on the w
   assert.ok(waits < 700, `${waits} ms of it in the link at most`);
 });
 
+test('... and the small ones that come meanwhile do not have it thrown away: what it took so far went at the slow pace', tm => {
+  for (const [kb, rtt] of [[25, 90], [40, 90], [25, 40], [40, 40]]) for (const slowFor of [0, 600]) {
+    tm.mock.timers.enable({ apis: ['setTimeout'] });
+    let t = 1000, free = 0;
+    const backs = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, ask: answered => backs.push({ answered, at: Math.max(free, t) + rtt }) });
+    m.enabled = true; m.opening = null; m.opened = true; m.waitingForKeyframe = false;
+    m.bitrate.target = 120; m.watch.rtts = [[t, rtt]];
+    m._sendVideoPacket = p => { free = Math.max(free, t) + p.payload.length * 8 / (t - 1000 < slowFor ? 120 : 3000); };
+    m.pacer.now = () => t; m.pacer.last = t;
+    const every = globalThis.setInterval;
+    globalThis.setInterval = () => 1;
+    try {
+      const picture = (n, bytes, keyframe) => m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(bytes) })), bytes: n * bytes, keyframe });
+      picture(kb, 1000, true);
+      while (t < 4000) {
+        t++; tm.mock.timers.tick(1);
+        for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); b.answered(); }
+        if (t % 5 === 0) m.pacer._tick();
+        if (t % 33 === 0) picture(1, 300, false);
+      }
+    } finally { globalThis.setInterval = every; tm.mock.timers.reset(); }
+    assert.equal(m.pacer.drops, 0, `${kb} kB, ${rtt} ms away, the link back after ${slowFor} ms`);
+    m.pacer.timer = null; m.stop();
+  }
+});
+
+test('a slow link found while a picture is held back: the whole one is asked for all the same; and a new path knows nothing of a crawl', () => {
+  let t = 1000;
+  const asked = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, echo: () => {}, onKeyframe: () => asked.push(t) });
+  m.start();
+  t += 8000;
+  m.waitingForKeyframe = false;
+  m._askFirsts(40);
+  m.firsts.began = t;
+  t += 300;
+  m.watch.rtts = [[t, 40]];
+  m.watch.eased = { t, first: null, held: 0, sent: 2000, kbps: 400, allow: 250 };
+  m._hold();
+  assert.ok(m.watch.eased.held, 'held back');
+  asked.length = 0;
+  m._firstIsSlow(1400, 150);
+  assert.ok(asked.length || m.keyframeTimer, 'asked for, or about to be');
+  m.crawling = true;
+  m.startAgain('a new path');
+  assert.equal(m.crawling, false);
+  m.stop();
+});
+
 test('a whole picture that has come is not asked for again half a second later, unless the viewer asked', tm => {
   tm.mock.timers.enable({ apis: ['setTimeout'] });
   const aus = clip(), frame = i => ({ keyframe: aus[i].keyframe, ptsUs: i * 33333, data: Buffer.concat(aus[i].nals.flatMap(n => [Buffer.of(0, 0, 0, 1), n])) });

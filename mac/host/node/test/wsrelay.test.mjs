@@ -541,6 +541,13 @@ test('over the relay, 60 frames a second while today\'s use is light, 30 once it
   relayDay.day = ''; relayDay.sent = 0;
 });
 
+test('an echo without a number ("still there?") says nothing of the link, and is no error', () => {
+  const media = new WsMediaSender({ peer: { bufferedAmount: 0, _send: () => {} }, now: () => 1000, onKeyframe: () => {}, onBitrate: () => {} });
+  media.start();
+  assert.doesNotThrow(() => media.noteEcho(undefined));
+  media.stop();
+});
+
 test('held back behind a whole picture, the small frames after it ask for no other: it would only be held back itself', () => {
   let t = 10_000;
   const asked = [], sent = [];

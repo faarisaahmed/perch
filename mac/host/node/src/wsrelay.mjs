@@ -883,6 +883,7 @@ export class WsMediaSender {
   }
 
   noteEcho(n) {
+    if (!Number.isFinite(n)) return; // (without a number it answers "still there?", see Session._checkSilent)
     if (n === FIRST_ECHO) { if (this.firsts) this.firsts.base ??= this.now() - this.firsts.asked; return; }
     const s = this.spell, r = s.run, t = this.now(), b = this.bitrate;
     if (n === r?.lead) { r.leadAt = t; return; }

@@ -38,6 +38,7 @@ export const RENEW_AFTER_MS = 3000;
 export const RENEW_FOR_MS = 60_000; // with no network; the computer waits longer (session.mjs RENEW_WITHIN_MS)
 const RENEW_STEP_MS = 4000; // for a message service, or the computer's side, which come in well under a second when they are there
 const TRICKLE_BYTES = 1500; // in 0.2 s: less than this doesn't say that a fading path is back (_revival)
+const STEADY_MS = 6000, STEADY_GAP_MS = 3000; // ... and the computer's own words all along for this long do (its status and its pongs: each every 2 s)
 const RENEW_GATHER_MS = 1000;
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
@@ -867,14 +868,17 @@ export class Connection {
 
   // Resolves to 'revived' when the old path carries again by itself: seen by what arrives, within 0.2 s, not by the next message.
   // Only while the computer hasn't been asked to leave it.
-  // `few`: that many bytes at once don't say so.
+  // `few`: that many bytes at once don't say so. The computer's words do, when they go on coming (STEADY_MS): a still screen brings nothing
+  // larger, and a path that worked again was given up after a minute where no message service could be reached for another.
   async _revival(run, few = 0) {
-    let before = await this._bytes();
+    let before = await this._bytes(), since = performance.now(), last = since, word = this._heardAt;
     while (!run.over && !this.closed) {
       await sleep(200);
       if (!run.asked && (this.via === 'relay' ? this.relaySocket?.readyState === 1 : this.pc?.connectionState === 'connected')) {
-        const now = await this._bytes();
-        if (now > before + few && !run.asked && !run.over) {
+        const now = await this._bytes(), at = performance.now(), said = this._heardAt !== word;
+        if (at - last > STEADY_GAP_MS) since = at;
+        if (said) { word = this._heardAt; last = at; }
+        if ((now > before + few || (said && at - since >= STEADY_MS)) && !run.asked && !run.over) {
           run.over = true;
           return 'revived';
         }

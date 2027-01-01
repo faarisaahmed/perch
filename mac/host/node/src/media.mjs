@@ -1568,10 +1568,10 @@ export class Pacer {
   }
 
   // (`swiftKbps`: the link has been seen to take this much at once, see SWIFT_MS. `roomKbps`: a whole picture goes at most this fast, and every one on a link just `measured`.)
-  _bytesPerMs(f = this.queue[0]) {
+  _bytesPerMs(f = this.queue[0], haste = this.haste()) {
     const cap = f ? this.capKbps(f) : 0;
     if (cap) return cap / 8;
-    if (f && this.crawls() && !this.testing(f) && this.whole(f)) return Math.max(CRAWL_LEAST_KBPS, this.rateKbps()) * this.haste() / 8;
+    if (f && this.crawls() && !this.testing(f) && this.whole(f)) return Math.max(CRAWL_LEAST_KBPS, this.rateKbps()) * haste / 8;
     const rate = Math.max(FLOOR_KBPS, this.rateKbps());
     const whole = !!f && this.whole(f), room = whole || f?.behind || (f && this.measured()) ? this.roomKbps(f) : 0;
     if (!whole && !room) return rate * this.burst / 8;
@@ -1589,7 +1589,7 @@ export class Pacer {
     const t = this.now();
     if (this.queue.length) {
       const head = this.queue[0];
-      const own = head.keyframe || (this.patient() && this.whole(head)) ? head.bytes / this._bytesPerMs() : 0;
+      const own = head.keyframe || (this.patient() && this.whole(head)) ? head.bytes / this._bytesPerMs(head, 1) : 0; // (most of it may have gone at the slow pace, before `haste`)
       const allowance = this.maxQueueMs + own + head.behind + (this.piled ? Math.max(0, this.nextAt - this.piledFrom) : 0); // (kept waiting by us)
       if (t - head.at > allowance) {
         this.clear();
@@ -1605,7 +1605,7 @@ export class Pacer {
     // session's first pictures, and at no other time. And only for the one leaving now: pages that come
     // faster than the link takes them are still dropped.)
     const now = this.queue[0], left = now && this.patient() && (now.keyframe || this.whole(now)) ? 1 - now.next / now.packets.length : 0;
-    this.queue.push({ ...frame, next: 0, at: t, behind: left ? left * now.bytes / this._bytesPerMs() : 0 });
+    this.queue.push({ ...frame, next: 0, at: t, behind: left ? left * now.bytes / this._bytesPerMs(now, 1) : 0 });
     this._tick();
     if (this.queue.length && !this.timer) this.timer = setInterval(() => this._tick(), this.tickMs);
     return true;
@@ -1952,7 +1952,7 @@ export class MediaSender {
     this.swift = { kbps: 0, notBefore: 0, rest: SWIFT_REST_MS };
     this.echoing = this.echoing && { n: this.echoing.n, at: -Infinity, done: true }; // (its number goes on: an old answer may still come)
     this.opening = this.again = null;
-    this.opened = this.stillPoor = false;
+    this.opened = this.stillPoor = this.crawling = false;
     this.linkKbps = 0;
     this.probe = { size: PROBE_BYTES, sent: 0, from: 0 };
     this.afresh = { best: 0, bestAt: 0, wait: AFRESH_MS, at: -Infinity, rose: -Infinity, sized: -Infinity, run: null, n: this.afresh.n, poorAt: 0, doubted: -Infinity, fellAt: -Infinity, fit: 0 };
@@ -2618,8 +2618,8 @@ export class MediaSender {
       this.pacer.clear();
       this.waitingForKeyframe = true;
       this.lastKeyframeAsk = t + Math.max(late, Math.min(waits, FIRST_FULL_MS)) - KEYFRAME_MIN_GAP_MS;
+      this._watchAnew(); // (first: while a picture is held back nothing is asked for)
       this.askKeyframe('started again for a slow link');
-      this._watchAnew();
     }
   }
 
