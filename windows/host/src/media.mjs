@@ -160,6 +160,7 @@ const MEASURE_KBPS = 1600; // paced as for this bitrate at least (Pacer sends 2.
 // and more at 1080p) a 1.5 Mbit/s link lost 37-61% of the first second at every start, and the picture took 2 to 4.7 s to come
 // (real.bench.mjs, 24 December 2026).
 const PROBE_BYTES = 24_000;
+const AGAIN_EVERY_MS = 2000, JUST_READ_MS = 4000; // see _mayAskAgain
 // A session with nothing remembered starts at the preset's bitrate, and its first whole picture left at 2.5 times that: on
 // a 3 Mbit/s link a third of its packets were lost, at 1.5 most of them and the echo behind it too, so the first cut came
 // a second in, and the first picture after 3-4 s. Now its first PROBE_BYTES go as ever, an echo ahead of them and one
@@ -1541,8 +1542,8 @@ const CRAWL_LEAST_KBPS = 60, CRAWL_OVER = 1.3, CRAWL_MORE_MS = 500;
 const HURRY_EVERY_MS = 200, HURRY_LATE_MS = 60, HURRY_MOST = 8;
 
 export class Pacer {
-  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, capKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0, testing = () => false, haste = () => 1 }) {
-    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, capKbps, roomKbps, patient, testing, haste });
+  constructor({ rateKbps, send, onSent = () => {}, onOverflow = () => {}, now = () => performance.now(), tickMs = 5, burst = 2.5, maxQueueMs = 300, swiftKbps = () => 0, capKbps = () => 0, roomKbps = () => 0, patient = () => roomKbps() > 0, testing = () => false, measured = () => false, haste = () => 1 }) {
+    Object.assign(this, { rateKbps, send, onSent, onOverflow, now, tickMs, burst, maxQueueMs, swiftKbps, capKbps, roomKbps, patient, testing, haste, measured });
     this.queue = [];   // frames: {packets, next, bytes, keyframe, at, ts}
     this.tokens = 0;   // bytes we may still send now
     this.last = now();
@@ -1567,13 +1568,13 @@ export class Pacer {
     return n;
   }
 
-  // (`swiftKbps`: the link has been seen to take this much at once, see SWIFT_MS. `roomKbps`: a whole picture goes at most this fast.)
+  // (`swiftKbps`: the link has been seen to take this much at once, see SWIFT_MS. `roomKbps`: a whole picture goes at most this fast, and every one on a link just `measured`.)
   _bytesPerMs(f = this.queue[0]) {
     const cap = f ? this.capKbps(f) : 0;
     if (cap) return cap / 8;
     if (f && this.crawls() && !this.testing(f) && this.whole(f)) return Math.max(CRAWL_LEAST_KBPS, this.rateKbps()) * this.haste() / 8;
     const rate = Math.max(FLOOR_KBPS, this.rateKbps());
-    const whole = !!f && this.whole(f), room = whole || f?.behind ? this.roomKbps(f) : 0;
+    const whole = !!f && this.whole(f), room = whole || f?.behind || (f && this.measured()) ? this.roomKbps(f) : 0;
     if (!whole && !room) return rate * this.burst / 8;
     if (room) return Math.min(rate * this.burst, Math.max(rate, room)) / 8;
     return Math.max(rate * this.burst, Math.min(rate * SWIFT_BURST, this.swiftKbps())) / 8;
@@ -1856,7 +1857,8 @@ export class MediaSender {
       patient: () => !!this.opening || this.pacer.crawls() || this.bitrate.earlyVerdict || (this.bitrate.ceilingHinted && !this.bitrate.lastDecrease),
       capKbps: f => this._openCap(f),
       haste: () => this.haste,
-      testing: f => this.bitrate.earlyVerdict && !!this.echo && !(this.again?.of === f && this.again.sent >= PROBE_BYTES), // (_againFrom)
+      testing: f => this.bitrate.earlyVerdict && !!this.echo && this._mayAskAgain(f) && !(this.again?.of === f && this.again.sent >= PROBE_BYTES), // (_againFrom)
+      measured: () => this._justRead(),
       roomKbps: f => {
         // (Only until this session has found its own limit. With pages held to that as well, a 3 Mbit/s link lost less, and
         // still showed fewer pictures, the slowest twentieth of them 100 ms later: real.bench.mjs, 24 December 2026.)
@@ -2047,9 +2049,18 @@ export class MediaSender {
   // than that. At 2.5 times the bitrate the page after the first lost 37% of its packets at 1.5 Mbit/s, and the picture stood
   // still for 2 s. But their first PROBE_BYTES do go faster, between two echoes: or a fast link taken for a slow one, a
   // phone's page having been busy, would never show that it isn't.
+  // (Not each of them: the sharpening of a still page is ten pictures of 11 to 42 KB in a row, and nearly all of it went at that pace. At
+  // 1.5 Mbit/s over a hundred packets were lost to it, a second into every session, and the picture stood still for 2.9 s of the first 12. With
+  // one try, and every picture held to the reading: 9 packets, 1.1 s. Each packet traced and mini-starts.sh, 1 January 2027.)
+  // (For the sharpening only. Held so in the scroll after it, the pictures queued up to 310 ms here instead of on the link, where
+  // nothing saw it and cut: 1.4 and 2.1 s still at 1.7 Mbit/s, WebKit.)
+  _mayAskAgain(f) { return this.again?.of === f || !this._justRead() || this.now() - (this.again?.from ?? -Infinity) >= AGAIN_EVERY_MS; }
+
+  _justRead() { return this.bitrate.earlyVerdict && this.now() - this.bitrate.earlyAt < JUST_READ_MS; }
+
   _againFrom(f) {
     if (this.opening?.known && this.opening.of !== f) this.opening = null; // (a smaller picture took its place: onSlow)
-    if (this.again?.of === f || !this.echo || this.opening || f.next > 1 || !this.bitrate.earlyVerdict || !this.pacer.whole(f)) return;
+    if (this.again?.of === f || !this.echo || this.opening || f.next > 1 || !this.bitrate.earlyVerdict || !this.pacer.whole(f) || !this._mayAskAgain(f)) return;
     this.again = { of: f, sent: 0, lead: LEAD_ECHO + ++this.leads, leadAt: 0, from: this.now() };
     this.echo(this.again.lead);
   }

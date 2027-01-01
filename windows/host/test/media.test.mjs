@@ -2606,12 +2606,13 @@ test('... and a link that carries them, near, far or with Wi-Fi holding them bac
 
 // A session's start over a pretend link: a first picture of `kb` kB, and a small one every 17 ms from then on. Everything
 // as it is sent and as it gets there, the link's buffer holding `queue` ms.
-function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0, pageAt = 0, smaller = 0, begun = () => {} }) {
+function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, small = 100, busy = () => 0, pageAt = 0, smaller = 0, sharpens = 0, sharpenAt = 1400, begun = () => {} }) {
   // `begun`: called once it has. `pageAt`: another whole picture then. `smaller`: one of so many kB comes 60 ms after the link was found slow.
+  // `sharpens`: a still page made sharper from `sharpenAt` ms on, eight pictures of so many kB, one every 120 ms.
   let slowAt = Infinity;
   const said = [];
   let t = 1000, free = 0, lost = 0, page = 0; // `busy`: how long the page takes over an answer that came at some ms
-  const backs = [], there = [], rates = [], overflows = [];
+  const backs = [], there = [], rates = [], overflows = [], paces = [];
   const m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, onBitrate: k => rates.push([t - 1000, k]),
     onSlow: k => { said.push(k); slowAt = Math.min(slowAt, t); },
     echo: n => {
@@ -2634,18 +2635,20 @@ function sessionStart({ rate, rtt = 40, kb = 120, queue = 300, answers = true, s
   try {
     m.start();
     begun(m);
-    for (let ms = 0; ms < 2500; ms++) {
+    for (let ms = 0; ms < Math.max(2500, sharpens && sharpenAt + 1100); ms++) {
       t = 1000 + ms;
+      if (ms === sharpenAt) paces.push(m.pacer._bytesPerMs({ bytes: 9000, packets: [] }) * 8 / m.bitrate.target);
       if (ms % 17 === 0) {
         const big = !ms || (pageAt && ms >= pageAt && ms < pageAt + 17), n = big ? kb : 1, size = big ? 1000 : small;
         m.pacer.push({ packets: Array.from({ length: n }, () => ({ payload: Buffer.alloc(size) })), bytes: n * size, keyframe: !ms });
       }
       if (smaller && t === slowAt + 60) m.pacer.push({ packets: Array.from({ length: smaller }, () => ({ payload: Buffer.alloc(1000) })), bytes: smaller * 1000, keyframe: true });
+      if (sharpens && ms >= sharpenAt && ms < sharpenAt + 960 && (ms - sharpenAt) % 120 === 0) m.pacer.push({ packets: Array.from({ length: sharpens }, () => ({ payload: Buffer.alloc(1000) })), bytes: sharpens * 1000, keyframe: false });
       if (ms % 5 === 0) m.pacer._tick();
       for (const b of backs.filter(b => b.at <= t)) { backs.splice(backs.indexOf(b), 1); m.noteEcho(b.n); }
     }
   } finally { globalThis.setInterval = every; }
-  const r = { said, lost, there, rates, overflows, target: m.bitrate.target, waiting: m.pacer.queue.length, opening: m.opening };
+  const r = { said, lost, there, rates, overflows, pace: paces[0], target: m.bitrate.target, waiting: m.pacer.queue.length, opening: m.opening };
   m.pacer.timer = null;
   m.stop();
   return r;
@@ -3131,6 +3134,20 @@ test('the next whole picture on a slow link goes no faster than that link, and s
   const taken = sessionStart({ rate: 100_000, rtt, busy }), shown = sessionStart({ rate: 100_000, rtt, busy, pageAt: 1400 });
   assert.ok(taken.target < 4000, `taken for a slow one: ${taken.target}`);
   assert.ok(shown.target > taken.target * 1.25, `${taken.target} -> ${shown.target}`);
+});
+
+test('a still page sharpened on a slow link goes no faster than that link either, and still shows when it was none', () => {
+  for (const [rate, kb] of [[1500, 20], [1500, 30], [2000, 28], [3000, 40]]) {
+    const r = sessionStart({ rate, sharpens: kb, queue: 150 });
+    assert.ok(r.target < rate, `${rate}: ${r.target}`);
+    assert.equal(r.lost, sessionStart({ rate, queue: 150 }).lost, `${rate} kbit/s, ${kb} KB each`); // (what the first picture loses, no more)
+  }
+  // Only right after the reading: a scroll some seconds later goes as ever, and its queue is the link's, where it is seen.
+  assert.ok(sessionStart({ rate: 1500, sharpens: 20 }).pace < 1.3);
+  assert.ok(sessionStart({ rate: 1500, sharpens: 20, sharpenAt: 6000 }).pace > 2);
+  const busy = ms => (ms > 10 && ms < 220 ? 90 : 0), fast = { rate: 100_000, rtt: 12, busy };
+  const taken = sessionStart(fast), shown = sessionStart({ ...fast, sharpens: 40 });
+  assert.ok(taken.target < 4000 && shown.target > taken.target * 1.25, `${taken.target} -> ${shown.target}`);
 });
 
 test('what piled up behind a full picture waits until that is there and the decoder is ready, then goes one by one', () => {
