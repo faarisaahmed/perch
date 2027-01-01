@@ -2429,11 +2429,11 @@ test('a first session on a slow link: its first pictures say how fast it is, wit
 });
 
 // Reading for a while (small pictures, clean reports), then the screen moves: big pictures over a link of `rate`.
-// `held`: this echo comes so many ms late.
-function thenMoves({ rate, cut = false, best = 0, before = 400, held = {} }) {
+// `held`: this echo comes so many ms late. `further`: every one does, as the way there has just become longer.
+function thenMoves({ rate, cut = false, best = 0, before = 400, held = {}, further = 0 }) {
   let t = 1000, free = 0;
   const backs = [], video = fakeSender(1111);
-  const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: n => backs.push({ n, at: Math.max(free, t) + 40 + (held[n] ?? 0) }) });
+  const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: n => backs.push({ n, at: Math.max(free, t) + 40 + further + (held[n] ?? 0) }) });
   m.start();
   m.watch.rtts = Array.from({ length: 6 }, () => [t, 40]);
   m.sentKbps = () => before;
@@ -2459,6 +2459,15 @@ test('somebody reads, then scrolls: the first pictures of that say how fast a li
   assert.equal(thenMoves({ rate: 50000 }).target, 6000, 'a fast one is left alone');
   assert.equal(thenMoves({ rate: 3000, best: 5000 }).cutAt, 0, 'one that has carried it is not asked again');
   assert.equal(thenMoves({ rate: 3000, before: 2500 }).cutAt, 0, 'nor while the screen has been moving: _watchEcho sees to that');
+});
+
+test('... and a round trip that has just become longer, and stays so, is no slow link', () => {
+  const held = { [-1]: 0, [-2]: 2, [-3]: 4, [-4]: 7 }; // (each a little later than the one before, as it was)
+  assert.equal(thenMoves({ rate: 30000, further: 38, held }).cutAt, 0);
+  for (const rate of [1500, 3000]) { // (a slow one is still found, and as soon)
+    const r = thenMoves({ rate, further: 38, held });
+    assert.ok(r.cutAt > 0 && r.cutAt < 400 && r.target < rate, JSON.stringify([rate, r]));
+  }
 });
 
 test('... and when an echo held up made that reading too high, the ones after it put it right', () => {

@@ -1887,7 +1887,7 @@ export class MediaSender {
   _askFirsts(base = 0) {
     if (!this.echo) return;
     this.firsts = { at: this.now(), out: new Map([[0, { from: this.now(), bytes: 0 }]]), n: 0, rtts: [], rates: [], gaps: [], first: Infinity, firstLate: 0, last: 0, sent: this.sentBytes, packets: this.totals.videoPackets, seq: this.vseq, lastAsked: this.vseq, began: 0, missed: 0 };
-    if (base) { this.firsts.out.clear(); this.firsts.rtts.push(base); } else this.echo(0);
+    if (base) { this.firsts.out.clear(); this.firsts.rtts.push(base); this.firsts.base = base; } else this.echo(0);
   }
 
   _newBitrate() {
@@ -2481,6 +2481,10 @@ export class MediaSender {
     const late = rtt - Math.min(...q.rtts), rtts = q.rtts.slice(-3);
     if (this.bitrate.earlyVerdict) { this._judgeRest(q, late); return; }
     if (late < FIRST_LATE_MS || rtts.some((x, i) => i && x <= rtts[i - 1])) return;
+    // (Judged in the middle of a session, later than these pictures' own quickest too: a link of 30 Mbit/s whose round trip had just
+    // gone from 38 to 78 ms and stayed there, 76, 77, 81, was read as 3.7, and another as 2.9, the picture started again and
+    // 0.6 s without one. On a full link each waits behind the one before. WebKit, 1 January 2027.)
+    if (q.base && rtt - Math.min(...q.rtts.slice(1)) < FIRST_LATE_MS) return;
     const two = q.rates.slice(-2), kbps = two.length === 2 ? Math.max(...two)
       : q.rates.length && late >= FIRST_LATE_MS * 3 && q.first < q.rates[0] * 1.5 ? q.rates[0] : Infinity;
     if (Number.isFinite(kbps)) this._firstIsSlow(kbps, late);
