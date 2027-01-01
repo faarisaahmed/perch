@@ -1101,6 +1101,20 @@ test('the picture is no bigger than the viewer\'s screen, and capture keeps the 
   assert.ok(v.firstReply.caps.includes('fps60') && v.firstReply.caps.includes('view'));
 });
 
+test('a larger picture is asked for with room for it on the link, a smaller one as before', () => {
+  const room = [], s = Object.assign(Object.create(Session.prototype), {
+    quality: 'balanced', viewEdge: 1280, governor: Object.assign(new ResolutionGovernor(), { cap: 960 }), qpLift: 0, qpLiftFor: null,
+    media: { bitrate: { makeRoom: least => room.push(least) } }, lastSample: { kbps: 60, fps: 30 },
+  });
+  let n = 0;
+  while (!s._fitSize(1900)) assert.ok(++n < 10, 'grows on a link with room');
+  assert.equal(s.captureEdge(), 1280);
+  assert.deepEqual(room, [1400], 'down to what 1280 wide needs, no further');
+  while (!s._fitSize(900)) assert.ok(++n < 20, 'shrinks on a slow one');
+  assert.ok(s.captureEdge() < 1280);
+  assert.equal(room.length, 1);
+});
+
 test('another quality at the same size goes to the running encoder, with no whole picture; at another size it is a new capture', async (t) => {
   const ctx = await pairedHost(t);
   const { app } = ctx;

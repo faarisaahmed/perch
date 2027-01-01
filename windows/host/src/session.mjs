@@ -565,8 +565,7 @@ export class Session {
       // when the link does), except in a preset that holds its size (Sharp): there it gets fewer frames instead.
       if (!this.guest) {
         const target = this.media.bitrate.target;
-        const sized = !this._holdsSize() && this.governor.update(target, this.wantedEdge(), this.lastSample) !== undefined;
-        if (sized) this.log?.info?.(`picture at most ${this.captureEdge()} wide (${this.lastSample.fps} frames a second, ${this.lastSample.kbps} kbit/s of ${target})`);
+        const sized = this._fitSize(target);
         const fps = this.fpsGovernor.fps, need30 = this.governor.need(this.captureEdge());
         // Today's relay allowance for 60 frames a second used up during the session: 30 from now.
         const capped = this.transport === 'relay' && this.relayCap > relayDay.maxFps();
@@ -593,6 +592,15 @@ export class Session {
   // Frames a second to capture at right now: 60 on a link with room for it (presets that allow it), else 30.
   captureFps() {
     return this.fpsGovernor.fps;
+  }
+
+  // The size that goes with the bitrate, by what the last period showed. Returns whether it changed.
+  _fitSize(target) {
+    const edge = this.captureEdge();
+    if (this._holdsSize() || this.governor.update(target, this.wantedEdge(), this.lastSample) === undefined) return false;
+    this.log?.info?.(`picture at most ${this.captureEdge()} wide (${this.lastSample.fps} frames a second, ${this.lastSample.kbps} kbit/s of ${target})`);
+    if (this.captureEdge() > edge) this.media.bitrate.makeRoom(this.governor.from(this.captureEdge()));
+    return true;
   }
 
   // The session's first picture said how slow the link is: a smaller one at once, in place of what is left of it. Or a weak spell

@@ -224,6 +224,7 @@ const LITTLE_SENT = 0.5;
 // that second took the target from 850 to 977, or 977 to 1124, the picture stayed as large, and the first scroll came 0.3 to 0.5 s
 // late instead of 0.13 (tests/e2e/latency.bench.mjs, PERCH_SYNTHETIC_READING=1, PERCH_BENCH_HINT=1000, 29 December 2026).
 const IN_USE_MS = 2000;
+const LARGER_ROOM = 0.75; // see makeRoom
 const STILL_HOLD_MS = 2000;
 // Over the relay: a queue while the encoder offers less than QUIET_OFFERED of the target is cut to QUIET_CUT of the
 // target, not to what got through, and nothing is remembered from it: so little was being sent that what arrived says
@@ -1108,6 +1109,18 @@ export class BitrateController {
   _nearby() {
     const last = this.rtts.slice(-2);
     return this.unspent && this.deliveredKbps() === null && last.length === 2 && Math.min(last[0][1], last[1][1]) <= NEARBY_RTT;
+  }
+
+  // A larger picture is about to be asked for, which needs `least`: a whole new one, and ten or so more that sharpen it. At a bitrate
+  // near what the link carries those overflowed it: from 87% up, 40 to 280 packets lost of each, a cut to half or less, and often back to the
+  // smaller size. With a quarter less, for the second or two until it has climbed back, 27 of them at 95% of a link of 2, 2.5 and
+  // 3 Mbit/s stood still for 1.3, 0.4 and 0.4 s instead of 3.1, 1.9 and 1.3 (1 January 2027).
+  makeRoom(least) {
+    const to = Math.max(least, this.target * LARGER_ROOM);
+    if (to >= this.target) return;
+    this.why = 'room for a larger picture';
+    this._set(to);
+    this.lastIncrease = this.now();
   }
 
   // The next step up on a clean link.

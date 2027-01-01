@@ -2529,6 +2529,20 @@ test('bitrate: a limit long forgotten is not climbed past while little is sent, 
   assert.ok(b.target > 2305 && b.target <= 3245, `back to where it was, and no further: ${b.target}`);
 });
 
+test('bitrate: a little less for a larger picture, not under what it needs, and soon back', () => {
+  let t = 1000;
+  const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => b.target, receivedKbps: () => b.target });
+  b.target = 4000;
+  b.makeRoom(2200);
+  assert.equal(b.target, 3000);
+  b.makeRoom(2900);
+  assert.equal(b.target, 2900, 'what the size needs');
+  b.makeRoom(3200);
+  assert.equal(b.target, 2900, 'never more than before');
+  for (let i = 0; i < 4; i++) { t += 1000; b.onReport({ fractionLost: 0, rtt: 0.05 }); }
+  assert.ok(b.target >= 4000, `back in a few seconds: ${b.target}`);
+});
+
 test('bitrate: a cut taken back soon after the first reading does not let reading climb to where the session started', () => {
   let t = 1000, sent = 1600, rtt = 0.05;
   const b = new BitrateController({ preset: P.balanced, now: () => t, sentKbps: () => sent, receivedKbps: () => sent });
