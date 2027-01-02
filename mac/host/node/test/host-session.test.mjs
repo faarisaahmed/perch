@@ -1816,6 +1816,18 @@ test('Sharp chosen on a link known to be too slow for it: no cap and the size th
   assert.equal(b.governor.cap, null);
 });
 
+test('another quality chosen on a slow link begins at the size it carries, and at full size on a fast one', () => {
+  const chosen = (from, to, kbps) => {
+    const s = standIn(from); s.viewEdge = 1280; s.media = { bitrate: { target: kbps }, setQuality() {} }; s.hub = { qualityChanged() {} }; s._presetRates = s._quiet = () => {}; s.now = () => 0;
+    Session.prototype._handleReady.call(s, { t: 'quality', preset: to });
+    assert.equal(s.quality, to);
+    return s.captureEdge();
+  };
+  for (const [from, to] of [['balanced', 'smooth'], ['sharp', 'balanced'], ['sharp', 'smooth']]) {
+    assert.deepEqual([chosen(from, to, 1200), chosen(from, to, 300), chosen(from, to, 6000)], [960, 640, 1280], `${from} to ${to}`);
+  }
+});
+
 test('Sharp on a link that carries its size but not its detail while a page scrolls: no cap, until there is room for it', () => {
   const s = standIn('sharp'); s.viewEdge = 1280; s.media = { bitrate: { target: 6000 } };
   const period = (target, fps = 30) => { s.media.bitrate.target = target; return [s._followLink({ fps, kbps: 400, target }), s.captureEdge(), s.captureMaxQp()]; };

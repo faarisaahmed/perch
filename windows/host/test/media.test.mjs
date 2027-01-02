@@ -2519,7 +2519,7 @@ test('a first session on a slow link: its first pictures say how fast it is, wit
 // Reading for a while (small pictures, clean reports), then the screen moves: big pictures over a link of `rate`.
 // `held`: this echo comes so many ms late. `further`: every one does, as the way there has just become longer.
 // `best`: what it carried, `ago` ms before. `small`: so many small pictures (2 kB) between two big ones, as a page of text scrolled has.
-function thenMoves({ rate, cut = false, best = 0, ago = 1000, before = 400, held = {}, further = 0, small = 0 }) {
+function thenMoves({ rate, cut = false, best = 0, ago = 1000, before = 400, held = {}, further = 0, small = 0, limit = 0 }) {
   let t = 1000, free = 0;
   const backs = [], video = fakeSender(1111);
   const m = new MediaSender({ video, quality: 'balanced', now: () => t, echo: n => backs.push({ n, at: Math.max(free, t) + 40 + further + (held[n] ?? 0) }) });
@@ -2528,6 +2528,7 @@ function thenMoves({ rate, cut = false, best = 0, ago = 1000, before = 400, held
   m.sentKbps = () => before;
   t += 8000;
   if (cut) m.bitrate.lastDecrease = t - 5000;
+  if (limit) Object.assign(m.bitrate, { ceiling: limit, ceilingAt: t - 5000 }); // (what it ran out at then)
   Object.assign(m.afresh, { best, bestAt: t - ago });
   let cutAt = 0, first = 0;
   for (let ms = 1; ms <= 800; ms++, t++) {
@@ -2550,6 +2551,9 @@ test('somebody reads, then scrolls: the first pictures of that say how fast a li
     assert.ok(r.cutAt > 0 && r.cutAt < 400 && r.target > rate * 0.7 && r.target < rate * 0.9, JSON.stringify([rate, cut, r]));
   }
   assert.equal(thenMoves({ rate: 50000 }).target, 6000, 'a fast one is left alone');
+  const again = thenMoves({ rate: 1500, cut: true, limit: 400 });
+  assert.ok(again.cutAt > 0 && again.cutAt < 400 && again.target < 1400, `so after a weak moment long climbed past: ${JSON.stringify(again)}`);
+  assert.equal(thenMoves({ rate: 5000, cut: true, limit: 6500 }).first, 0, 'and one held at what it ran out at has been found');
   assert.equal(thenMoves({ rate: 3000, best: 5000 }).cutAt, 0, 'one that has carried it is not asked again');
   const later = thenMoves({ rate: 3000, best: 5000, ago: 6000 }); // (on the way out of the house, reading)
   assert.ok(later.cutAt > 0 && later.cutAt < 400 && later.target < 3000, `but after a quiet spell it is: ${JSON.stringify(later)}`);
@@ -2941,8 +2945,8 @@ test('a new path: found out as at the start of a session, whatever the old one h
 });
 
 // A session cut to `low` kbit/s after it carried 6000, on a link that now carries `rate`: a clean report a second for `secs`.
-function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1, read = 0, cuts = null, firsts = false, proven = 0 }) {
-  let t = 100_000, free = 0, burst = 0;
+function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () => 0, answers = true, rtt = 40, hold = () => 0, remembered = 0, busy = 1, read = 0, cuts = null, firsts = false, proven = 0, packets = 0 }) {
+  let t = 100_000, free = 0, burst = 0, seq = 1000;
   const video = fakeSender(1111), backs = [], sizes = [], targets = [], bursts = [], rests = [];
   video.dtlsTransport = { sendRtp: async payload => { burst += payload.length; free = Math.max(free, t) + payload.length * 8 / rate; } };
   const m = new MediaSender({ video, quality: 'balanced', now: () => t, onSlow: k => sizes.push([t, k]),
@@ -2973,13 +2977,15 @@ function afterWeakSpell({ rate, low = 120, secs = 30, before = 6000, loss = () =
       const lost = loss(t - start, m);
       if (lost) { m.bitrate._set(low); m.bitrate.lastDecrease = t; }
       going = m.bitrate.target * busy; burst = 0;
-      m._tryAfresh(lost);
+      // (`packets`: so few go out in a second, and the browser's own report says none is missing.)
+      if (packets) video.rtcp({ type: RtcpRrPacket.type, reports: [{ ssrc: 1111, highestSequence: seq += packets, packetsLost: 0, fractionLost: 0 }] });
+      else m._tryAfresh(lost);
       if (burst) bursts.push([Math.round((t - start) / 1000), burst]);
     }
     if (!targets.length || targets.at(-1)[1] !== m.bitrate.target) targets.push([t - start, m.bitrate.target]);
   }
   m.stop();
-  return { target: m.bitrate.target, targets, bursts, rests, sizes, ceiling: m.bitrate.ceiling, shown: m.shown.map(x => x.kbps), judging: !!m.firsts };
+  return { target: m.bitrate.target, targets, bursts, rests, sizes, ceiling: m.bitrate.ceiling, shown: m.shown.map(x => x.kbps), judging: m.firsts?.at > -Infinity };
 }
 
 test('the few packets after a cut on a slow link: an echo a few ms early does not make it a faster one', () => {
@@ -2995,6 +3001,51 @@ test('a weak spell that is over: the speed is back in seconds, and the size with
   assert.ok(r.targets.every((x, i) => !i || x[1] <= r.targets[i - 1][1] * 4), 'four times as much at most, then a clean report first');
   assert.ok(r.bursts[0][0] >= 3 && r.bursts.every(b => b[1] <= 25_000), JSON.stringify(r.bursts));
   assert.deepEqual([r.sizes.length, r.sizes[0]?.[1] >= 3000, r.ceiling], [1, true, 0]);
+});
+
+test('... also while somebody reads: two small pictures a second are no reason to wait', () => {
+  const r = afterWeakSpell({ rate: 20_000, packets: 2, busy: 0.05, secs: 20 });
+  assert.equal(r.target, 6000, JSON.stringify(r.targets));
+  assert.ok(r.targets.at(-1)[0] < 11_000 && r.sizes.length, `back after ${r.targets.at(-1)[0]} ms`);
+  const slow = afterWeakSpell({ rate: 300, low: 250, packets: 2, busy: 0.05, secs: 40 });
+  assert.ok(slow.target <= 300 && slow.bursts.length <= 6, JSON.stringify([slow.target, slow.bursts]));
+});
+
+test('a link found good is not called slow again by the first pictures it was cleared of', () => {
+  // A session of 1 January 2027, at home: read as 5307, found good 245 ms later, and with the next packet asked for again read as 5307 once more.
+  let t = 1000;
+  const m = new MediaSender({ video: fakeSender(1111), quality: 'sharp', now: () => t, echo: () => {} });
+  m.start();
+  const full = m.bitrate.target;
+  Object.assign(m.firsts, { began: t, rtts: [10], first: 5307, firstLate: 200 });
+  t += 400;
+  m._firstIsSlow(5307, 200);
+  assert.ok(m.bitrate.target < 4500, `${m.bitrate.target}`);
+  t += 245;
+  m._quicker(12815);
+  assert.equal(m.bitrate.target, full);
+  t += 62;
+  m.totals.videoPackets += 60;
+  if (m.firsts) m.firsts.missed = 20;
+  m._judgeMissing();
+  assert.equal(m.bitrate.target, full);
+  m.stop();
+});
+
+test('echoes of a new round are never taken for those of the one before', () => {
+  let t = 1000;
+  const asked = [], m = new MediaSender({ video: fakeSender(1111), quality: 'balanced', now: () => t, echo: n => asked.push(n) });
+  m.start();
+  for (let i = 0; i < 20; i++) { t += 17; m._measure({ bytes: 12000, sentFrom: t }); }
+  const first = asked.filter(n => n < 0).length;
+  assert.ok(first > 5 && first <= 14, `${first}`);
+  m._firstsOver();
+  m.watch.rtts = Array.from({ length: 6 }, () => [t, 40]);
+  m.sentKbps = () => 400;
+  for (let i = 0; i < 20; i++) { t += 17; m._measure({ bytes: 12000, sentFrom: t }); }
+  const all = asked.filter(n => n < 0);
+  assert.ok(all.length > first + 5 && all.length <= first + 14 && new Set(all).size === all.length, `${all}`);
+  m.stop();
 });
 
 test('a session that began in a weak moment and never carried more: tried again once nothing has cut it for a while', () => {

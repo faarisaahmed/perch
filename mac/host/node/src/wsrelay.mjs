@@ -944,7 +944,11 @@ export class WsMediaSender {
     if (!fractionLost && this.peer.bufferedAmount > this._maxQueued / 2) fractionLost = 0.12;
     // With acks: the round trip, with the time the oldest frame still out has waited (a stalled link sends no acks
     // at all, and the last round trip would say all is well).
-    const rtt = this.acks && this.rtt !== null ? Math.max(this.rtt, this.inflight.length ? this.now() - this.inflight[0][1] - ACK_GAP_MS : 0) / 1000 : undefined;
+    // (Each round trip once: on a still page no ack comes, and the last one said "late" again every half second. One that has waited
+    // for less than that is no news: a few ms said as a round trip made every real one look like a queue.)
+    const waits = this.inflight.length ? this.now() - this.inflight[0][1] - ACK_GAP_MS : 0, fresh = this.ackAt !== this.judgedAck;
+    this.judgedAck = this.ackAt;
+    const rtt = this.acks && this.rtt !== null && (fresh || waits > this.rtt) ? Math.max(this.rtt, waits) / 1000 : undefined;
     if (rtt) this.worstRtt = Math.max(this.worstRtt, rtt * 1000);
     this.bitrate.onReport({ fractionLost, rtt });
     this._tryLink();

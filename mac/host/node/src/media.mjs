@@ -669,8 +669,9 @@ export class BitrateController {
   // Nothing in this session, nor the viewer's memory of the last, says where the link runs out.
   get unspent() { return !this.lastDecrease && !this.ceiling; }
 
-  // It has been cut, and knows what for. (A cut on a still screen learns nothing about the link: see _cut.)
-  get spent() { return !!this.lastDecrease && !!this.ceiling; }
+  // It has been cut, and knows what for. (A cut on a still screen learns nothing about the link: see _cut.) Not once that is forgotten, or
+  // climbed past: no scroll was judged by its first pictures for the rest of the session then, on a link slower than it had been.
+  get spent() { return !!this.lastDecrease && this._knowsCeiling(this.now()) && this.target <= this.ceiling; }
 
   // The rate the link last ran out at, while it is remembered (kbit/s), or 0.
   get room() { return this._knowsCeiling(this.now()) ? Math.round(this.ceiling) : 0; }
@@ -921,7 +922,7 @@ export class BitrateController {
     const less = sent <= trial.sent * 0.9 || sent <= trial.target * 0.5;
     // (Frames held back: there is a queue. Little goes out then whatever the link does, and 738 ms of queue on a 400 kbit/s
     // link passed for its usual delay, and where it ran out was forgotten.)
-    if (!less || this.stalled() || this.holdingBack() || got < sent * 0.9 || got > sent * 1.1) return;
+    if (!less || !(sent > 0) || this.stalled() || this.holdingBack() || got < sent * 0.9 || got > sent * 1.1) return;
     this.cutTrial = null;
     this.noiseMs = Math.min(NOISE_MAX_MS, Math.max(this.noiseMs, late));
     this.noiseAt = t;
@@ -2150,7 +2151,7 @@ export class MediaSender {
   // (the same with a page of type, 1 January 2027).
   _untried(t) {
     const q = this.firsts, b = this.bitrate;
-    return !!q && t - q.at > FIRST_MS && !b.ceiling && this.watch.rtts.length >= WATCH_KNOWN
+    return !!q && t - q.at > FIRST_MS && !b.spent && !b.ceilingHinted && this.watch.rtts.length >= WATCH_KNOWN
       && (this.afresh.best < b.target * UNTRIED || t - this.afresh.bestAt > UNTRIED_MS) && (this.sentKbps() ?? 0) < b.target * STILL_OFFERED;
   }
 
@@ -2175,8 +2176,11 @@ export class MediaSender {
       // in 6 of 14 sessions of a minute. Both ways on the same pictures: 5 of 21 readings differ, each nearer with them. 1 January 2027.)
       const bytes = q.upto === undefined ? f.bytes : Math.max(f.bytes, this.sentBytes - q.upto);
       q.upto = this.sentBytes;
-      q.out.set(-++q.n, { from: f.sentFrom, bytes, sentAt: t, pace: this.pacer.whole(f) ? this.pacer._bytesPerMs(f) * 8 : 0 });
-      this.echo(-q.n);
+      q.n++;
+      // (The numbers run on: another round may begin while answers of the last one are still on their way.)
+      this.firstEcho = (this.firstEcho ?? 0) - 1;
+      q.out.set(this.firstEcho, { from: f.sentFrom, bytes, sentAt: t, pace: this.pacer.whole(f) ? this.pacer._bytesPerMs(f) * 8 : 0 });
+      this.echo(this.firstEcho);
       return;
     }
     if (this.echoing && t - this.echoing.at < 1000) return;
@@ -2288,7 +2292,7 @@ export class MediaSender {
       // (Started small for a link that was poor last time: the size as well, not four to seven seconds into the session.)
       if (a.poorAt) { a.sized = t; this.onSlow(this.bitrate.target, true); }
       // (That is an answer. The first pictures, still being judged, took back what it gave: 2784 to 420, 0.4 s later.)
-      this.firsts = null;
+      this._firstsOver();
     }
     else a.wait = Math.min(AFRESH_MAX_MS, a.wait * 2);
   }
@@ -2510,10 +2514,15 @@ export class MediaSender {
   // scroll, and the scroll stood still for it for 0.3 s (three of four sessions, latency.bench.mjs with `dip`, 30 December 2026).
   _quicker(kbps) {
     const b = this.bitrate, before = b.target;
-    b.noteQuicker(kbps);
+    // (Cleared: what the first pictures said is answered too. With the next packet asked for again the same 5307 was read from them a second
+    // time, 62 ms after the link was found good: at 4246 for 3.3 s, at home, 1 January 2027.)
+    if (b.noteQuicker(kbps) && !b.ceiling) this._firstsOver();
     // (Later than that and in the middle of a scroll: once it has stopped, see ResolutionGovernor.update.)
     if (b.target > before && (this.now() - b.earlyAt < QUICKER_SOON_MS || this.sentKbps() < b.target * 0.4)) this.onSlow(b.target, true);
   }
+
+  // The first pictures are judged no more; the next that are asked about are a scroll's (_untried).
+  _firstsOver() { if (this.firsts) { this.firsts.at = -Infinity; this.firsts.out.clear(); } }
 
   // A whole new picture's echo: back within an empty round trip of its last packet, the link took it as fast as it went.
   _judgeSwift(e) {
@@ -2921,7 +2930,7 @@ export class MediaSender {
           this._judgeAsked();
           if (fractionLost !== null) this.bitrate.onReport({ fractionLost, rtt, late: this._echoesLate() });
           else this.bitrate.noteRtt(rtt);
-          this._tryAfresh(fractionLost);
+          this._tryAfresh(fractionLost ?? (this._quietAndWhole(r) ? 0 : null));
         }
       } else if (p.type === RtcpTransportLayerFeedback.type && p.feedback?.count === GenericNack.count) {
         if ((p.feedback.mediaSourceSsrc ?? this.video.ssrc) === this.video.ssrc) {
@@ -2996,6 +3005,13 @@ export class MediaSender {
     if (expected < LOSS_MIN_PACKETS || t - base.t < wait) return null;
     this.lossBase = { highest, lost, t };
     return Math.min(1, Math.max(0, (lost - base.lost) / expected));
+  }
+
+  // Too few packets to judge the loss by (a page being read: one or two small pictures a second), and for a second none of them went
+  // missing. Never said, a page read after a weak moment stayed small: each look at whether the link is back waited 25 to 50 s for 50 packets.
+  _quietAndWhole(r) {
+    const b = this.lossBase;
+    return !!b && !this.answered && !this.watch.eased && this.now() - b.t >= 1000 && r.highestSequence - b.highest < LOSS_MIN_PACKETS && (r.packetsLost << 8 >> 8) <= b.lost;
   }
 
   // What the browser's reports say arrived lately (packets received, at the size we have been sending them), in

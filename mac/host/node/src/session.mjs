@@ -974,6 +974,8 @@ export class Session {
         this.governor.reset();
         this._presetRates();
         this._fitSharp();
+        // (The others too begin at the size the link carries: at 1200 kbit/s a whole picture 1280 wide first stood still for 2 s, the size after it 0.4.)
+        if (!this.guest && !this._holdsSize()) this.governor.fitNow(this.media.bitrate.target, this.wantedEdge());
         this.hub.qualityChanged(this);
         return;
       case 'hide':

@@ -20,6 +20,7 @@
 //   * with PERCH_SYNTHETIC_READING=1, eight seconds of STILL and three of BUSY, over and over: somebody who reads and scrolls,
 //     at its worst, as BUSY has nothing in it that was there before;
 //   * with PERCH_SYNTHETIC_READING=text, the same with a page of real type and three flicks that glide out: what scrolling is.
+//   * with PERCH_SYNTHETIC_READING=once, that, and after the first scrolling nothing new at all: a page being read.
 import Foundation
 import CoreVideo
 import CoreText
@@ -32,10 +33,12 @@ public final class SyntheticVideoSource {
     private let alwaysBusy = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_BUSY"] == "1"
     private let alwaysStill = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_STILL"] == "1"
     private let reading = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_READING"] == "1"
-    private let readingText = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_READING"] == "text"
+    private let readingText = ["text", "once"].contains(ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_READING"])
+    private let readingOnce = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_READING"] == "once"
     private static let pageHeights = 6
     private lazy var page = Self.typePage(width: width, height: height * Self.pageHeights)
     private var readingSince: Date?
+    private static var onceSince: Date?
     private let pages = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_PAGES"] == "1"
     private let text = ProcessInfo.processInfo.environment["PERCH_SYNTHETIC_TEXT"] == "1"
     private var noise: UInt32 = 0x1234_5678
@@ -66,8 +69,10 @@ public final class SyntheticVideoSource {
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
 
         if readingText {
-            let since = readingSince ?? Date()
+            let first = readingSince == nil, since = (readingOnce ? Self.onceSince : nil) ?? readingSince ?? Date()
             readingSince = since
+            if readingOnce { Self.onceSince = since } // (another size makes another of these: it isn't scrolled again for that)
+            if readingOnce, !first, Date().timeIntervalSince(since) > 11.5 { return nil }
             drawPage(pb, scrolledBy: Self.scrolled(after: Date().timeIntervalSince(since), height: height), index: index)
             return pb
         }
