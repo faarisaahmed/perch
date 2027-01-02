@@ -54,7 +54,7 @@ export function validateInput(msg, channel) {
       if (typeof msg.c !== 'string' || !CODE_RE.test(msg.c) || typeof msg.d !== 'boolean') return null;
       const k = typeof msg.k === 'string' && msg.k.length <= 32 ? msg.k : '';
       const m = Number.isInteger(msg.m) ? msg.m & 15 : 0;
-      return { t: 'k', c: msg.c, k, d: msg.d, m };
+      return { t: 'k', c: msg.c, k, d: msg.d, m, ...(msg.l === 1 ? { l: 1 } : {}) };
     }
     case 'txt': {
       if (typeof msg.s !== 'string' || msg.s.length > MAX_TEXT_CHARS * 2) return null;

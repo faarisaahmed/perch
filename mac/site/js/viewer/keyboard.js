@@ -272,10 +272,7 @@ export class KeyboardInput {
   // ⌘V on the Mac: just V if ⌘ is still held down there (the person hasn't let go of it), otherwise the whole press.
   pasteKey() {
     const metaHeld = ['MetaLeft', 'MetaRight'].some(c => this.held.held.has(c));
-    const msgs = metaHeld
-      ? [{ t: 'k', c: 'KeyV', k: 'v', d: true, m: META }, { t: 'k', c: 'KeyV', k: 'v', d: false, m: META }]
-      : pressMessages('KeyV', 'v', META);
-    for (const m of msgs) this.session.sendInput(m);
+    for (const m of pressMessages('KeyV', 'v', META, metaHeld ? META : 0)) this.session.sendInput(m);
     this.pasteOver();
   }
 

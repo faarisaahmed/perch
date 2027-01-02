@@ -106,11 +106,15 @@ pub struct Planner {
     /// Fractions of a wheel unit left over from earlier scrolls (touchpads and phones send small deltas).
     wheel_rest: (f64, f64),
     pinch: Option<Pinch>,
+    /// Where the keyboard layout in use has a letter (a to z), for shortcuts that mean the letter ("l").
+    pub letter: fn(char) -> Option<Key>,
+    /// The last one pressed, and its key: it is let go there, even if the layout has changed since (Ctrl+W, another window in front).
+    letter_down: Option<(char, Key)>,
 }
 
 impl Planner {
     pub fn new(bounds: Rect) -> Self {
-        Self { bounds, held_buttons: vec![], held_keys: vec![], cursor: None, nudged: false, nudge_rest: (0.0, 0.0), wheel_rest: (0.0, 0.0), pinch: None }
+        Self { bounds, held_buttons: vec![], held_keys: vec![], cursor: None, nudged: false, nudge_rest: (0.0, 0.0), wheel_rest: (0.0, 0.0), pinch: None, letter: |_| None, letter_down: None }
     }
 
     pub fn holds_button(&self) -> bool { !self.held_buttons.is_empty() }
@@ -278,7 +282,14 @@ impl Planner {
 
     fn plan_key(&mut self, msg: &Obj) -> Vec<Planned> {
         let (Some(code), Some(down)) = (jsonv::s(msg, "c"), jsonv::b(msg, "d")) else { return vec![] };
-        let Some(key) = keymap::lookup(code) else {
+        // (On a French PC Ctrl and "a" from a phone was Ctrl+Q.)
+        let letter = if jsonv::i(msg, "l") == Some(1) { jsonv::s(msg, "k").and_then(|k| k.chars().next()) } else { None };
+        let letter = letter.map(|c| c.to_ascii_lowercase()).filter(char::is_ascii_lowercase).and_then(|c| {
+            let key = match self.letter_down { Some((was, key)) if !down && was == c => Some(key), _ => (self.letter)(c) };
+            self.letter_down = if down { key.map(|k| (c, k)) } else { None };
+            key
+        });
+        let Some(key) = letter.or_else(|| keymap::lookup(code)) else {
             // A key with no PC position (some layouts' extra keys, or a code the browser left empty): type the
             // character it produced instead.
             if down {
@@ -327,6 +338,26 @@ mod tests {
     use serde_json::json;
 
     fn p() -> Planner { Planner::new(Rect::new(1920.0, 0.0, 2560.0, 1440.0)) }
+
+    #[test]
+    fn a_shortcut_that_means_the_letter_goes_to_its_key() {
+        let mut pl = p();
+        let press = |pl: &mut Planner, l: i32| {
+            let mut all = pl.plan(&m(json!({"t":"k","c":"KeyA","k":"a","d":true,"m":0,"l":l})));
+            all.extend(pl.plan(&m(json!({"t":"k","c":"KeyA","k":"a","d":false,"m":0,"l":l}))));
+            all.into_iter().map(|e| match e { Planned::Key { key: Key::Scan { code, .. }, down } => (code, down), e => panic!("{e:?}") }).collect::<Vec<_>>()
+        };
+        assert_eq!(press(&mut pl, 1), [(0x1E, true), (0x1E, false)], "a layout without letters: the US place");
+        pl.letter = |c| (c == 'a').then_some(Key::Scan { code: 0x10, ext: false });
+        assert_eq!(press(&mut pl, 1), [(0x10, true), (0x10, false)]);
+        // The press brings a window with another layout to the front: let go where it was pressed.
+        pl.plan(&m(json!({"t":"k","c":"KeyA","k":"a","d":true,"m":0,"l":1})));
+        pl.letter = |_| Some(Key::Scan { code: 0x1E, ext: false });
+        assert_eq!(pl.plan(&m(json!({"t":"k","c":"KeyA","k":"a","d":false,"m":0,"l":1}))), vec![Planned::Key { key: Key::Scan { code: 0x10, ext: false }, down: false }]);
+        assert!(!pl.is_holding_anything());
+        assert_eq!(press(&mut pl, 0), [(0x1E, true), (0x1E, false)], "a real keyboard's key stays where it is");
+        assert!(!pl.is_holding_anything());
+    }
     fn m(v: Value) -> Obj { v.as_object().unwrap().clone() }
 
     #[test]

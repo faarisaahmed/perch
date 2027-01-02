@@ -656,6 +656,22 @@ enum SelfTest {
         let caps = p.plan(["t": "k", "c": "KeyA", "k": "A", "d": true, "m": 0]) + p.plan(["t": "k", "c": "KeyA", "k": "A", "d": false, "m": 0])
         check("input: a capital without Shift carries Caps Lock", caps.map(\.kind) == [.keyDown(0, autorepeat: false), .keyUp(0)] && caps.allSatisfy { $0.flags == EventFlags.capsLock }, "\(caps)")
         let plain = p.plan(["t": "k", "c": "KeyA", "k": "a", "d": true, "m": 0]) + p.plan(["t": "k", "c": "Digit1", "k": "1", "d": true, "m": 0]) + p.plan(["t": "k", "c": "Enter", "k": "Enter", "d": true, "m": 0])
+        let places = ["French": ["a": 12, "q": 0, "w": 6, "z": 13, "c": 8], "German": ["z": 16, "y": 6, "a": 0], "Dvorak": ["c": 34, "v": 47], "DVORAK-QWERTYCMD": ["c": 8, "v": 9], "US": ["a": 0, "q": 12, "z": 6]] as [String: [String: UInt16]]
+        for (name, want) in places.sorted(by: { $0.key < $1.key }) {
+            let have = KeyLayout.named("com.apple.keylayout.\(name)").map(KeyLayout.letters(in:)) ?? [:]
+            check("layout \(name): each letter where it is", have.count == 26 && want.allSatisfy { have[$0.key] == $0.value }, "\(have.count) \(want.keys.map { "\($0)=\(have[$0] ?? 999)" })")
+        }
+        _ = p.plan(["t": "rel"]) // (the keys above are still down)
+        p.letterKeys = KeyLayout.named("com.apple.keylayout.French").map(KeyLayout.letters(in:)) ?? [:]
+        let french = p.plan(["t": "k", "c": "KeyA", "k": "a", "d": true, "m": 8, "l": 1]) + p.plan(["t": "k", "c": "KeyA", "k": "a", "d": false, "m": 8, "l": 1])
+        check("input: a shortcut that means the letter goes to its key", french.map(\.kind) == [.keyDown(12, autorepeat: false), .keyUp(12)] && !p.isHoldingAnything, "\(french)")
+        let gone = p.plan(["t": "k", "c": "KeyA", "k": "a", "d": true, "m": 8, "l": 1]); p.letterKeys = ["a": 0]
+        check("input: let go where it was pressed, whatever the layout is by then",
+              gone.map(\.kind) == [.keyDown(12, autorepeat: false)] && p.plan(["t": "k", "c": "KeyA", "k": "a", "d": false, "m": 8, "l": 1]).map(\.kind) == [.keyUp(12)] && !p.isHoldingAnything)
+        check("input: a real keyboard's key stays where it is", p.plan(["t": "k", "c": "KeyA", "k": "a", "d": true, "m": 8]).map(\.kind) == [.keyDown(0, autorepeat: false)])
+        _ = p.plan(["t": "rel"]); p.letterKeys = [:]
+        check("input: a layout without letters keeps the US places", p.plan(["t": "k", "c": "KeyC", "k": "c", "d": true, "m": 8, "l": 1]).map(\.kind) == [.keyDown(8, autorepeat: false)])
+        _ = p.plan(["t": "rel"])
         let omega = p.plan(["t": "k", "c": "KeyZ", "k": "Ω", "d": true, "m": 4])
         check("input: Option's own capitals don't", omega.allSatisfy { $0.flags & EventFlags.capsLock == 0 && $0.flags & EventFlags.option != 0 }, "\(omega)")
         check("input: nothing else does", plain.allSatisfy { $0.flags & EventFlags.capsLock == 0 }, "\(plain)")

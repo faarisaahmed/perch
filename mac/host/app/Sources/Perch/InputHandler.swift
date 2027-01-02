@@ -4,10 +4,11 @@
 import Foundation
 import CoreGraphics
 import ApplicationServices
+import Carbon.HIToolbox
 import PerchCore
 import PerchMedia
 
-final class InputHandler: @unchecked Sendable {
+final class InputHandler: NSObject, @unchecked Sendable {
     /// Where an echo goes (only used with --echo-input).
     var onEcho: (([String: Any]) -> Void)?
     /// After each click: whether the Mac now waits for typing (a `text-focus` event), so a phone can open its keyboard.
@@ -42,6 +43,19 @@ final class InputHandler: @unchecked Sendable {
         self.echo = echo
         self.synthetic = synthetic
         poster = echo ? nil : InputPoster()
+        super.init()
+        guard !echo else { return } // (tests get the US places, whatever this Mac's layout)
+        DispatchQueue.main.async { [weak self] in self?.readLayout() }
+        // (At once: an app that isn't in front otherwise hears of it only when it is.)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(layoutChanged), name: .init(kTISNotifySelectedKeyboardInputSourceChanged as String),
+                                                            object: nil, suspensionBehavior: .deliverImmediately)
+    }
+
+    @objc private func layoutChanged() { DispatchQueue.main.async { [weak self] in self?.readLayout() } }
+
+    private func readLayout() {
+        let keys = KeyLayout.current()
+        queue.async { self.planner.letterKeys = keys }
     }
 
     func handle(_ payload: Data) {
@@ -85,8 +99,8 @@ final class InputHandler: @unchecked Sendable {
         queue.async { [self] in
             planner.bounds = bounds()
             for msg: [String: Any] in [["t": "k", "c": "MetaLeft", "k": "Meta", "d": true, "m": 8],
-                                       ["t": "k", "c": "KeyV", "k": "v", "d": true, "m": 8],
-                                       ["t": "k", "c": "KeyV", "k": "v", "d": false, "m": 8],
+                                       ["t": "k", "c": "KeyV", "k": "v", "d": true, "m": 8, "l": 1],
+                                       ["t": "k", "c": "KeyV", "k": "v", "d": false, "m": 8, "l": 1],
                                        ["t": "k", "c": "MetaLeft", "k": "Meta", "d": false, "m": 0]] {
                 perform(planner.plan(msg), for: msg)
             }

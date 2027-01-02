@@ -25,6 +25,7 @@ pub fn speakers_again() {}
 pub fn audio_outputs() -> Vec<(String, String, bool)> { vec![] }
 pub fn audio_outputs_changed() -> bool { false }
 pub fn post_input(_plan: &[Planned]) {}
+pub fn letter_key(_c: char) -> Option<crate::keymap::Key> { None }
 pub fn text_focus() -> Option<(bool, bool)> { None }
 pub fn clipboard_text() -> String { String::new() }
 pub fn clipboard_png() -> Option<Vec<u8>> { None }

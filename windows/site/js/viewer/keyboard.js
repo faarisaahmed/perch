@@ -272,10 +272,7 @@ export class KeyboardInput {
   // press.
   pasteKey() {
     const ctrlHeld = ['ControlLeft', 'ControlRight'].some(c => this.held.held.has(c));
-    const msgs = ctrlHeld
-      ? [{ t: 'k', c: 'KeyV', k: 'v', d: true, m: CTRL }, { t: 'k', c: 'KeyV', k: 'v', d: false, m: CTRL }]
-      : pressMessages('KeyV', 'v', CTRL);
-    for (const m of msgs) this.session.sendInput(m);
+    for (const m of pressMessages('KeyV', 'v', CTRL, ctrlHeld ? CTRL : 0)) this.session.sendInput(m);
     this.pasteOver();
   }
 

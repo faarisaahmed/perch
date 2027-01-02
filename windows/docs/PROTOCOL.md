@@ -401,7 +401,7 @@ as the very next number, and never once signed in. Longer than 8 KB: numbered, b
 | `{t:"m", x, y, dx?, dy?}` | pointer moved; with the viewer's mouse captured (pointer lock), `dx`/`dy` say how far it moved in fractions of the picture (−1..1), passed on as the event's movement even where the position is pinned at the screen's edge. Every move carries its movement in the Quartz event (`mouseEventDeltaX/Y`), which games and 3D apps read |
 | `{t:"b", b, d, x, y, n}` | button `b` (0 left, 1 middle, 2 right) down (`d:true`) or up, `n` = click count |
 | `{t:"w", dx, dy, x, y}` | scroll, DOM `WheelEvent` deltas in CSS pixels (positive `dy` = page moves up) |
-| `{t:"k", c, k, d, m}` | key: DOM `code` (`"KeyA"`), DOM `key`, down/up, modifiers bitmask (1 shift, 2 ctrl, 4 alt, 8 meta) |
+| `{t:"k", c, k, d, m, l?}` | key: DOM `code` (`"KeyA"`), DOM `key`, down/up, modifiers bitmask (1 shift, 2 ctrl, 4 alt, 8 meta); `l: 1`: a shortcut that means the letter `k` (a to z), so the key that has it in the computer's keyboard layout, `c` if none has |
 | `{t:"txt", s}` | typed text (phone keyboards, emoji, IME), at most 256 characters |
 | `{t:"rel"}` | release every held key and button (viewer lost focus) |
 

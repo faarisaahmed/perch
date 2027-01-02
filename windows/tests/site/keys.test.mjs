@@ -163,3 +163,11 @@ test('a key pressed while something else holds a modifier goes with it, and leav
   assert.deepEqual(said(pressMessages('ArrowRight', 'ArrowRight', 0, 1)), ['ArrowRight↓1', 'ArrowRight↑1']);
   assert.deepEqual(said(pressMessages('KeyZ', 'z', 3, 1)), ['ControlLeft↓3', 'KeyZ↓3', 'KeyZ↑3', 'ControlLeft↑1']);
 });
+
+test('a shortcut with a letter says that the letter is meant, whatever the keyboard layout; other keys and a real keyboard say nothing', () => {
+  const said = (...a) => pressMessages(...a).filter(m => m.l === 1).map(m => m.c + (m.d ? '+' : '-')).join(' ');
+  assert.equal(said('KeyA', 'a', META), 'KeyA+ KeyA-');
+  assert.equal(said('KeyZ', 'Z', META | SHIFT), 'KeyZ+ KeyZ-');
+  for (const [c, k] of [['Tab', 'Tab'], ['Digit1', '1'], ['Minus', '-'], ['ArrowUp', 'ArrowUp'], ['KeyA', 'å']]) assert.equal(said(c, k, META), '', k);
+  assert.equal(keyMessage({ type: 'keydown', code: 'KeyA', key: 'q' }).l, undefined);
+});

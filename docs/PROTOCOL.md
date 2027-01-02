@@ -433,7 +433,7 @@ as the very next number, and never once signed in. Longer than 8 KB: numbered, b
 | `{t:"b", b, d, x, y, n}` | button `b` (0 left, 1 middle, 2 right) down (`d:true`) or up, `n` = click count |
 | `{t:"w", dx, dy, x, y}` | scroll, DOM `WheelEvent` deltas in CSS pixels (positive `dy` = page moves up) |
 | `{t:"z", dz, x, y, end?}` | a pinch on the viewer's touchpad, for Macs with `pinch` in `caps`: `dz` is how much bigger since the last one (0.02 = 2%, −0.5..1). The first begins the gesture, `end:true` ends it. The app posts it as a trackpad's pinch (AppKit's `.magnify`), so a web page zooms smoothly around the pointer. Older Macs get ⌘+ and ⌘−. Roost puts two fingers on the PC's screen (synthetic touch), with the pointer between them; a Roost without `pinch` gets a scroll |
-| `{t:"k", c, k, d, m}` | key: DOM `code` (`"KeyA"`), DOM `key`, down/up, modifiers bitmask (1 shift, 2 ctrl, 4 alt, 8 meta) |
+| `{t:"k", c, k, d, m, l?}` | key: DOM `code` (`"KeyA"`), DOM `key`, down/up, modifiers bitmask (1 shift, 2 ctrl, 4 alt, 8 meta); `l: 1`: a shortcut that means the letter `k` (a to z), so the key that has it in the computer's keyboard layout, `c` if none has |
 | `{t:"txt", s}` | typed text (phone keyboards, emoji, IME), at most 256 characters |
 | `{t:"rel"}` | release every held key and button (viewer lost focus) |
 

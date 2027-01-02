@@ -132,8 +132,10 @@ export function pressMessages(code, key, m = 0, already = 0) {
     held |= bit;
     out.push({ t: 'k', c, k, d: true, m: held });
   }
-  out.push({ t: 'k', c: code, k: key, d: true, m });
-  out.push({ t: 'k', c: code, k: key, d: false, m });
+  // l: the letter is what counts, not where a US keyboard has it. (On a French Mac ⌘ and "a" from a phone was ⌘Q.)
+  const l = /^[a-z]$/i.test(key) ? { l: 1 } : {};
+  out.push({ t: 'k', c: code, k: key, d: true, m, ...l });
+  out.push({ t: 'k', c: code, k: key, d: false, m, ...l });
   for (const [bit, c, k] of [...MOD_KEYS].reverse()) {
     if (!(m & bit & ~already)) continue;
     held &= ~bit;

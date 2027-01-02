@@ -123,6 +123,7 @@ pub fn speakers_again() { audio::speakers_again() }
 pub fn audio_outputs() -> Vec<(String, String, bool)> { audio::outputs() }
 pub fn audio_outputs_changed() -> bool { audio::outputs_changed() }
 pub fn post_input(plan: &[Planned]) { input::post(plan) }
+pub fn letter_key(c: char) -> Option<crate::keymap::Key> { input::letter_key(c) }
 pub fn text_focus() -> Option<(bool, bool)> { uia::text_focus() }
 pub fn clipboard_text() -> String { clipboard::text() }
 pub fn clipboard_png() -> Option<Vec<u8>> { clipboard::png() }

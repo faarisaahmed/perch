@@ -128,6 +128,7 @@ impl App {
         let focus_out = out.clone();
         std::thread::Builder::new().name("roost-input".into()).spawn(move || {
             let mut planner = Planner::new(Rect::default());
+            planner.letter = sys::letter_key;
             let focus_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let bounds = |shown: &Arc<Mutex<Option<Shown>>>| -> Rect {
                 if let Some(s) = shown.lock().unwrap().as_ref() { return s.bounds_in(&dragged); }
@@ -196,8 +197,8 @@ impl App {
                     }
                     InputMsg::Paste => {
                         planner.bounds = bounds(&shown);
-                        for msg in [json!({"t":"k","c":"ControlLeft","k":"Control","d":true,"m":2}), json!({"t":"k","c":"KeyV","k":"v","d":true,"m":2}),
-                                    json!({"t":"k","c":"KeyV","k":"v","d":false,"m":2}), json!({"t":"k","c":"ControlLeft","k":"Control","d":false,"m":0})] {
+                        for msg in [json!({"t":"k","c":"ControlLeft","k":"Control","d":true,"m":2}), json!({"t":"k","c":"KeyV","k":"v","d":true,"m":2,"l":1}),
+                                    json!({"t":"k","c":"KeyV","k":"v","d":false,"m":2,"l":1}), json!({"t":"k","c":"ControlLeft","k":"Control","d":false,"m":0})] {
                             let plan = planner.plan(msg.as_object().unwrap());
                             perform(plan, msg);
                         }

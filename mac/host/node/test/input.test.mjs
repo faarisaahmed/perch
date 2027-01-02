@@ -39,6 +39,8 @@ test('buttons, scrolling, keys, text and release are checked field by field', ()
   assert.equal(validateInput({ t: 'z', dz: NaN, x: 0.5, y: 0.5 }, 'input'), null);
 
   assert.deepEqual(validateInput({ t: 'k', c: 'KeyA', k: 'a', d: true, m: 9 }, 'input'), { t: 'k', c: 'KeyA', k: 'a', d: true, m: 9 });
+  assert.deepEqual(validateInput({ t: 'k', c: 'KeyA', k: 'a', d: true, m: 8, l: 1 }, 'input'), { t: 'k', c: 'KeyA', k: 'a', d: true, m: 8, l: 1 });
+  assert.equal(validateInput({ t: 'k', c: 'KeyA', k: 'a', d: true, m: 8, l: 'x' }, 'input').l, undefined);
   assert.deepEqual(validateInput({ t: 'k', c: 'Enter', d: false, m: 255 }, 'input'), { t: 'k', c: 'Enter', k: '', d: false, m: 15 });
   for (const c of ['', 'Key A', 'Key-A', 'x'.repeat(33), 42, '../../etc']) {
     assert.equal(validateInput({ t: 'k', c, k: 'a', d: true, m: 0 }, 'input'), null, `code ${JSON.stringify(c)}`);
