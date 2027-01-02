@@ -6,6 +6,8 @@
 import { pictureRect } from './coords.js';
 
 const SETTLE_MS = 180;   // after the last move, and a round trip: from then on the computer's word counts
+// Words that still come one after another shortly after a move are places on the way, later than the ping says: the last one counts.
+const LATE_MS = 1500, QUIET_MS = 100;
 const KEPT_SHAPES = 80;
 
 export class OwnPointer {
@@ -24,6 +26,7 @@ export class OwnPointer {
     if (m.t === 'curat') {
       if (!(Number.isFinite(m.x) && Number.isFinite(m.y))) return;
       this.said = { x: m.x, y: m.y };
+      this.saidAt = this.now();
       this._settle();
       return;
     }
@@ -53,7 +56,8 @@ export class OwnPointer {
   _settle() {
     clearTimeout(this.timer);
     if (!this.said) return;
-    const wait = this.movedAt + SETTLE_MS + this.ping() - this.now();
+    const t = this.now(), quiet = t - this.movedAt < LATE_MS ? this.saidAt + QUIET_MS : 0;
+    const wait = Math.max(this.movedAt + SETTLE_MS + this.ping(), quiet) - t;
     if (wait > 0) { this.timer = setTimeout(() => this._settle(), wait); return; }
     const p = this.said;
     this.said = null;

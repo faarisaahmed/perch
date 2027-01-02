@@ -60,7 +60,8 @@ pub enum Planned {
     Move { x: f64, y: f64 },
     /// Relative move in pixels (the viewer's mouse is captured: games and 3D apps read movement, not position).
     Nudge { dx: f64, dy: f64 },
-    Button { b: Button, down: bool, x: f64, y: f64 },
+    /// `nudged`: the pointer got there by relative moves, which Windows makes longer or shorter than asked.
+    Button { b: Button, down: bool, x: f64, y: f64, nudged: bool },
     /// Wheel amounts in Windows units (120 = one notch); positive dy = content moves down (wheel turned away).
     Wheel { dx: i32, dy: i32, x: f64, y: f64 },
     /// Two fingers on the screen, for a pinch.
@@ -77,7 +78,7 @@ impl Planned {
         match self {
             Planned::Move { x, y } => json!({"type": "move", "x": r(*x), "y": r(*y)}),
             Planned::Nudge { dx, dy } => json!({"type": "move", "dx": r(*dx), "dy": r(*dy)}),
-            Planned::Button { b, down, x, y } =>
+            Planned::Button { b, down, x, y, .. } =>
                 json!({"type": if *down { "down" } else { "up" }, "button": b.name(), "x": r(*x), "y": r(*y)}),
             Planned::Wheel { dx, dy, x, y } => json!({"type": "wheel", "dx": dx, "dy": dy, "x": r(*x), "y": r(*y)}),
             Planned::Touch { phase, a, b } =>
@@ -99,6 +100,9 @@ pub struct Planner {
     /// Keys held, in the order they went down.
     held_keys: Vec<Key>,
     cursor: Option<(f64, f64)>,
+    /// The last move was by how far, not to where, and what its whole pixels left over.
+    nudged: bool,
+    nudge_rest: (f64, f64),
     /// Fractions of a wheel unit left over from earlier scrolls (touchpads and phones send small deltas).
     wheel_rest: (f64, f64),
     pinch: Option<Pinch>,
@@ -106,7 +110,7 @@ pub struct Planner {
 
 impl Planner {
     pub fn new(bounds: Rect) -> Self {
-        Self { bounds, held_buttons: vec![], held_keys: vec![], cursor: None, wheel_rest: (0.0, 0.0), pinch: None }
+        Self { bounds, held_buttons: vec![], held_keys: vec![], cursor: None, nudged: false, nudge_rest: (0.0, 0.0), wheel_rest: (0.0, 0.0), pinch: None }
     }
 
     pub fn holds_button(&self) -> bool { !self.held_buttons.is_empty() }
@@ -135,7 +139,7 @@ impl Planner {
         let mut out = vec![];
         let (x, y) = self.cursor.unwrap_or_else(|| self.bounds.mid());
         if let Some(p) = self.pinch.take() { out.push(p.touch(Touch::Up)); }
-        for b in self.held_buttons.drain(..).rev() { out.push(Planned::Button { b, down: false, x, y }); }
+        for b in self.held_buttons.drain(..).rev() { out.push(Planned::Button { b, down: false, x, y, nudged: self.nudged }); }
         let keys: Vec<Key> = self.held_keys.drain(..).rev().collect();
         for k in keys.iter().filter(|k| keymap::modifier(**k).is_none()) { out.push(Planned::Key { key: *k, down: false }); }
         for k in keys.iter().filter(|k| keymap::modifier(**k).is_some()) { out.push(Planned::Key { key: *k, down: false }); }
@@ -157,10 +161,16 @@ impl Planner {
             if let Some(p) = self.point(msg) { self.cursor = Some(p); }
             let (dx, dy) = (dx.clamp(-1.0, 1.0) * self.bounds.w, dy.clamp(-1.0, 1.0) * self.bounds.h);
             if dx == 0.0 && dy == 0.0 { return vec![]; }
-            return vec![Planned::Nudge { dx, dy }];
+            self.nudged = true;
+            // (Rounded each by itself, a slow hand's moves of less than half a pixel were all lost.)
+            let (tx, ty) = (self.nudge_rest.0 + dx, self.nudge_rest.1 + dy);
+            self.nudge_rest = (tx - tx.round(), ty - ty.round());
+            if tx.round() == 0.0 && ty.round() == 0.0 { return vec![]; }
+            return vec![Planned::Nudge { dx: tx.round(), dy: ty.round() }];
         }
         let Some((x, y)) = self.point(msg) else { return vec![] };
         self.cursor = Some((x, y));
+        self.nudged = false;
         vec![Planned::Move { x, y }]
     }
 
@@ -169,6 +179,7 @@ impl Planner {
     fn move_if_needed(&mut self, p: (f64, f64), out: &mut Vec<Planned>) {
         if self.cursor != Some(p) {
             self.cursor = Some(p);
+            self.nudged = false;
             out.push(Planned::Move { x: p.0, y: p.1 });
         }
     }
@@ -183,7 +194,7 @@ impl Planner {
         } else {
             self.held_buttons.retain(|h| *h != b);
         }
-        out.push(Planned::Button { b, down, x: p.0, y: p.1 });
+        out.push(Planned::Button { b, down, x: p.0, y: p.1, nudged: self.nudged });
         out
     }
 
@@ -362,13 +373,13 @@ mod tests {
     fn a_click_moves_first_when_the_move_was_lost_and_rel_lets_go() {
         let mut pl = p();
         let out = pl.plan(&m(json!({"t":"b","b":0,"d":true,"x":0,"y":0,"n":1})));
-        assert_eq!(out, vec![Planned::Move { x: 1920.0, y: 0.0 }, Planned::Button { b: Button::Left, down: true, x: 1920.0, y: 0.0 }]);
+        assert_eq!(out, vec![Planned::Move { x: 1920.0, y: 0.0 }, Planned::Button { b: Button::Left, down: true, x: 1920.0, y: 0.0, nudged: false }]);
         pl.plan(&m(json!({"t":"k","c":"ShiftLeft","k":"Shift","d":true,"m":1})));
         pl.plan(&m(json!({"t":"k","c":"KeyA","k":"A","d":true,"m":1})));
         assert!(pl.is_holding_anything());
         let rel = pl.plan(&m(json!({"t":"rel"})));
         assert_eq!(rel, vec![
-            Planned::Button { b: Button::Left, down: false, x: 1920.0, y: 0.0 },
+            Planned::Button { b: Button::Left, down: false, x: 1920.0, y: 0.0, nudged: false },
             Planned::Key { key: keymap::lookup("KeyA").unwrap(), down: false },
             Planned::Key { key: keymap::lookup("ShiftLeft").unwrap(), down: false },
         ]);
@@ -407,6 +418,18 @@ mod tests {
         assert_eq!(pl.plan(&m(json!({"t":"sys","k":"brightnessUp"}))), vec![Planned::Sys("brightnessUp".into())]);
         assert!(pl.plan(&m(json!({"t":"sys","k":"volumeUp"}))).is_empty(), "a viewer never changes the PC's volume");
         let nudge = pl.plan(&m(json!({"t":"m","x":0.5,"y":0.5,"dx":0.01,"dy":-0.01})));
-        assert_eq!(nudge, vec![Planned::Nudge { dx: 25.6, dy: -14.4 }]);
+        assert_eq!(nudge, vec![Planned::Nudge { dx: 26.0, dy: -14.0 }]);
+    }
+
+    #[test]
+    fn slow_relative_moves_add_up_and_a_click_says_it_follows_them() {
+        let mut pl = p();
+        let sum: f64 = (0..50).flat_map(|_| pl.plan(&m(json!({"t":"m","x":0.5,"y":0.5,"dx":0.0001,"dy":0.0}))))
+            .map(|p| match p { Planned::Nudge { dx, .. } => dx, p => panic!("{p:?}") }).sum();
+        assert!((sum - 0.0001 * 50.0 * 2560.0).abs() <= 0.5, "{sum}");
+        let click = json!({"t":"b","b":0,"d":true,"x":0.5,"y":0.5,"n":1});
+        assert!(matches!(pl.plan(&m(click.clone()))[..], [Planned::Button { nudged: true, .. }]));
+        pl.plan(&m(json!({"t":"m","x":0.5,"y":0.5})));
+        assert!(matches!(pl.plan(&m(click))[..], [Planned::Button { nudged: false, .. }]));
     }
 }

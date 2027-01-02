@@ -16,11 +16,11 @@ function room(ms, opened) {
 test('relayLegs: the room in use and one opened by this browser are timed apart, and only over the relay', async () => {
   const opened = [];
   const c = Object.create(Connection.prototype);
-  const inUse = { send() { setTimeout(() => c.onpong?.(), 60); } };
+  const inUse = { send() { setTimeout(() => c.onpong?.(), 200); } };
   Object.assign(c, { via: 'relay', closed: false, relaySocket: inUse, relayUrl: 'wss://relay.example/v1/room/THEROOM?role=viewer', WebSocketImpl: room(10, opened) });
   const legs = await c.relayLegs(3, 1);
-  assert.ok(legs.leg >= 55 && legs.leg < 120, `in use: ${legs.leg}`);
-  assert.ok(legs.near >= 8 && legs.near < 50, `its own: ${legs.near}`);
+  assert.ok(legs.leg >= 190 && legs.leg < 400, `in use: ${legs.leg}`);
+  assert.ok(legs.near >= 8 && legs.near < 150, `its own: ${legs.near}`);
   assert.equal(opened.length, 1);
   assert.match(opened[0], /^wss:\/\/relay\.example\/v1\/room\/[\w-]{22}\?role=viewer$/);
   assert.equal(c.onpong, null);

@@ -133,7 +133,7 @@ export class Viewer {
     });
     // On a phone the page draws the Mac's pointer itself, on Macs that can leave it out of the picture (_drawsPointer).
     this.ownPointer = new OwnPointer({
-      parent: this.zoomEl, ping: () => this.pingMs ?? 0, onPlace: p => { this.pointer.last = { ...p }; },
+      parent: this.zoomEl, ping: () => this.pingMs ?? 0, onPlace: p => this.pointer.placed(p),
       picture: () => { const [vw, vh] = this.pointer.pictureSize(); return { width: this.surface.clientWidth, height: this.surface.clientHeight, vw, vh, shape: this._shape(), pan: this.pan }; },
     });
     this.keys = new KeyboardInput({
@@ -217,7 +217,7 @@ export class Viewer {
       this._on(vv, 'scroll', fit);
       fit();
     }
-    this._on(window, 'resize', () => { this.setView(this.view); this._reportView(); this.ownPointer.place(); });
+    this._on(window, 'resize', () => { this.setView(this.view); this._reportView(); this.pointer.showPointer(); this.ownPointer.place(); });
     this._on(this.video, 'resize', () => { this._reportView(); this._shapeUi(); this.ownPointer.place(); }); // the picture's own size or shape changed
     this._reportView();
     // Only now the picture that is already here. Attaching it sets up the browser's video player, and everything queued

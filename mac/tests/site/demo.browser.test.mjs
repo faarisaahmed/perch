@@ -1021,7 +1021,8 @@ test('phone: touchpad mode (on by default) moves the Mac\u2019s pointer by how f
   await page.waitFor(`window.__perch.demoMessages.slice(${n}).some(m => m.t === 'm')`, { what: 'pointer moves' });
   await sleep(100);
   const last = (await messages(page, n)).filter(m => m.t === 'm').at(-1);
-  assert.ok(Math.abs(last.x - (0.5 + 50 * 1.6 / sw)) < 0.01, `pointer at ${last.x}`);
+  // (From the finger's last place before it counted as moving: 40 of the 50 px, and no first jump.)
+  assert.ok(Math.abs(last.x - (0.5 + 40 * 1.6 / sw)) < 0.01, `pointer at ${last.x}`);
   assert.ok(Math.abs(last.y - 0.5) < 0.01);
   // A tap far away clicks where the Mac's pointer is.
   await sleep(500);

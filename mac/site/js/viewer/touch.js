@@ -23,6 +23,10 @@ export const TOUCH = Object.freeze({
   DOUBLE_SLOP_PX: 30,  // how close the second tap of a double tap must land
   DOUBLE_MS: 350,      // longest gap between the taps of a double tap
   DRAG_HOLD_MS: 250,   // hold at least this long before moving to drag rather than just move the pointer
+  STILL_PX: 3,         // that hold is at rest: moved less than this for STILL_MS. A finger that starts slowly isn't holding
+  STILL_MS: 300,
+  SET_OFF_MS: 200,     // ... or for this long, and then off at once: 10 px in less than SET_OFF of that time. However slowly a
+  SET_OFF: 0.4,        // finger gathers speed from nothing, those take it half as long again as its first 3 px, or more
   LONG_PRESS_MS: 550,  // hold this long without moving for a right click
   TWO_TAP_MS: 300,     // two fingers down and up within this is a two-finger tap
   PINCH_PX: 24,        // fingers this much closer or further apart (and more than they moved together) is a pinch
@@ -65,7 +69,7 @@ export class TouchGestures {
     this.touches.set(id, { x, y });
     if (this.state === 'idle') {
       this.state = 'one';
-      this.one = { id, sx: x, sy: y, x, y, st: t, mode: 'pending', quiet };
+      this.one = { id, sx: x, sy: y, x, y, st: t, mode: 'pending', quiet, rx: x, ry: y, rt: t, rest: 0 };
       this.timerAt = quiet ? null : t + this.o.LONG_PRESS_MS;
     } else if (this.state === 'one') {
       // A second finger: whatever the first one was doing becomes a two-finger gesture.
@@ -101,9 +105,16 @@ export class TouchGestures {
       const g = this.one;
       g.x = x;
       g.y = y;
+      // (Its longest rest so far. By the time alone that 10 px took, moving the pointer slowly to something small, 30 px in
+      // 0.8 s, pressed the button and dragged.)
+      if (g.mode === 'pending' && dist(x, y, g.rx, g.ry) > this.o.STILL_PX) {
+        if (t - g.rt > g.rest) Object.assign(g, { rest: t - g.rt, restAt: t });
+        Object.assign(g, { rx: x, ry: y, rt: t });
+      }
       if (g.mode === 'pending' && dist(x, y, g.sx, g.sy) > this.o.SLOP_PX) {
         this.timerAt = null;
-        if (t - g.st < this.o.DRAG_HOLD_MS) {
+        const held = g.rest >= this.o.STILL_MS || (g.rest >= this.o.SET_OFF_MS && t - g.restAt < g.rest * this.o.SET_OFF);
+        if (t - g.st < this.o.DRAG_HOLD_MS || !held) {
           g.mode = 'hover';
         } else {
           g.mode = 'drag';
@@ -177,6 +188,8 @@ export class TouchGestures {
     if (this.timerAt === null || t < this.timerAt) return [];
     this.timerAt = null;
     if (this.state !== 'one' || this.one.mode !== 'pending') return [];
+    // (Still on its way, slowly: no press until it rests.)
+    if (t - this.one.rt < this.o.STILL_MS) { this.timerAt = this.one.rt + this.o.STILL_MS; return []; }
     this.one.mode = 'done'; // the finger is still down, but this touch has done its job
     this.lastTap = null;
     return [{ a: 'click', b: 2, n: 1, x: this.one.sx, y: this.one.sy, g: 'longPress' }];
@@ -230,7 +243,8 @@ export class TouchGestures {
       g.half = !g.half;
       if (g.half) return [];
       const spread = Math.abs(d - g.d0), shift = dist(c.x, c.y, g.c0.x, g.c0.y);
-      if (spread > this.o.PINCH_PX && spread > shift) g.mode = 'pinch';
+      // (What it took to tell is left out: the picture jumped by a quarter at the start of every pinch.)
+      if (spread > this.o.PINCH_PX && spread > shift) { g.mode = 'pinch'; g.c = c; g.d = g.d0 + Math.sign(d - g.d0) * this.o.PINCH_PX; }
       else if (shift > this.o.SLOP_PX && shift >= spread) g.mode = this.isZoomed() ? 'pan' : 'scroll';
     }
     const out = [];

@@ -1,7 +1,7 @@
 // Mouse, pen and touch on the Mac's picture → pointer and input messages (docs/PROTOCOL.md, "Input and pointer
 // channels"). The decisions are made by pure modules (coords.js, wheel.js, touch.js, clicks.js); this file only listens
 // to the page and sends.
-import { toDisplay, zoomAround, panView, isZoomed, IDENTITY, FIT, followPan, shownScale, edgesFor } from './coords.js';
+import { toDisplay, fromDisplay, zoomAround, panView, isZoomed, IDENTITY, FIT, followPan, shownScale, edgesFor } from './coords.js';
 import { wheelPixels, WheelAccumulator } from './wheel.js';
 import { TouchGestures, GLIDE_MS, GLIDE_END, glideDone, glideSpeed } from './touch.js';
 import { ClickCounter } from './clicks.js';
@@ -12,6 +12,8 @@ import { pressMessages, META } from './keys.js';
 const MOVE_GAP_MS = 8;
 // A glide after a flick (touch.js): scrolled on this often; px per ms above which a touch that stops it is no tap.
 const GLIDE_EVERY_MS = 16, GLIDE_SEEN = 0.15;
+const PAST_PX = 60; // and that then scrolled this far past its edge are scrolling: see _scrollTouch
+const SEEN_PX = 24; // touchpad mode: the pointer stays this far inside the part of the picture that shows
 const SLID_PX = 10; // two fingers that moved a "fill" picture this far were moving it: see _scrollTouch
 
 // The last page pixels at each side of the picture are the Mac's very edge: 2, or more at a Chromebook's bottom (coords.js
@@ -70,7 +72,7 @@ export class PointerInput {
     this.swipe = new SwipeDetector();
     this.clicks = new ClickCounter();
     this.wheel = new WheelAccumulator();
-    this.slid = 0;
+    this.slid = this.past = 0;
     // Two fingers on a "fill" picture slide it first, and scroll with what is left once it is at its edge (_scrollTouch).
     // Only sliding it, as a zoomed one, meant that a phone held sideways could not scroll at all.
     this.gestures = new TouchGestures({ isZoomed: () => isZoomed(this.view.get()) });
@@ -154,8 +156,54 @@ export class PointerInput {
 
   // "fill": the picture slides after the Mac's pointer (moved by a captured mouse or a touchpad finger), so the part
   // of the Mac it's on is in view.
-  _followLast() {
-    if (this._fills()) this.layout.pan({ x: this.last.x, y: this.last.y });
+  // (`was`: where it was before. A finger's pointer takes the picture along by as much as it moved, from wherever two fingers left
+  // it: set to the pointer's own place, the picture jumped at the first touch after every scroll.)
+  _followLast(was = null) {
+    if (this.touchpad() && was) {
+      const { pan } = this.layout.get(), { x, y } = this.last;
+      if (this._fills()) this.layout.pan({ x: pan.x + x - was.x, y: pan.y + y - was.y });
+      this.showPointer();
+    } else if (this._fills()) this.layout.pan({ x: this.last.x, y: this.last.y });
+  }
+
+  // How far (page pixels, each way) the pointer is outside the part of the picture that shows, or too near the side of
+  // it where there is more to see; and where it is on the page.
+  _pointerOut() {
+    const box = this.surface.getBoundingClientRect(), [w, h] = this.pictureSize(), view = this.view.get(), layout = this.layout.get();
+    const on = (x, y) => fromDisplay(x, y, box, w, h, view, layout);
+    const at = on(this.last.x, this.last.y), from = on(0, 0), to = on(1, 1);
+    const out = (v, a, b, lo, size) => {
+      const hi = lo + size, room = Math.min(SEEN_PX, size / 4);
+      if (a < lo - 0.5 && v < lo + room) return v - lo - room;
+      return b > hi + 0.5 && v > hi - room ? v - hi + room : 0;
+    };
+    return { dx: out(at.x, from.x, to.x, box.left, box.width), dy: out(at.y, from.y, to.y, box.top, box.height), at, box, w, h, view, layout };
+  }
+
+  // Touchpad mode: moves the picture just enough for the pointer to be in view (zoomed in, or filling a phone held sideways).
+  showPointer() {
+    if (!this.touchpad() || !this.enabled()) return;
+    let { dx, dy, box, view } = this._pointerOut();
+    if ((dx || dy) && isZoomed(view)) { this.view.set(panView(view, -dx, -dy, box)); ({ dx, dy } = this._pointerOut()); }
+    if ((dx || dy) && this._fills()) this._slideFill(-dx / view.scale, -dy / view.scale);
+  }
+
+  // ... and the other way round, when it was the picture that two fingers moved: the pointer comes along at its side. Left where
+  // it was, the next tap or scroll went to a place nobody saw.
+  _bringPointer() {
+    if (!this.touchpad() || !this.enabled()) return;
+    const { dx, dy, at, box, w, h, view, layout } = this._pointerOut();
+    if (!dx && !dy) return;
+    const p = toDisplay(at.x - dx, at.y - dy, box, w, h, view, 0, layout);
+    this.last = { x: dx ? p.x : this.last.x, y: dy ? p.y : this.last.y };
+    this._queueMove(this.last.x, this.last.y);
+  }
+
+  // The computer moved its pointer itself.
+  placed(p) {
+    this.last = { x: p.x, y: p.y };
+    // (Outside 0..1 it is on another display, or beside the one window shown.)
+    if (this.gestures.state === 'idle' && !this.gliding && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) this.showPointer();
   }
 
   detach() {
@@ -328,8 +376,9 @@ export class PointerInput {
     if (!(sw > 0 && sh > 0)) return;
     const fx = dx / sw, fy = dy / sh;
     const clamp = v => Math.min(1, Math.max(0, v));
-    this.last = { x: clamp(this.last.x + fx), y: clamp(this.last.y + fy) };
-    this._followLast();
+    const was = this.last;
+    this.last = { x: clamp(was.x + fx), y: clamp(was.y + fy) };
+    this._followLast(was);
     const m = this.pendingMove?.dx !== undefined ? this.pendingMove : { dx: 0, dy: 0 };
     this.pendingMove = { t: 'm', x: this.last.x, y: this.last.y, dx: m.dx + fx, dy: m.dy + fy };
     this._sendSoon();
@@ -416,10 +465,13 @@ export class PointerInput {
     // (A finger that lands stops a glide there and then: what of it still waits to go is dropped.)
     if (kind === 'down' && this.gliding) { clearTimeout(this.wheelTimer); this.wheelTimer = 0; this.wheel.reset(); }
     const quiet = kind === 'down' && this._stopGlide();
-    if (kind === 'down' && g.state === 'idle') this.slid = 0;
+    if (kind === 'down' && g.state === 'idle') this.slid = this.past = 0;
     const actions = kind === 'down' ? g.down(e.pointerId, e.clientX, e.clientY, t, quiet)
       : kind === 'move' ? g.move(e.pointerId, e.clientX, e.clientY, t)
         : g.up(e.pointerId, e.clientX, e.clientY, t);
+    // (A finger that only now counts as moving moves the pointer from here on: with all the way so far at once, its first step was wider
+    // than a window's close button.)
+    if (g.state === 'one' && !actions.length && this.finger) this.finger = { x: e.clientX, y: e.clientY };
     this._run(actions);
     this._armTimer();
   }
@@ -442,8 +494,13 @@ export class PointerInput {
   _scrollTouch(dx, dy, at, gliding = false) {
     if (this._fills() && !isZoomed(this.view.get()) && (!gliding || this.slid > SLID_PX)) {
       const [x, y] = this._slideFill(-dx, -dy);
-      this.slid += Math.hypot(dx + x, dy + y);
+      const left = Math.hypot(x, y), gone = Math.hypot(dx + x, dy + y);
+      this._bringPointer();
+      this.slid += gone;
       if (gliding) return;
+      // (At its edge and scrolling for a while: a flick now is a scroll's. It stopped dead on lifting, the first one each way.)
+      this.past = left > gone ? this.past + left : 0;
+      if (this.past > PAST_PX) this.slid = 0;
       dx = -x;
       dy = -y;
     }
@@ -493,8 +550,9 @@ export class PointerInput {
       const [sw, sh] = this.shownSize();
       if (!(sw > 0 && sh > 0)) return;
       const clamp = v => Math.min(1, Math.max(0, v));
-      this.last = { x: clamp(this.last.x + (a.x - from.x) * TOUCHPAD_SPEED / sw), y: clamp(this.last.y + (a.y - from.y) * TOUCHPAD_SPEED / sh) };
-      this._followLast();
+      const was = this.last;
+      this.last = { x: clamp(was.x + (a.x - from.x) * TOUCHPAD_SPEED / sw), y: clamp(was.y + (a.y - from.y) * TOUCHPAD_SPEED / sh) };
+      this._followLast(was);
       this._queueMove(this.last.x, this.last.y);
       return;
     }
@@ -521,6 +579,7 @@ export class PointerInput {
       if (a.a === 'pan' && !isZoomed(this.view.get()) && this._fills()) {
         // Two fingers move a "fill" picture: the hidden part comes into view as the fingers drag it in.
         this._slideFill(a.dx, a.dy);
+        this._bringPointer();
         continue;
       }
       if (a.a === 'zoom' || a.a === 'pan' || a.a === 'reset') {
@@ -528,6 +587,7 @@ export class PointerInput {
         const v = this.view.get();
         this.view.set(a.a === 'zoom' ? zoomAround(v, a.factor, a.cx, a.cy, box)
           : a.a === 'pan' ? panView(v, a.dx, a.dy, box) : IDENTITY);
+        this._bringPointer();
         continue;
       }
       if (a.a === 'swipe') {

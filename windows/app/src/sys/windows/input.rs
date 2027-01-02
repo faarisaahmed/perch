@@ -3,7 +3,7 @@
 use crate::keymap::Key;
 use crate::planner::{Button, Planned, Touch};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorInfo, GetSystemMetrics, CURSORINFO, CURSOR_SHOWING, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
 
 /// "ROOST" in the low bytes.
 pub const ROOST_MARK: usize = 0x524F_4F53;
@@ -25,6 +25,11 @@ fn absolute(x: f64, y: f64) -> (i32, i32) {
     }
 }
 
+fn pointer_hidden() -> bool {
+    let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut ci).is_ok() && ci.flags.0 & CURSOR_SHOWING.0 == 0 }
+}
+
 pub fn post(plan: &[Planned]) {
     let mut inputs: Vec<INPUT> = Vec::with_capacity(plan.len() * 2);
     for p in plan {
@@ -34,13 +39,16 @@ pub fn post(plan: &[Planned]) {
                 inputs.push(mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0));
             }
             Planned::Nudge { dx, dy } => inputs.push(mouse(MOUSEEVENTF_MOVE, dx.round() as i32, dy.round() as i32, 0)),
-            Planned::Button { b, down, x, y } => {
+            Planned::Button { b, down, x, y, nudged } => {
                 let (ax, ay) = absolute(*x, *y);
                 let f = match (b, down) {
                     (Button::Left, true) => MOUSEEVENTF_LEFTDOWN, (Button::Left, false) => MOUSEEVENTF_LEFTUP,
                     (Button::Right, true) => MOUSEEVENTF_RIGHTDOWN, (Button::Right, false) => MOUSEEVENTF_RIGHTUP,
                     (Button::Middle, true) => MOUSEEVENTF_MIDDLEDOWN, (Button::Middle, false) => MOUSEEVENTF_MIDDLEUP,
                 };
+                // (A game that hides the pointer and turns by the movement: a click that also went to a place on the screen turned
+                // it too. Where the pointer shows, the viewer's page draws it at that place, and the click belongs there.)
+                if *nudged && pointer_hidden() { inputs.push(mouse(f, 0, 0, 0)); continue; }
                 inputs.push(mouse(f | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0));
             }
             Planned::Wheel { dx, dy, .. } => {
