@@ -2098,18 +2098,19 @@ test('a very slow link: a whole picture leaves as fast as the link is, keeps tho
   const m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, onKeyframe: () => asked.push(t) }), asked = [], left = [];
   m.enabled = true; m.opening = null; m.opened = true; m.waitingForKeyframe = false;
   m.bitrate.target = 120;
-  m.pacer.now = () => t; m.pacer.last = t;
+  // (The pacer goes by a clock of its own, as it does for real.)
+  m.pacer.now = () => t - 1e6; m.pacer.last = m.pacer.now();
   m.pacer.send = p => left.push([t, p.payload.length]);
   const every = globalThis.setInterval;
   globalThis.setInterval = () => 1;
   try {
     const picture = (bytes, keyframe) => m.pacer.push({ packets: Array.from({ length: Math.ceil(bytes / 1000) }, () => ({ payload: Buffer.alloc(Math.min(1000, bytes)) })), bytes, keyframe });
     picture(30_000, true); // 2 s at 120 kbit/s
-    for (let i = 1; i <= 2400; i++) {
+    for (let i = 1; i <= 2800; i++) {
       t++;
       if (i % 200 === 0) picture(400, false);
       if (i % 5 === 0) m.pacer._tick();
-      if (i === 1500 || i === 2100) assert.equal(m.askKeyframe('browser asked (PLI)', true), false, `${i} ms: still on its way`);
+      if (i === 1500 || i === 2100 || i === 2700) assert.equal(m.askKeyframe('browser asked (PLI)', true), false, `${i} ms: still on its way`);
     }
   } finally { globalThis.setInterval = every; }
   const upTo = ms => left.filter(l => l[0] <= 1000 + ms).reduce((n, l) => n + l[1], 0);
@@ -2118,6 +2119,27 @@ test('a very slow link: a whole picture leaves as fast as the link is, keeps tho
   assert.deepEqual(asked, [], 'and no other whole one');
   t += 3000;
   assert.equal(m.askKeyframe('browser asked (PLI)', true), true, 'long after: it didn’t get there');
+  m.pacer.timer = null; m.stop();
+});
+
+test('... and one that left in a hurry is waited for no longer than that took', () => {
+  let t = 1000;
+  const asked = [], m = new MediaSender({ video: fakeSender(1), quality: 'balanced', now: () => t, onKeyframe: () => asked.push(t) });
+  m.enabled = true; m.opening = null; m.opened = true; m.waitingForKeyframe = false;
+  m.bitrate.target = 120; m.haste = 8;
+  m.pacer.now = () => t - 1e6; m.pacer.last = m.pacer.now();
+  m.pacer.send = () => {};
+  const every = globalThis.setInterval;
+  globalThis.setInterval = () => 1;
+  try {
+    m.pacer.push({ packets: Array.from({ length: 30 }, () => ({ payload: Buffer.alloc(1000) })), bytes: 30_000, keyframe: true }); // 2 s at 120 kbit/s, 0.25 at 8 times that
+    while (m.pacer.queue.length && t < 4000) { t += 5; m.pacer._tick(); }
+  } finally { globalThis.setInterval = every; }
+  assert.ok(t < 1600, `gone after ${t - 1000} ms`);
+  t = 1700;
+  assert.equal(m.askKeyframe('browser asked (PLI)', true), false, 'still on its way');
+  t = 2400;
+  assert.equal(m.askKeyframe('browser asked (PLI)', true), true, 'another one, not after 3 s');
   m.pacer.timer = null; m.stop();
 });
 

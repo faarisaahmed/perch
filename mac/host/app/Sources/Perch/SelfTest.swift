@@ -123,6 +123,15 @@ enum SelfTest {
               keys == [0, 0, 0] && (went[0] > went[1] || went[0] < 22) && went[0] > 3 && went[1] > 3 && went[1] < 22 && went[2] > 3 && went[2] < 38 // (a build machine makes 26 of 60, or 16 of any)
                 && lock.withLock { events.last } == "capture-started 30", "\(keys) keyframes, \(went) pictures a second, \(lock.withLock { events })")
         lock.withLock { events.removeLast(3) } // (what follows counts its own)
+        // A screen that has stood still: one picture a second. Asked for a whole one, it is sharpened as after a change.
+        CaptureController.pretendStillScreen(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(2))
+        lock.withLock { frames = [] }
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+        let resting = lock.withLock { frames.count }, asked = pictures(1.5), keysThen = lock.withLock { frames.filter(\.isKeyframe).count }
+        CaptureController.pretendStillScreen(false)
+        check("a whole picture of a still screen is sharpened like a new one",
+              resting <= 2 && asked.rate * 1.5 >= 6 && keysThen == 1, "\(resting) pictures in 1.5 s, \(asked.rate * 1.5) after it was asked for, \(keysThen) of them whole")
         CaptureController.pretendCaptureChangesHang(true)
         // The first change of all, a smaller picture: the wait for an answer (1.5 s) isn't a frozen screen.
         r.maxEdge = 320

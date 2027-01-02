@@ -312,10 +312,10 @@ export class Controller {
         break;
       case 'pointer-shape':
         this.active?.sendPointerShape(ev);
-        break;
+        return; // (nothing Setup or the menu shows, 30 times a second)
       case 'pointer-at':
         this.active?.sendPointerAt(ev.x, ev.y);
-        break;
+        return;
       case 'capture-forgotten':
         // macOS's capture service lost track of this copy of Perch (ScreenCapture.swift, changesHang): each new capture from
         // here on is one it can't stop. A copy opened again is new to it (tick).
@@ -396,7 +396,7 @@ export class Controller {
       case 'curtain': {
         // Esc three times at the Mac: whoever is there has its screen and sound back, and the viewer knows.
         if (ev.lifted === true) {
-          this.hideNow = false;
+          this.hideNow = this.active ? false : null; // (with nobody connected, the setting decides next time)
           this._applyHide();
           this.log.info('hidden: shown again from the Mac itself');
           break;
@@ -714,6 +714,13 @@ export class Controller {
     this.firstCaptureTimer.unref?.();
   }
 
+  // Nobody is connected any more. `lock`: the Mac is locked next, so a hidden screen stays black until it is (the desktop was there
+  // to be seen for a moment in between).
+  _over(lock) {
+    this.app.command('session', { active: false, ...(lock ? { lock: true } : {}) });
+    if (lock) this.app.command('lock', {});
+  }
+
   // Whether the app asks after each click what has the focus: only for a viewer that uses the answer. Asking once switches on a
   // browser's support for screen readers until it is closed: Chrome on Windows then took 41% of a core and not 23 to 32, with a
   // page that scrolls (January 2027).
@@ -818,8 +825,7 @@ export class Controller {
         this.captureOn = false;
         this.capture = null;
         this.app.command('capture', { on: false });
-        this.app.command('session', { active: false });
-        if (this.lockDue && reason !== 'quit') this.app.command('lock', {});
+        this._over(this.lockDue && reason !== 'quit');
         this.lockDue = false;
       } else if (!this.active && this.auth.guestInfo()) { // (without a link they are all on their way out: guestStop)
         this._sendCapture(this.leader); // the next guest's link now sets the bitrate
@@ -852,12 +858,9 @@ export class Controller {
       this.captureOn = false;
       this.capture = null;
       this.app.command('capture', { on: false });
-      this.app.command('session', { active: false });
       // Leave the Mac locked behind the viewer, if the owner asked for that (not when Perch itself is quitting or
       // another of their devices is taking over).
-      if (wasReady && this.store.settings.lockOnDisconnect && reason !== 'quit' && reason !== 'signed-in-elsewhere') {
-        this.app.command('lock', {});
-      }
+      this._over(wasReady && this.store.settings.lockOnDisconnect && reason !== 'quit' && reason !== 'signed-in-elsewhere');
     }
     if (wasReady && reason !== 'signed-in-elsewhere') {
       this.store.activity('session', `${session.label} disconnected (${BYE_TEXT[reason] ?? reason})`);

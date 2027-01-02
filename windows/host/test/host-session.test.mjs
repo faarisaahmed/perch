@@ -1390,6 +1390,7 @@ test('lock on disconnect and the privacy curtain: the app is told when the owner
   await app.waitForCommand(c => c.c === 'lock', { since });
   const tail = app.commands.slice(since).map(c => c.c);
   assert.ok(tail.lastIndexOf('lock') > tail.lastIndexOf('session'), 'locked after the session ended');
+  assert.deepEqual(app.commands.slice(since).filter(c => c.c === 'session' && !c.active).map(c => c.lock), [true], 'and the app told so: a hidden screen stays black until then');
 
   // With a guest watching it is locked behind the last guest, unless the owner is back by then.
   const b = Buffer.from(new URL((await app.call('guestStart', 30)).link).hash.replace('#guest=', ''), 'base64url');

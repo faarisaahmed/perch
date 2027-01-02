@@ -2699,7 +2699,8 @@ export class MediaSender {
 
   // When a big picture whose last packet leaves now has got there.
   _thereBy(f) {
-    const t = this.now(), slow = this.pacer.crawls() ? f.at + f.bytes * 8 / Math.max(CRAWL_LEAST_KBPS, this.bitrate.target) * CRAWL_OVER + CRAWL_MORE_MS : 0;
+    // (f.at is by the pacer's clock. Half the haste: the last doubling is one no answer has proved yet.)
+    const t = this.now(), slow = this.pacer.crawls() ? t - (this.pacer.now() - f.at) + f.bytes * 8 / (Math.max(CRAWL_LEAST_KBPS, this.bitrate.target) * Math.max(1, this.haste / 2)) * CRAWL_OVER + CRAWL_MORE_MS : 0;
     return Math.max(t + ON_ITS_WAY_MS, slow);
   }
 

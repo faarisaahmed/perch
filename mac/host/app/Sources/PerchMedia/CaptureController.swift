@@ -123,6 +123,8 @@ final class CaptureSession: @unchecked Sendable {
 
     /// Tests: changes to the made-up capture go unanswered, as ScreenCaptureKit's sometimes do (Answered.swift).
     static var pretendChangesHang = false
+    /// Tests: the made-up screen stands still after its first picture.
+    static var pretendStill = false
 
     private let videoQueue: DispatchQueue
     private let audioQueue: DispatchQueue
@@ -273,11 +275,15 @@ final class CaptureSession: @unchecked Sendable {
     }
 
     /// A new detail cap (nil: none) on the running encoder. No new encoder is needed, so no keyframe either.
-    func setMaxQP(_ qp: Int?) {
-        videoQueue.sync {
+    /// (Not waited for: this runs on the thread that brings the input as well, and a picture may be in the encoder.)
+    /// `changed`: called if it is another one than now.
+    func setMaxQP(_ qp: Int?, changed: @escaping () -> Void = {}) {
+        videoQueue.async { [self] in
+            guard request.maxQP != qp else { return }
             request.maxQP = qp
             qpRelaxed = false
             encoder.setMaxQP(qp)
+            changed()
         }
     }
 
@@ -492,6 +498,9 @@ final class CaptureSession: @unchecked Sendable {
     private func encode(_ pb: CVPixelBuffer, pts: UInt64, floor: Int? = nil) {
         lastEncode = hostMicros()
         let key = gate.isAwaiting
+        // (A whole picture is as rough as a new one, also of a screen that stood still for long: asked for by a phone back from
+        // another app, or after a loss, the page being read stayed at 30 dB for 8 s and more. Sharpened too, 41 dB after 0.8 s.)
+        if key { lastNewPicture = lastEncode }
         let floor = key ? NewPage.keyframeFloor(pixels: width * height, kbps: linkKbps) : floor
         if let floor, floor <= request.maxQP ?? H264Encoder.noQPCap {
             coarseFirst = encoder.setMinQP(floor) == noErr
@@ -539,6 +548,7 @@ final class CaptureSession: @unchecked Sendable {
             // latency.bench.mjs, December 2026). After a stall (the Mac slept), jump ahead instead.
             let due = Int((now &- start) * UInt64(fps) / 1_000_000)
             let index = due - lastIndex > 2 ? due : lastIndex + 1
+            if Self.pretendStill, lastIndex >= 0 { return }
             guard let pb = pattern.makeFrame(index: index) else { return }
             lastIndex = index
             self.frameArrived(pb, pts: now)
@@ -670,6 +680,9 @@ public final class CaptureController: @unchecked Sendable {
         ScreenCapturer.changesHang = false
     }
 
+    /// Tests only: the made-up screen stands still.
+    public static func pretendStillScreen(_ on: Bool) { CaptureSession.pretendStill = on }
+
     /// The display being captured, if any (input coordinates map onto it).
     public var displayID: UInt32? { lock.withLock { current?.display.id } }
     /// When one window is being shown: the part of the screen in the picture, in global points. Input maps onto it.
@@ -774,9 +787,8 @@ public final class CaptureController: @unchecked Sendable {
     public func setMaxQP(_ qp: Int) {
         let cap: Int? = qp >= H264Encoder.noQPCap ? nil : qp
         lock.withLock { lastRequest?.maxQP = cap } // (a capture started again keeps it)
-        guard let s = lock.withLock({ current }), s.request.maxQP != cap else { return }
-        s.setMaxQP(cap)
-        log("detail cap now \(cap.map { "QP \($0)" } ?? "off") (the link)")
+        guard let s = lock.withLock({ current }) else { return }
+        s.setMaxQP(cap) { [log] in log("detail cap now \(cap.map { "QP \($0)" } ?? "off") (the link)") }
     }
 
     /// More or fewer pictures a second from the running capture, with no new encoder and no keyframe. Main thread.
@@ -872,10 +884,8 @@ public final class CaptureController: @unchecked Sendable {
             // Same picture: keep the stream running, take the new bitrate (and detail cap), and send a keyframe so
             // whoever asked can start at once.
             cur.setBitrate(kbps: request.kbps)
-            if cur.request.maxQP != request.maxQP {
-                cur.setMaxQP(request.maxQP)
-                log("detail cap now \(request.maxQP.map { "QP \($0)" } ?? "off")")
-            }
+            let cap = request.maxQP
+            cur.setMaxQP(cap) { [log] in log("detail cap now \(cap.map { "QP \($0)" } ?? "off")") }
             cur.keyframe()
             emitStarted(cur)
             return

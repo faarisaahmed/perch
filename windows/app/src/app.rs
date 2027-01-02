@@ -67,6 +67,8 @@ pub struct App {
     generation: u64,
     restarts: u32,
     restart_at: Option<Instant>,
+    /// After a session, black until the PC is locked: when the curtain goes at the latest.
+    uncover_at: Option<Instant>,
     last_host_status: Option<i32>,
     capture: CaptureController,
     input_tx: Sender<InputMsg>,
@@ -113,7 +115,7 @@ impl App {
         std::thread::Builder::new().name("roost-mic".into()).spawn(move || {
             for frame in mic_rx { if let Some(p) = m.lock().unwrap().as_mut() { p.push(&frame); } }
         }).expect("mic thread");
-        Self { o, tx, rx, out, host: None, generation: 0, restarts: 0, restart_at: None, last_host_status: None, capture,
+        Self { o, tx, rx, out, host: None, generation: 0, restarts: 0, restart_at: None, uncover_at: None, last_host_status: None, capture,
             input_tx, mic_tx, mic, pc, session: None, locked: false, stay: false, shutting_down: false, clip_seq: 0, clip_watch: false,
             test_clipboard: (String::new(), None), last_status: Obj::new() }
     }
@@ -289,7 +291,7 @@ impl App {
         self.last_host_status = Some(code);
         // Everything the host had switched on goes with it; a new host starts from a clean slate and resends.
         self.capture.stop("host-exited", false);
-        self.end_session();
+        self.end_session(false);
         self.pc.keep_awake(false);
         if self.shutting_down { return; }
         if ran > Duration::from_secs(60) { self.restarts = 0; }
@@ -323,6 +325,7 @@ impl App {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             if self.restart_at.is_some_and(|t| Instant::now() >= t) { self.start_host(); }
+            if self.uncover_at.is_some_and(|t| Instant::now() >= t) { self.uncover_at = None; self.pc.curtain(false); }
             if last_tick.elapsed() >= Duration::from_millis(300) {
                 last_tick = Instant::now();
                 self.capture.tick();
@@ -359,6 +362,7 @@ impl App {
             AppMsg::Menu(action) => self.out.event(json!({"e": "menu", "action": action})),
             AppMsg::Quit => { self.shut_down(); return false; }
             AppMsg::Lock(locked) => {
+                if locked && self.uncover_at.is_some() { self.uncover_at = Some(Instant::now() + Duration::from_millis(300)); }
                 if locked != self.locked { self.locked = locked; self.out.event(json!({"e": "lock", "locked": locked})); }
             }
             AppMsg::DisplaysChanged => {
@@ -460,7 +464,7 @@ impl App {
                     self.pc.seal(false);
                     self.start_session(jsonv::s(&cmd, "viewer").map(str::to_owned), jsonv::s(&cmd, "route").map(str::to_owned), hidden);
                 } else {
-                    self.end_session();
+                    self.end_session(jsonv::b(&cmd, "lock") == Some(true));
                 }
             }
             "lock" => {
@@ -625,6 +629,7 @@ impl App {
     }
 
     fn start_session(&mut self, viewer: Option<String>, route: Option<String>, hidden: bool) {
+        self.uncover_at = None; // (the host has said whether it is hidden now)
         let is_new = self.session.as_ref() != Some(&viewer.clone().unwrap_or_default()) ;
         let name = viewer.clone().unwrap_or_else(|| "Viewer".into());
         self.session = Some(name.clone());
@@ -653,8 +658,11 @@ impl App {
     }
 
     /// However it ended (the host tells, or stopped): shown again, unless the owner wants a hidden PC to stay hidden.
-    fn end_session(&mut self) {
-        if !self.stay { self.show_again(); } else if self.session.is_some() {
+    /// `locks`: the PC is locked next. Black until it is (but not for long: the lock may fail), or whoever is there sees the desktop.
+    fn end_session(&mut self, locks: bool) {
+        if !self.stay {
+            if locks && !self.locked { self.uncover_at = Some(Instant::now() + Duration::from_millis(1500)); sys::speakers(1.0); } else { self.show_again(); }
+        } else if self.session.is_some() {
             info!("the PC stays black and silent: Esc three times shows it");
             sys::speakers(0.0);
             self.pc.seal(true);
@@ -672,6 +680,7 @@ impl App {
     /// for it to exit, then stop it. Quit in the tray, the `quit` command, signing out and Ctrl+C all end here.
     fn show_again(&mut self) {
         self.stay = false;
+        self.uncover_at = None;
         self.pc.curtain(false);
         sys::speakers(1.0);
     }

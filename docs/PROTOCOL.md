@@ -473,7 +473,7 @@ the part of the display that window covers, following it; `maxQp`: the coarsest 
 (reshape it to `w:h` through Accessibility; never done in test runs), `clipboard-get {images?, auto?}` (answered with a `clipboard {ok, text, image?, mime?, auto?}` event; `image` is base64 PNG), `clipboard-set {text?, image?, paste?}` (answered with
 `clipboard-set {ok}`; test runs use a pretend clipboard), `mic {on, device?}` (start or stop playing
 MIC frames; only during a session), `keyframe {}`, `bitrate {kbps}`,
-`session {active, viewer?, route?, curtain?}` (menu light, notification, keeps the display awake while active;
+`session {active, viewer?, route?, curtain?, lock?}` (`lock: true` with `active: false`: a `lock` follows, and a curtain stays until the screen is locked; menu light, notification, keeps the display awake while active;
 `curtain: true` blacks out the Mac's own displays with windows left out of the capture, lifted by three Esc presses
 at the Mac), `lock {}` (lock the screen; sent when a session ends and the owner chose "lock when a session ends"),
 `status {state, text, macName, setupUrl, settings, update?, restart?}` (menu bar contents; `restart: {version}` when

@@ -1369,6 +1369,7 @@ test('lock on disconnect and the privacy curtain: the app is told when the owner
   await app.waitForCommand(c => c.c === 'lock', { since });
   const tail = app.commands.slice(since).map(c => c.c);
   assert.ok(tail.lastIndexOf('lock') > tail.lastIndexOf('session'), 'locked after the session ended');
+  assert.deepEqual(app.commands.slice(since).filter(c => c.c === 'session' && !c.active).map(c => c.lock), [true], 'and the app told so: a hidden screen stays black until then');
 
   // With a guest watching it is locked behind the last guest, unless the owner is back by then.
   const b = Buffer.from(new URL((await app.call('guestStart', 30)).link).hash.replace('#guest=', ''), 'base64url');
@@ -1424,6 +1425,13 @@ test('hide the Mac: one button, off until pressed, for this session; back after 
   // A screen that could not be blacked out is never called hidden without saying so.
   app.event({ e: 'curtain', up: false, requested: true });
   await status(again.v, h => h.on && h.failed);
+  // Esc three times while it waits for the lock, nobody connected any more: the setting decides next time.
+  again.v.send({ t: 'bye' });
+  await app.waitFor(async () => (await app.call('state')).session === null, { what: 'session over' });
+  await app.call('updateSettings', { curtain: true });
+  app.event({ e: 'curtain', up: false, lifted: true });
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal((await passkey(t, ctx)).end.hide.on, true);
 });
 
 test('guest link: watch only, alongside the owner or alone; ends when stopped or when it runs out', async (t) => {

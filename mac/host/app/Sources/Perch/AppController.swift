@@ -118,6 +118,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         logPermissions(watch.permissions)
         watch.onLock = { [weak self] locked in
             self?.input.lockChanged(locked)
+            if locked, self?.uncovering != nil { self?.uncover(after: 0.3) }
             self?.sendEvent(["e": "lock", "locked": locked])
         }
         watch.onDisplays = { [weak self] d in self?.sendEvent(["e": "displays", "displays": d.map(\.json)]) }
@@ -395,7 +396,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
                 startSession(viewer: JSONValue.string(cmd["viewer"]), route: JSONValue.string(cmd["route"]))
                 setCurtain(JSONValue.bool(cmd["curtain"]) == true)
             } else {
-                endSession()
+                endSession(locks: JSONValue.bool(cmd["lock"]) == true)
             }
         case "lock":
             lockScreen()
@@ -632,6 +633,8 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
     }
 
     private func startSession(viewer: String?, route: String?) {
+        uncovering?.invalidate() // (the host says whether it is hidden now)
+        uncovering = nil
         let isNew = !sessionActive || viewer != sessionViewer
         sessionActive = true
         sessionViewer = viewer
@@ -681,8 +684,25 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
         sendEvent(["e": "lock-request", "performed": ok, "available": ScreenLock.available])
     }
 
-    private func endSession() {
-        curtain.lower()
+    /// The curtain is up after a session, until the screen is locked.
+    private var uncovering: Timer?
+    private func uncover(after seconds: TimeInterval) {
+        uncovering?.invalidate()
+        let t = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in self?.uncovering = nil; self?.curtain.lower() }
+        RunLoop.main.add(t, forMode: .common)
+        uncovering = t
+    }
+
+    /// `locks`: the screen is locked next. Black until it is (but not for long: the lock may fail), or whoever is at the Mac sees
+    /// the desktop for a moment.
+    private func endSession(locks: Bool = false) {
+        if locks && curtain.isUp && !watch.locked {
+            uncover(after: 1.5)
+        } else {
+            uncovering?.invalidate()
+            uncovering = nil
+            curtain.lower()
+        }
         outputMute?.set(false)
         input.releaseAll()
         if micOn { micOn = false; mic.stop(); Log.shared.info("microphone off (session ended)") }
