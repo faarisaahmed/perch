@@ -131,7 +131,7 @@ export class SoftViewer {
     await this.pc.setLocalDescription(await this.pc.createAnswer());
     await waitForGathering(this.pc, 3000);
     this.answerSdp = this.pc.localDescription.sdp;
-    await this.rv.send(topic, key, { t: 'answer', sid: this.sid, sdp: tamper.answer ? tamper.answer(this.answerSdp) : this.answerSdp, ...answerExtra });
+    await this.rv.send(topic, key, { t: 'answer', ...(this.earlyFin ? { fin: tamper.fin ?? this.earlyFin.finishLoginRequest } : {}), sid: this.sid, sdp: tamper.answer ? tamper.answer(this.answerSdp) : this.answerSdp, ...answerExtra });
     this.hi = await this.next(['hi'], timeoutMs);
     this.rv.close();
     this.rv = null;

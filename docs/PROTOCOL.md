@@ -61,12 +61,14 @@ Messages (all carry `sid`, a random 16-byte base64url session id chosen by the v
    rather than after connecting. The Mac counts it against the backup lockout at once, as it would `opaque1` over
    the connection, and puts its reply in the offer as `opaque2`; the viewer checks the password from that reply and,
    if it is wrong, sends `{t:"cancel", sid, reason:"wrong-password"}` instead of an answer (the Mac logs the failure
-   and frees the session's place). A right one connects and gives only `opaque3` (bound to the connection).
+   and frees the session's place). A right one connects and gives only `opaque3` (bound to the connection). Its answer
+   carries `fin`, OPAQUE's last login message, and the Mac takes the count back then: a connection that never comes about is
+   no wrong password. (Nobody is signed in by it: that takes `opaque3`'s proof.)
 2. Mac → reply topic: `{t:"offer", sid, pv, minPv, hv, sdp, iceServers?, ws?, opaque2?}` — `hv` is the app version; `sdp` the
    complete offer (ICE gathering finished, no trickle); `iceServers` the owner's relay logins, if a relay is set up
    (see Relay). Or `{t:"refuse", sid, reason, retryAfter?, pv, minPv, hv}` where reason is
    `version | busy | paused | locked-out | backup-off | not-set-up | rate`.
-3. viewer → topic: `{t:"answer", sid, sdp, view?}` — the answer, sent when ICE gathering finishes, 50 ms after the
+3. viewer → topic: `{t:"answer", sid, sdp, view?, fin?}` — the answer, sent when ICE gathering finishes, 50 ms after the
    first STUN (or, on the relay, TURN) address, or after 3 s. `view: 1`: this viewer sends `{t:"view", edge}` as soon
    as it is signed in, so the first picture waits for it (up to 400 ms); an older viewer's starts at once.
    The message that completes the sign-in may carry it already, as `view: {edge?, kbps?, pointer?, quality?}`: the size and the

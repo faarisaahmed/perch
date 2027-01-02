@@ -223,6 +223,7 @@ export class Signaling {
     }
     if (entry.session.state !== 'offered') return this._drop('second answer');
     this.stats.answers++;
+    if (msg.fin !== undefined) entry.session.passwordProven(msg.fin);
     if (relay) {
       // Why the viewer went this way (newer viewers say): its network looked blocked (no address from a STUN or TURN
       // server), or it was asked to after a direct connection failed. Plain words only, for the log.

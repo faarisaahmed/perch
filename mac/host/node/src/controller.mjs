@@ -76,6 +76,7 @@ function cleanWindows(list) {
 }
 
 // What a capture is, without what the running encoder can be told (bitrate, detail cap).
+const DISPLAY_AGAIN_MS = 1500;
 const LIMIT_DISPLAY_MS = 15_000; // how long the display guests are limited to may be missing before their link is over
 const captureKey = ({ kbps, maxQp, ...rest }) => rest;
 
@@ -278,9 +279,11 @@ export class Controller {
         this._limitDisplay();
         // Another resolution or scaling for the one being shown, or moved in the arrangement: captured anew. (The picture was the old
         // size's part of it, or squeezed into the old shape, and clicks landed beside what was clicked.)
-        if (this.leader && this.captureOn && this.hasDisplay(this.leader.display)) {
+        // Also when it is back after a moment without it: the app gave up on it, and guests by themselves stayed without a picture.
+        if (this.leader && this.captureOn) {
           const at = l => { const d = l.find(d => d.id === this.leader.display); return d && [d.x, d.y, d.width, d.height].join(); };
-          if (at(before) && at(before) !== at(this.displays)) this._sendCapture(this.leader);
+          const now = at(this.displays);
+          if (now ? now !== at(before) : !this.active && this.leader.window && !before.length && this.displays.length) this._sendCapture(this.leader);
         }
         if (this.active) {
           // The display being shown was unplugged: carry on with the main one instead of a frozen picture.
@@ -331,6 +334,14 @@ export class Controller {
       }
       case 'display-gone':
         this._limitDisplay();
+        // Still in the list: gone for less time than the app takes to tell. Asked for again in a moment.
+        if (!this.active && this.leader && this.hasDisplay(ev.display)) {
+          clearTimeout(this.againTimer);
+          this.againTimer = setTimeout(() => {
+            if (!this.active && this.leader?.display === ev.display && this.captureOn && this.hasDisplay(ev.display)) this._sendCapture(this.leader);
+          }, DISPLAY_AGAIN_MS);
+          this.againTimer.unref?.();
+        }
         break;
       case 'window-fit':
         this.active?.sendFit(ev.ok === true);
@@ -889,8 +900,7 @@ export class Controller {
       this.limitTimer.unref?.();
     } else if (this.limitTimer) {
       clearTimeout(this.limitTimer);
-      this.limitTimer = null;
-      if (!this.active && this.leader) this._sendCapture(this.leader);
+      this.limitTimer = null; // (it is back: 'displays' asks for it again)
     }
   }
 

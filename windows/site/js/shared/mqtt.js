@@ -54,6 +54,7 @@ export class MqttClient {
         clearTimeout(timer);
         if (err) { this._teardown(err.message); reject(err); } else resolve();
       };
+      this._giveUp = done; // (closed while connecting: over now, not in eight seconds)
       const timer = setTimeout(() => done(new Error(`timed out connecting to ${this.url}`)), timeoutMs);
       let ws;
       try {
@@ -227,6 +228,9 @@ export class MqttClient {
       try { ws.close(); } catch {}
     }
     this.buf = new Uint8Array(0);
+    const giveUp = this._giveUp;
+    this._giveUp = null;
+    giveUp?.(new Error(reason)); // (nothing once it is connected)
     if (wasOpen) try { this.onclose(reason); } catch {}
   }
 }

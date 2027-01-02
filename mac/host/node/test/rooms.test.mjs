@@ -1,7 +1,7 @@
 // Relay rooms made ahead of time (src/rooms.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { NearRooms, KEEP_ROOMS, timeRoom } from '../src/rooms.mjs';
+import { NearRooms, KEEP_ROOMS, timeRoom, watchNetwork } from '../src/rooms.mjs';
 
 const BASE = 'https://relay.someone.workers.dev';
 // times: what each room made in turn measures (null: the relay couldn't be reached).
@@ -83,4 +83,14 @@ test('timing a room: the median of its round trips, once the relay has closed th
   assert.equal(seen.url, `wss://relay.someone.workers.dev/v1/room/${'r'.repeat(22)}?role=viewer`);
   class Silent { close() {} send() {} }
   assert.equal(await timeRoom(BASE, 'r'.repeat(22), Silent, { timeoutMs: 20 }), null);
+});
+
+test('another network is told of once it is there, and the same one after none', t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let net = '192.168.1.5', told = 0;
+  const stop = watchNetwork(() => told++, { net: () => net, everyMs: 5000 });
+  const after = n => { net = n; t.mock.timers.tick(5000); return told; };
+  assert.deepEqual([after('192.168.1.5'), after(''), after(''), after('10.0.0.7'), after('10.0.0.7'), after(''), after('10.0.0.7')], [0, 0, 0, 1, 1, 1, 2]);
+  stop();
+  assert.equal(after('172.20.10.2'), 2);
 });

@@ -17,6 +17,7 @@ import { Auth } from './auth.mjs';
 import { Controller } from './controller.mjs';
 import { applyWeriftPatches } from './rtc.mjs';
 import { raisePriority } from './priority.mjs';
+import { watchNetwork } from './rooms.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIRST_UPDATE_CHECK_MS = 60 * 1000;
@@ -87,7 +88,18 @@ async function main() {
 
   const rendezvous = new Rendezvous({ brokers: config.brokers, log: m => log.debug(m) });
   const controller = new Controller({ config, store, auth, rendezvous, app: ipc, log, now });
-  rendezvous.onstatus = () => controller._changed();
+  // Whether viewers can find this Mac at all: said whenever that changes (none of the brokers reachable, or one again),
+  // so a log shows when the Mac was out of reach, and that it came back after a start with no network yet.
+  let reachable = null;
+  rendezvous.onstatus = () => {
+    const n = rendezvous.connectedCount, up = n > 0;
+    if (reachable !== null && up !== reachable) {
+      if (up) log.info(`rendezvous: ${n} of ${rendezvous.brokers.length} brokers connected again; viewers can find this Mac`);
+      else log.warn('rendezvous: no broker connected; viewers can\'t find this Mac until one is (retrying)');
+    }
+    reachable = up;
+    controller._changed();
+  };
 
   // --- the app ---
   ipc.on('hello', h => controller.handleHello(h));
@@ -132,10 +144,16 @@ async function main() {
   process.on('SIGINT', () => quit(0));
 
   await controller.start();
+  // On another network the connections to the brokers are dead, which nothing says until a ping has gone unanswered for half a
+  // minute: until then nobody could reach this Mac.
+  watchNetwork(() => {
+    log.info('another network: connecting to the brokers anew');
+    rendezvous.reconnectAll();
+  });
   pushStatus();
   rendezvous.start(15000).then(
-    () => log.info(`rendezvous: ${rendezvous.connectedCount} of ${rendezvous.brokers.length} brokers connected`),
-    e => log.warn(`${e.message}; still trying in the background`));
+    () => { reachable = true; log.info(`rendezvous: ${rendezvous.connectedCount} of ${rendezvous.brokers.length} brokers connected`); },
+    e => { reachable = rendezvous.connectedCount > 0; log.warn(`${e.message}; still trying in the background`); });
 
   // --- Setup page (built separately; optional so the host still works without it) ---
   const setupMod = await optionalImport(() => import('./setup-server.mjs'), 'setup-server.mjs', log);

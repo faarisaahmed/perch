@@ -239,7 +239,7 @@ impl CaptureController {
                 region = system::region_of(w.rect, display.rect);
             }
             if region.is_none() && request.only {
-                info!("window {wid} is no longer on screen; only guests are watching, who see nothing else");
+                info!("window {wid} is no longer on screen; a guest link is out, so nothing else is shown");
                 self.silence();
                 self.sink.event(json!({"e": "window-gone", "window": wid}));
                 return;

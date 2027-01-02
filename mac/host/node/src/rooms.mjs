@@ -27,6 +27,19 @@ function network() {
     .map(a => a.address).sort().join(' ');
 }
 
+// Calls `changed` when this computer is on another network than before, or on one again. (Not while it is on none.)
+export function watchNetwork(changed, { net = network, everyMs = 5000 } = {}) {
+  let last = net();
+  const timer = setInterval(() => {
+    const is = net();
+    if (is === last) return;
+    last = is;
+    if (is) changed();
+  }, everyMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
 // Opens the room, times PINGS round trips to it and leaves. Resolves to the median in ms once the relay has closed this
 // side too (so the room is empty again), or null.
 export function timeRoom(base, room, WebSocketImpl = globalThis.WebSocket, { timeoutMs = ROOM_TIMEOUT_MS, gapMs = PING_GAP_MS } = {}) {

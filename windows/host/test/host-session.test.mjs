@@ -458,6 +458,25 @@ test('backup sign-in: wrong password, right password and code; its lockout leave
   assert.equal((await app.call('debug')).signaling.listening.name, null);
 });
 
+test('the right backup password is no failed try, even when no connection comes of it', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app, macName } = ctx;
+  const password = await app.call('suggestPassword');
+  await setBackupPassword(app, password);
+  const fruitless = async (fin) => {
+    const v = viewer(t);
+    await assert.rejects(v.open({ route: 'backup', macName, ...(await v.backupEarly(password)), timeoutMs: 1500, tamper: { answer: () => 'v=0\r\n', fin } }));
+  };
+  for (let i = 0; i < 6; i++) await fruitless();
+  const right = viewer(t);
+  await right.open({ route: 'backup', macName, ...(await right.backupEarly(password)) });
+  assert.equal((await right.finishBackupEarly({ code: () => app.freshCode() })).t, 'ready');
+  right.send({ t: 'bye' });
+  // Whoever only says so, without the proof, is counted.
+  for (let i = 0; i < 5; i++) await fruitless('AAAA');
+  assert.equal((await refusal(viewer(t).open({ route: 'backup', macName }))).reason, 'locked-out');
+});
+
 test('backup sign-in checked at the meeting point: a wrong password is known before connecting, and still counts', async (t) => {
   const ctx = await pairedHost(t);
   const { app, macName } = ctx;
@@ -1545,6 +1564,14 @@ test('guests left with the one window the owner showed see that and no more: bac
   app.event({ e: 'permissions', screen: true, accessibility: true });
   assert.ok(app.commands.slice(n).filter(c => c.c === 'capture' && c.on).every(c => c.window === 7 && c.only));
 
+  // No display at all for a moment (the lid closed), then again: their window again.
+  const { displays } = await app.call('state');
+  app.event({ e: 'displays', displays: [] });
+  n = app.commands.length;
+  app.event({ e: 'displays', displays });
+  await app.waitFor(() => shown(n)[0], { what: 'the window again' });
+  assert.deepEqual(shown(n), [1, 7, true]);
+
   // The window is closed: that was it, for the link too.
   n = app.commands.length;
   app.event({ e: 'window-gone', window: 7 });
@@ -1599,6 +1626,11 @@ test('guests left with the second display see no other once it is unplugged', as
   await app.waitFor(() => app.commands.slice(n).some(c => c.c === 'capture'), { what: 'the display that is back' });
   assert.ok(app.commands.slice(n).filter(c => c.c === 'capture').every(c => c.display === 2 && c.only && c.raise === false));
   assert.ok((await app.call('state')).guest, 'the link goes on');
+  const asked = () => app.commands.slice(n).filter(c => c.c === 'capture').length;
+  assert.equal(asked(), 1, 'once');
+  // Gone and back before the app could say so: asked for again.
+  app.event({ e: 'display-gone', display: 2 });
+  await app.waitFor(() => asked() === 2, { what: 'the display to be asked for again' });
   app.event({ e: 'displays', displays: [one] });
   assert.equal((await guest.next(['bye'], 20_000)).reason, 'removed');
   assert.ok(!app.commands.slice(n).some(c => c.c === 'capture' && c.on && c.display !== 2), 'never the other display');

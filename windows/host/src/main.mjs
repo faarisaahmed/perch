@@ -17,6 +17,7 @@ import { Auth } from './auth.mjs';
 import { Controller } from './controller.mjs';
 import { applyWeriftPatches } from './rtc.mjs';
 import { raisePriority } from './priority.mjs';
+import { watchNetwork } from './rooms.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIRST_UPDATE_CHECK_MS = 60 * 1000;
@@ -146,6 +147,12 @@ async function main() {
   process.on('SIGINT', () => quit(0));
 
   await controller.start();
+  // On another network the connections to the brokers are dead, which nothing says until a ping has gone unanswered for half a
+  // minute: until then nobody could reach this PC.
+  watchNetwork(() => {
+    log.info('another network: connecting to the brokers anew');
+    rendezvous.reconnectAll();
+  });
   pushStatus();
   rendezvous.start(15000).then(
     () => { reachable = true; log.info(`rendezvous: ${rendezvous.connectedCount} of ${rendezvous.brokers.length} brokers connected`); },

@@ -68,9 +68,9 @@ volunteer project, so please allow a few days.
   browser (fresh ECDH keys per connection, AES-GCM, every message numbered so none can be replayed, dropped or
   reordered), the Mac signs its key with the same pinned certificate WebRTC uses, and sign-ins are bound to the
   relay's offer and answer exactly as to WebRTC's. Cloudflare and the Worker see only encrypted bytes, their sizes and
-  timing, and the two ends' IP addresses. The relay only lets the Mac that claimed it open connections, so nobody else
-  can use up your free allowance; a stranger who learns a connection's room can only join as the viewer, and can't
-  read or forge anything. The relay is also a rendezvous broker and can serve the Perch website: like the public
+  timing, and the two ends' IP addresses. Only the Mac that claimed the relay can offer connections over it. Someone who
+  knows its address can still send it requests, and those count against your free allowance. A stranger who learns a
+  connection's room can only join as the viewer, and can't read or forge anything. The relay is also a rendezvous broker and can serve the Perch website: like the public
   brokers it only carries sealed notes (and sees their sizes, timing and IP addresses), and anyone may use it for
   Perch's topics within its limits. A copy of the website served by your relay runs the code you deployed, so deploy
   it from the official repository. One-tap sign-in and the microphone aren't offered over the relay. See

@@ -200,6 +200,66 @@ test('Rendezvous: a hello goes out at once, and to a slow broker when it connect
   mac.close();
 });
 
+test('Rendezvous: a hello into connections that are dead goes again over new ones, and a broker that answers keeps its own', async () => {
+  const live = new FakeBroker(), dead = new FakeBroker(), F = live.socketClass(), D = dead.socketClass();
+  let dials = 0, mute = false;
+  const Routed = class {
+    constructor(url, p) {
+      if (url.endsWith('/live')) return new F(url, p);
+      dials++;
+      const s = new D(url, p), send = s.send;
+      if (dials === 1) s.send = b => { if (!mute) send.call(s, b); }; // the first connection dies without a word
+      return s;
+    }
+  };
+  const viewer = new Rendezvous({ brokers: ['wss://fake/live', 'wss://fake/dead'], WebSocketImpl: Routed });
+  const mac = new Rendezvous({ brokers: ['wss://fake/dead'], WebSocketImpl: D }); // only there
+  const topic = await hostTopic(randomBytes(16)), key = await hostEnvelopeKey(randomBytes(32));
+  const got = [];
+  await mac.start();
+  await mac.listen(topic, key, m => got.push(m.t));
+  await viewer.start();
+  for (let i = 0; i < 100 && viewer.connectedCount < 2; i++) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 20));
+  const before = new Set(live.sockets), since = Date.now();
+  mute = true;
+  viewer.listen('reply', key, () => {}).catch(() => {});
+  await viewer.send(topic, key, { t: 'hello' }, { lateMs: 5000 });
+  await new Promise(r => setTimeout(r, 50));
+  assert.deepEqual(got, [], 'it went nowhere');
+  await viewer.sendAgain(topic, key, { t: 'hello' }, { since, lateMs: 5000 });
+  for (let i = 0; i < 100 && !got.length; i++) await new Promise(r => setTimeout(r, 10));
+  await new Promise(r => setTimeout(r, 30));
+  assert.deepEqual(got, ['hello'], 'once');
+  assert.equal(dials, 2);
+  assert.deepEqual(new Set(live.sockets), before, 'the other connection is the same one');
+  viewer.close();
+  mac.close();
+});
+
+test('Rendezvous: reconnecting while it dials leaves one connection to each broker', async t => {
+  // (Its eight seconds to connect, in a moment.)
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 8000 ? 300 : ms, ...a);
+  t.after(() => { globalThis.setTimeout = real; });
+  const broker = new FakeBroker();
+  let open;
+  const Slow = broker.socketClass(new Promise(r => { open = r; }));
+  const r = new Rendezvous({ brokers: ['wss://fake/1', 'wss://fake/2'], WebSocketImpl: Slow });
+  const started = r.start();
+  r.reconnectAll();
+  r.reconnectAll();
+  open();
+  await started; // (by the later connections)
+  for (let i = 0; i < 100 && r.connectedCount < 2; i++) await new Promise(res => setTimeout(res, 10));
+  assert.equal(r.connectedCount, 2);
+  const now = [...r.clients.values()].map(c => c.client);
+  await new Promise(res => setTimeout(res, 1900)); // (longer than they had, and the first wait before dialling again)
+  assert.deepEqual([...r.clients.values()].map(c => c.client), now, 'the first ones giving up changes nothing');
+  assert.equal(broker.sockets.size, 2);
+  r.close();
+});
+
 test('utf8 helper encodes non-ASCII text', () => {
   assert.deepEqual([...utf8('é')], [0xc3, 0xa9]);
 });

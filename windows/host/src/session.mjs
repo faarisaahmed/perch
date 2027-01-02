@@ -365,6 +365,14 @@ export class Session {
     return { res: start.loginResponse };
   }
 
+  // The viewer's answer says that the password was right (OPAQUE's last message, which only the right one can make): no failed
+  // try then, whether or not a connection comes of it. Signing in still takes the proof made over that (_opaque3).
+  passwordProven(fin) {
+    if (!this.backupAttempt || !this.serverLoginState || !this.auth.opaqueLoginFinish(this.serverLoginState, fin)) return;
+    this.backupAttempt.undo();
+    this.backupAttempt = null;
+  }
+
   // The viewer gave up before connecting (signaling.mjs, cancel): after a wrong password, a failed try for the log.
   cancelled(reason) {
     // Answered but not connected: the viewer gave up on this way of connecting (signaling.mjs _cancel).

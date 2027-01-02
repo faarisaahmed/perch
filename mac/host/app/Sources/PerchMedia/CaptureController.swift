@@ -852,7 +852,7 @@ public final class CaptureController: @unchecked Sendable {
                 region = Windows.region(of: w.bounds, on: display.bounds)
             }
             if region == nil && request.only {
-                log("window \(wid) is no longer on screen; only guests are watching, who see nothing else")
+                log("window \(wid) is no longer on screen; a guest link is out, so nothing else is shown")
                 await teardown()
                 onEvent?(["e": "window-gone", "window": Int(wid)])
                 return

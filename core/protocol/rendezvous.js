@@ -130,17 +130,18 @@ export class Rendezvous {
     this._watchForSleep();
     return new Promise((resolve, reject) => {
       let failures = 0;
-      const timer = setTimeout(() => reject(new Error('could not reach any rendezvous server')), timeoutMs);
+      const timer = setTimeout(() => { this.waiters.delete(done); reject(new Error('could not reach any rendezvous server')); }, timeoutMs);
+      const done = () => { clearTimeout(timer); resolve(); };
+      this.waiters.add(done);
       for (const url of this.brokers) {
         this.clients.set(url, { client: null, retry: 0, timer: null });
-        this._dial(url,
-          () => { clearTimeout(timer); resolve(); },
-          () => {
-            if (++failures === this.brokers.length && this.connectedCount === 0) {
-              clearTimeout(timer);
-              reject(new Error('could not reach any rendezvous server'));
-            }
-          });
+        this._dial(url, () => {
+          if (++failures === this.brokers.length && this.connectedCount === 0) {
+            clearTimeout(timer);
+            this.waiters.delete(done);
+            reject(new Error('could not reach any rendezvous server'));
+          }
+        });
       }
     });
   }
@@ -149,7 +150,7 @@ export class Rendezvous {
     this.subs.set(topic, { key, handler });
     await Promise.allSettled([...this.clients.values()]
       .filter(c => c.client?.connected)
-      .map(c => c.client.subscribe(topic)));
+      .map(async c => c.client.subscribe(topic))); // (async: one that is just closing doesn't keep it from the others)
   }
 
   async unlisten(topic) {
@@ -178,6 +179,20 @@ export class Rendezvous {
     }
     if (n === 0) throw new Error('no rendezvous server is connected');
     return n;
+  }
+
+  // The same said again, as no answer came. A broker that hasn't said a word since `since` (it was asked to listen then, and
+  // answers that) is a dead connection that nobody has noticed yet, as after a phone went from Wi-Fi to mobile data: a new
+  // one is made to it. A new envelope, as the other side takes each only once.
+  async sendAgain(topic, key, obj, { since, lateMs = 0 }) {
+    for (const [url, slot] of this.clients) {
+      if (slot.client?.connected && slot.client.lastHeard < since) {
+        this.log(`rendezvous: nothing from ${url}; connecting to it anew`);
+        this._redial(url, slot);
+      }
+    }
+    this.forgetLate(topic);
+    return this.send(topic, key, obj, { lateMs });
   }
 
   // Stops giving late brokers what was sent on `topic` (the answer came).
@@ -223,15 +238,7 @@ export class Rendezvous {
 
   reconnectAll() {
     if (this.closed) return;
-    for (const [url, slot] of this.clients) {
-      clearTimeout(slot.timer);
-      slot.retry = 0;
-      if (slot.client) {
-        slot.client.onclose = () => {};
-        slot.client.close();
-      }
-      this._dial(url);
-    }
+    for (const [url, slot] of this.clients) this._redial(url, slot);
     this.onstatus(this.status());
   }
 
@@ -249,7 +256,17 @@ export class Rendezvous {
 
   // --- internals ---
 
-  _dial(url, onFirstConnect, onFirstFail) {
+  _redial(url, slot) {
+    clearTimeout(slot.timer);
+    slot.retry = 0;
+    if (slot.client) {
+      slot.client.onclose = () => {};
+      slot.client.close();
+    }
+    this._dial(url);
+  }
+
+  _dial(url, onFirstFail) {
     if (this.closed) return;
     const slot = this.clients.get(url);
     if (!slot) return;
@@ -257,24 +274,31 @@ export class Rendezvous {
     const client = new MqttClient(plainUrl, { WebSocketImpl: this.WS, ...login });
     slot.client = client;
     client.onmessage = (topic, payload) => this._receive(url, topic, payload);
+    // Another was dialled in its place meanwhile (_redial), or the broker was taken away: this one counts for nothing. (Its failure,
+    // seconds later, dialled once more over a connection that was fine, which then stayed open for good.)
+    const stale = () => this.clients.get(url)?.client !== client;
     client.onclose = (reason) => {
+      if (stale()) return;
       this.log(`rendezvous: lost ${url} (${reason})`);
       this.onstatus(this.status());
       this._retry(url);
     };
     client.connect().then(async () => {
+      if (stale()) return client.close();
       slot.retry = 0;
       this.log(`rendezvous: connected to ${url}`);
-      await Promise.allSettled([...this.subs.keys()].map(t => client.subscribe(t)));
-      const now = this.now();
+      const listening = Promise.allSettled([...this.subs.keys()].map(async t => client.subscribe(t)));
+      const now = this.now(); // (What is late goes right behind: a broker takes what one connection says in order.)
       for (const l of this.late) {
         if (l.until <= now || l.took.has(url) || !client.connected) continue;
         try { client.publish(l.topic, l.env); l.took.add(url); } catch {}
       }
+      await listening;
+      if (stale()) return;
       this.onstatus(this.status());
       for (const w of [...this.waiters]) { this.waiters.delete(w); w(); }
-      onFirstConnect?.();
     }, (err) => {
+      if (stale()) return;
       this.log(`rendezvous: ${err.message}`);
       onFirstFail?.();
       this._retry(url);

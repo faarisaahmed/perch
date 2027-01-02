@@ -41,6 +41,7 @@ const TRICKLE_BYTES = 1500; // in 0.2 s: less than this doesn't say that a fadin
 const STEADY_MS = 6000, STEADY_GAP_MS = 3000; // ... and the computer's own words all along for this long do (its status and its pongs: each every 2 s)
 const RENEW_GATHER_MS = 1000;
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
+const HELLO_AGAIN_MS = 3000;
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
 // ...but no sooner than this when no public address has turned up and the Mac has a Worker relay to fall back on. Where
 // STUN gets through it answers in 15–55 ms; where a network blocks it (school and office networks) the browser keeps
@@ -226,7 +227,10 @@ export class Connection {
 
     let gotReply;
     const reply = new Promise(resolve => { gotReply = resolve; });
-    await this.rdv.listen(replyTopic(topic, this.sid), key, msg => {
+    // (Not waited for: a broker takes what one connection says in order, so it listens before it passes the hello on. Waiting
+    // for each to say so cost every sign-in the slowest one's round trip, and eight seconds with one that had gone quiet.)
+    const { rdv } = this, asked = Date.now();
+    rdv.listen(replyTopic(topic, this.sid), key, msg => {
       if (msg.sid !== this.sid || (msg.t !== 'offer' && msg.t !== 'refuse')) return;
       // With a pin, only the Mac holding that certificate counts: anyone else who can seal messages for this topic
       // (an old pairing link, a removed device) is ignored, and we keep waiting for the real Mac.
@@ -235,25 +239,31 @@ export class Connection {
         return;
       }
       gotReply(msg);
-    });
+    }).catch(() => {});
     // A hello only reaches the Mac through services both sides are connected to: it goes now through those already
     // connected, and to the slower ones as they connect, until the Mac answers (waiting for all of them first cost
     // two and a half seconds whenever one never answered).
     if (relayMediaSupported()) highProfileSupported(), hevcSupported(); // asked now, so that an answer by the relay needn't wait for it
-    await this.rdv.send(topic, key, {
+    const hello = {
       t: 'hello', sid: this.sid, pv: PROTO, route, label: this.label,
       ...(this.pairId ? { pairId: toB64url(this.pairId) } : {}),
       ...(this.early?.hello?.() ?? {}),
       // The relay is the likely way (asked for, or this network was found blocked last time): the computer may open
       // its side of the relay room while it makes the offer, rather than after the answer.
       ...(this.transport === 'relay' || this.blockedBefore ? { relay: 1 } : {}),
-    }, { lateMs: OFFER_TIMEOUT_MS });
+    };
+    await rdv.send(topic, key, hello, { lateMs: OFFER_TIMEOUT_MS }).catch(() => {}); // (none connected just now: as soon as one is)
+    this._check();
     // A spare let go before its answer says so too (_shutdown), so the Mac doesn't keep a place for it.
     if (this.isSpare) this._answeredOn = { topic, key };
     // While the offer is on its way: WebRTC's own start (ui/rtcwarm.js).
     if (this.transport !== 'relay') warmRtc({ PC: this.PeerConnection });
     // With the message services this page used, so the message can say whether the network looks like the problem.
-    const first = await this._race(reply, OFFER_TIMEOUT_MS, () => new PerchError('timeout', { brokers: this.rdv.status() }));
+    // No answer: said again, in case it went into connections that were dead already (a phone that has just left its Wi-Fi), or
+    // while the Mac was waking up. It knows the same hello by its sid, and sends the same offer again.
+    const again = setInterval(() => rdv.sendAgain(topic, key, hello, { since: asked, lateMs: OFFER_TIMEOUT_MS }).catch(() => {}), HELLO_AGAIN_MS);
+    const first = await this._race(reply, OFFER_TIMEOUT_MS, () => new PerchError('timeout', { brokers: this.rdv.status() }))
+      .finally(() => clearInterval(again));
     this.rdv.forgetLate(topic);
     if (first.t === 'refuse') {
       throw this._fail(new PerchError('refuse', { reason: first.reason, retryAfter: first.retryAfter, hv: first.hv }));
@@ -309,8 +319,11 @@ export class Connection {
     // high: 1: this browser takes H.264's High profile over the relay too (over WebRTC the two agree on it themselves).
     // hevc: 1: and HEVC, which WebRTC can't have.
     const [high, hevc] = this.via === 'relay' ? await Promise.all([highProfileSupported(), hevcSupported()]) : [];
-    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(high ? { high: 1 } : {}), ...(hevc ? { hevc: 1 } : {}), ...(this.relayWhy ? { why: this.relayWhy } : {}) }
-      : { t: 'answer', sid: this.sid, sdp: this.answerSdp, view: 1 });
+    // fin: the backup password was right, known since the offer (signin.js backupEarly). Said now, as no connection may come of it:
+    // the Mac counts every try until then, and a few that never connected locked out the right password.
+    const fin = this.early?.fin?.finishLoginRequest, proven = fin ? { fin } : {};
+    await this.rdv.send(topic, key, this.via === 'relay' ? { t: 'answer', ...proven, sid: this.sid, ws: this.answerSdp, view: 1, av: 1, ...(high ? { high: 1 } : {}), ...(hevc ? { hevc: 1 } : {}), ...(this.relayWhy ? { why: this.relayWhy } : {}) }
+      : { t: 'answer', ...proven, sid: this.sid, sdp: this.answerSdp, view: 1 });
     this._answeredOn = { topic, key };
     this._answeredAt = Date.now();
     if (this.via === 'relay') this._openRelaySocket();
