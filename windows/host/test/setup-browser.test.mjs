@@ -935,6 +935,10 @@ test('Control Center: every flow in a real browser', { skip: !existsSync(CHROME)
     await click(page, '#checkUpdatesBtn');
     await waitFor(page, `document.getElementById('updateStatus').textContent === 'You have the latest version.'`);
     assert.equal(await visible(page, '#updateBox'), false);
+    mock.setAvailableUpdate(false); // no answer from GitHub
+    await click(page, '#checkUpdatesBtn');
+    await waitFor(page, `document.getElementById('updateStatus').textContent.startsWith('Couldn\\'t check: GitHub')`);
+    mock.setAvailableUpdate(null);
     // Offline, "no update" only means GitHub couldn't be asked.
     mock.setOffline(true);
     await waitFor(page, `document.getElementById('statePillText').textContent.startsWith('Offline')`, 'offline pill');

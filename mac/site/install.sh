@@ -40,7 +40,15 @@ done
 [ "$UPDATE" = 1 ] && unset PERCH_VERSION
 
 say() { [ "$UPDATE" = 1 ] || printf '%s\n' "$*"; }
-fail() { printf 'Perch install failed: %s\n' "$*" >&2; exit 1; }
+fail() {
+  printf 'Perch install failed: %s\n' "$*" >&2
+  # An update runs unseen: with Perch closed for it, its log is the one place that can tell why it didn't happen.
+  local log="${HOME:-}/Library/Logs/Perch/host.log"
+  if [ "$UPDATE" = 1 ] && [ "${CLOSED:-0}" = 1 ] && [ -f "$log" ]; then
+    printf '%s [update] WARN  %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$*" >> "$log" || true
+  fi
+  exit 1
+}
 
 # 1. This Mac.
 [ "$(uname -s)" = "Darwin" ] || fail "Perch runs on macOS only."
@@ -210,7 +218,7 @@ if perch_running; then
 fi
 
 # Replace in place at the same path, so macOS keeps Perch's login item.
-if [ -d "$DEST" ]; then rm -rf "$DEST.old"; mv "$DEST" "$DEST.old"; fi
+if [ -d "$DEST" ]; then rm -rf "$DEST.old"; mv "$DEST" "$DEST.old" || fail "couldn't move the old Perch aside."; fi
 if ! mv "$NEW" "$DEST"; then
   if [ -d "$DEST.old" ]; then mv "$DEST.old" "$DEST"; fi
   fail "couldn't put Perch into $DEST_DIR."

@@ -414,9 +414,9 @@ export async function createMockController({ version = '0.1.0', test = true, mac
 
     checkForUpdates() {
       call('checkForUpdates');
-      s.update = s.availableUpdate;
+      s.update = s.availableUpdate || null;
       changed();
-      return s.update;
+      return s.availableUpdate;
     },
 
     installUpdate() {

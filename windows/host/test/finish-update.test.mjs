@@ -322,3 +322,16 @@ test('a full disk: a removed device and a pause end the sessions all the same, a
     assert.deepEqual([saved.devices.map(d => d.id), saved.settings.paused], [['mine'], true]);
   } finally { r.done(); }
 });
+
+test("a check's answer: the newer release, null for the newest, false when GitHub gave no answer", async () => {
+  const r = await rig();
+  r.latest.release = null;
+  assert.equal(await r.c.checkForUpdates(), null);
+  r.latest.offline = true;
+  assert.equal(await r.c.checkForUpdates(), false, 'nobody knows');
+  r.latest.offline = false; r.latest.release = { version: '9.9.9', url: '', notes: '' };
+  assert.equal((await r.c.checkForUpdates()).version, '9.9.9');
+  r.latest.offline = true;
+  assert.equal((await r.c.checkForUpdates()).version, '9.9.9', 'what was known still holds');
+  r.done();
+});

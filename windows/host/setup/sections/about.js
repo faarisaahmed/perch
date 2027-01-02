@@ -25,11 +25,11 @@ export function about(ctx) {
     setText(status, 'Checking…');
     const r = await busy(e.currentTarget, error, async () => ({ update: await ctx.post('checkForUpdates') }));
     if (!r) { setText(status, ''); return; }
-    // Roost answers "no update" when it couldn't reach GitHub too, so don't promise "latest" while it's offline.
+    // false: Roost got no answer from GitHub (null: this is the newest). Don't promise "latest" then, nor while it's offline.
     const servers = Array.isArray(ctx.state?.rendezvous) ? ctx.state.rendezvous : [];
     const offline = servers.length > 0 && !servers.some(s => s.connected);
     setText(status, r.update ? '' : offline ? 'Couldn\'t check: your PC can\'t reach the internet right now.'
-      : 'You have the latest version.');
+      : r.update === false ? 'Couldn\'t check: GitHub didn\'t answer. Try again in a few minutes.' : 'You have the latest version.');
   });
 
   $('installUpdateBtn').addEventListener('click', async (e) => {

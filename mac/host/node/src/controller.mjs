@@ -1406,7 +1406,7 @@ export class Controller {
       throw new Error('Couldn’t check for updates. Check the internet connection and try again.');
     }
     this._changed();
-    return this.update;
+    return this.update ?? (this.updateAnswered ? null : false); // (false: GitHub gave no answer, so nobody knows)
   }
 
   async installUpdate() {
