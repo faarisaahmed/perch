@@ -54,6 +54,9 @@ const LONGEST_SLEEP: Duration = Duration::from_millis(20);
 /// for 60 gave 30. It is ready a little early, so on a 60 Hz screen each picture is taken the moment it is shown.
 struct Pacer { due: Instant }
 
+/// Further apart than this, pictures are for a viewer who isn't looking.
+const SLOW: Duration = Duration::from_millis(200);
+
 impl Pacer {
     const EARLY: Duration = Duration::from_millis(4);
 
@@ -519,6 +522,7 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
             }
         }
 
+        let looked = source.taken();
         let got = match source.next(&mut pic, Duration::from_millis(40)) {
             Ok(g) => { lost_since = None; g }
             Err(SourceError::Lost(why)) => {
@@ -546,7 +550,12 @@ fn run_session(rx: Receiver<Msg>, mut source: Box<dyn VideoSource>, mut enc: H26
             || (dropped && idle >= DROP_RETRY)
             || (now - last_new < SHARPEN_FOR && idle >= SHARPEN_EVERY));
         if got { have = true; last_new = now; }
-        if !(got || repeat) { continue; }
+        if !(got || repeat) {
+            // Something changed, but beside the window that is shown: at one picture a second, for a viewer out of sight,
+            // the next look waits its turn as well, or a video there is copied 60 times a second for nothing.
+            if interval > SLOW && source.taken() != looked { pacer.taken(now, interval); }
+            continue;
+        }
         let at = if got { source.taken().unwrap_or(now) } else { now };
         pacer.taken(at, interval);
         if got { tally.taken += 1; tally.read += now - at; for (sum, d) in tally.parts.iter_mut().zip(source.took()) { *sum += d; } }

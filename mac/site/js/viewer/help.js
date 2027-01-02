@@ -95,7 +95,7 @@ export function helpSections(ctx) {
   return out;
 }
 
-// The three cards shown the first time on each kind of device: how to click, how to scroll and zoom (or type), and
+// The three cards shown the first time, by the kind of device: how to click, how to scroll and zoom (or type), and
 // where everything else is. art: what the card shows (an icon name of ui/icons.js, or 'bird').
 export function introCards(ctx) {
   const search = hotkeyFor(ctx, 'act:search');

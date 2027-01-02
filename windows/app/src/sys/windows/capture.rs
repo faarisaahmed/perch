@@ -276,6 +276,12 @@ struct Duplication {
 /// The parts of the screen that changed since they were last read, in its own pixels.
 enum Stale { All, Parts(Vec<RECT>) }
 
+/// Whether a part of the screen is in what is shown of it, as compose() cuts that out.
+fn meets(p: &RECT, r: Rect) -> bool {
+    let (x, y) = (r.x.max(0.0) as i32, r.y.max(0.0) as i32);
+    p.right > x && p.bottom > y && p.left < x + r.w as i32 && p.top < y + r.h as i32
+}
+
 /// Copying the whole screen for a few letters typed took 10 to 20 ms a picture without a graphics chip, and at 4K is 33 MB
 /// each time with one. So only what Windows says has changed is copied, but all of it this often: should a driver ever
 /// leave something out, it isn't wrong for long.
@@ -509,19 +515,23 @@ impl VideoSource for Duplication {
                                 }
                                 #[cfg(test)]
                                 self.prove(&tex, &staging, Some(&parts));
-                                if let Stale::Parts(p) = &mut self.stale { p.extend(parts); }
+                                // (Beside the one window that is shown: kept for later, but no new picture.)
+                                let r = self.region;
+                                let seen: Vec<RECT> = parts.into_iter().filter(|p| r.is_none_or(|r| meets(p, r))).collect();
+                                changed |= !seen.is_empty();
+                                if let Stale::Parts(p) = &mut self.stale { p.extend(seen); }
                             }
                             None => {
                                 self.ctx.CopyResource(&staging, &tex);
                                 self.stale = Stale::All;
                                 self.whole_at = Instant::now();
+                                changed = true;
                                 #[cfg(test)]
                                 self.prove(&tex, &staging, None);
                             }
                         }
                         self.have = true;
                         self.stand_in = None;
-                        changed = true;
                     }
                 }
             }
@@ -812,6 +822,67 @@ mod pointer_tests {
             println!("0 moves: first picture, pointer moved {move_first}: {came} after {took} ms, light {:.0} (a screenshot {:.0}), {off}% differs", light(&pic), light(&same));
             assert!(came && off < 5);
         }
+    }
+
+    #[test]
+    fn a_part_beside_the_window_is_not_in_it() {
+        let at = |left, top, right, bottom| meets(&RECT { left, top, right, bottom }, Rect::new(100.0, 50.0, 200.0, 80.0));
+        assert!(at(0, 0, 101, 51) && at(299, 129, 400, 400) && at(150, 60, 160, 70) && at(0, 0, 999, 999));
+        assert!(!at(0, 0, 100, 999) && !at(300, 0, 999, 999) && !at(0, 0, 999, 50) && !at(0, 130, 999, 999));
+    }
+
+    /// One window shown: what changes beside it makes no pictures, and is there when that is shown next.
+    #[test]
+    fn what_changes_beside_the_shown_window_makes_no_pictures() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, GetClassNameW, MoveWindow, SetWindowTextW, WindowFromPoint, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE};
+        if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
+        let main = super::super::displays().into_iter().find(|d| d.main).unwrap();
+        let (dev, rect) = screens::device_name(main.id).unwrap();
+        let mut d = match Duplication::new(&dev, rect) { Ok(d) => d, Err(e) => return println!("no duplication here: {e}") };
+        to_the_middle(main.rect);
+        let win = unsafe { CreateWindowExW(WS_EX_TOPMOST, windows::core::w!("STATIC"), windows::core::w!("0"), WS_POPUP | WS_VISIBLE,
+            rect.x as i32 + 40, rect.y as i32 + 40, 240, 120, None, None, None, None) }.unwrap();
+        let (on_it, beside) = (Rect::new(40.0, 40.0, 240.0, 120.0), Rect::new(400.0, 300.0, 240.0, 120.0));
+        let mut pic = I420::new(240, 120);
+        // Is it to be seen at all? (Something covers the whole screen of some of GitHub's machines: a screenshot tells.)
+        let (mut g, mut shot) = (GdiSource::new(rect), I420::new(240, 120));
+        g.configure(Some(on_it), 240, 120);
+        let mut seen = 0;
+        for i in 0..6 {
+            unsafe { SetWindowTextW(win, if i % 2 == 0 { windows::core::w!("MW8#MW8#") } else { windows::core::w!("....") }).unwrap(); }
+            std::thread::sleep(Duration::from_millis(50));
+            seen += g.look(&mut shot).unwrap() as u32;
+        }
+        if seen < 5 {
+            let (mut class, top) = ([0u16; 64], unsafe { WindowFromPoint(POINT { x: rect.x as i32 + 60, y: rect.y as i32 + 60 }) });
+            let n = unsafe { GetClassNameW(top, &mut class) } as usize;
+            unsafe { let _ = DestroyWindow(win); }
+            return println!("0 beside: not tried, the window isn't to be seen ({seen} of 6 changes): {} is over it", String::from_utf16_lossy(&class[..n]));
+        }
+        let mut count = |d: &mut Duplication, r: Rect, pic: &mut I420| {
+            d.configure(Some(r), 240, 120);
+            for _ in 0..6 { let _ = d.next(pic, Duration::from_millis(50)).unwrap(); }
+            (0..20).filter(|i| {
+                let text: Vec<u16> = format!("{}\0", "MW8#".repeat(1 + i % 7)).encode_utf16().collect();
+                unsafe { SetWindowTextW(win, windows::core::PCWSTR(text.as_ptr())).unwrap(); }
+                d.next(pic, Duration::from_millis(50)).unwrap()
+            }).count()
+        };
+        let (with, without) = (count(&mut d, on_it, &mut pic), count(&mut d, beside, &mut pic));
+        // Half of it goes while the other is shown.
+        unsafe { MoveWindow(win, rect.x as i32 + 40, rect.y as i32 + 40, 240, 60, true).unwrap(); }
+        for _ in 0..8 { let _ = d.next(&mut pic, Duration::from_millis(50)).unwrap(); }
+        d.configure(Some(on_it), 240, 120);
+        assert!(d.next(&mut pic, Duration::from_millis(50)).unwrap(), "shown at once");
+        let (mut g, mut same) = (GdiSource::new(rect), I420::new(240, 120));
+        g.configure(Some(on_it), 240, 120);
+        assert!(g.next(&mut same, Duration::from_millis(50)).unwrap());
+        let off = pic.y.iter().zip(&same.y).filter(|(a, b)| a.abs_diff(**b) > 24).count() * 100 / pic.y.len();
+        unsafe { let _ = DestroyWindow(win); }
+        println!("0 beside: 20 changes, {with} pictures of the window that changed, {without} of the one beside it; then {off}% differs");
+        assert!(with >= 10 && without <= with / 3, "{with} and {without}");
+        assert!(off < 2, "what changed meanwhile is missing: {off}%");
     }
 
     /// Left to the viewer to draw, the pointer's moves make no pictures; what is told of it is where Windows has it.

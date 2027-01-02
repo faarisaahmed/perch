@@ -89,7 +89,15 @@ impl Filter {
 /// The source rows one output row covers, weighted into one line, with 8 fractional bits (at most 255·256).
 #[inline(always)]
 fn down(src: &Bgra, start: usize, weights: &[u16], line: &mut [u16]) {
-    let row = |k: usize| &src.data[(start + k) * src.stride..][..line.len()];
+    let n = line.len();
+    let row = |k: usize| &src.data[(start + k) * src.stride..][..n];
+    // (As in two_rows: most of it with AVX2, the rest as on any PC.)
+    #[cfg(target_arch = "x86_64")]
+    if (2..=4).contains(&weights.len()) && std::arch::is_x86_feature_detected!("avx2") {
+        let done = unsafe { wide::down(row, weights, line) };
+        for (i, o) in line.iter_mut().enumerate().skip(done) { *o = (weights.iter().enumerate().map(|(k, w)| row(k)[i] as u32 * *w as u32).sum::<u32>() >> 4) as u16; }
+        return;
+    }
     match *weights {
         // One to three rows (up to half the size) in one go: the line is written once and never read back.
         [a] => { let r = row(0); for (o, p) in line.iter_mut().zip(r) { *o = ((*p as u32 * a as u32) >> 4) as u16; } }
@@ -124,6 +132,15 @@ fn across<const N: usize>(line: &[u16], f: &Filter, out: &mut [u8]) {
 
 #[inline(always)]
 fn across_any(line: &[u16], f: &Filter, out: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if f.start.len() % 4 == 0 && std::arch::is_x86_feature_detected!("avx2") {
+        match f.per {
+            2 => return unsafe { wide::across::<2>(line, f, out) },
+            3 => return unsafe { wide::across::<3>(line, f, out) },
+            4 => return unsafe { wide::across::<4>(line, f, out) },
+            _ => {}
+        }
+    }
     match f.per {
         1 => across::<1>(line, f, out),
         2 => across::<2>(line, f, out),
@@ -285,7 +302,9 @@ fn bands(each: usize, w: usize, h: usize, out: &mut I420, stretches: &[Range<usi
     let work = &work;
     let all = |job: Vec<(usize, &mut [u8], &mut [u8], &mut [u8])>| for (first, y, u, v) in job { work(first, y, u, v); };
     if jobs.len() == 1 { return all(jobs.pop().unwrap()); }
-    std::thread::scope(|scope| { for job in jobs { scope.spawn(move || all(job)); } });
+    // (One of them here: this thread would only wait.)
+    let here = jobs.pop().unwrap();
+    std::thread::scope(|scope| { for job in jobs { scope.spawn(move || all(job)); } all(here); });
 }
 
 /// `fn name(..)`: the body compiled once for any PC and, on x64, once more with AVX2, used where the processor has it
@@ -402,6 +421,76 @@ mod wide {
         let rb = _mm256_madd_epi16(_mm256_and_si256(p, bytes), pair(16, 47));
         let g = _mm256_madd_epi16(_mm256_and_si256(_mm256_srli_epi16(p, 8), bytes), pair(157, 0));
         _mm256_srli_epi32(_mm256_add_epi32(_mm256_add_epi32(rb, g), _mm256_set1_epi32(128)), 8)
+    }
+
+    /// `down` for two to four rows, as much of the line as goes in 16s; says how much.
+    ///
+    /// # Safety
+    /// Only where there is AVX2. (Every row is as long as the line.)
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn down<'a>(row: impl Fn(usize) -> &'a [u8], weights: &[u16], line: &mut [u16]) -> usize {
+        let n = line.len() / 16 * 16;
+        // (A third row goes with itself, weighing nothing the second time.)
+        let (a, b, two) = (row(0), row(1), pair(weights[0] as i16, weights[1] as i16));
+        let more = (weights.len() > 2).then(|| (row(2), row(weights.len() - 1), pair(weights[2] as i16, if weights.len() > 3 { weights[3] as i16 } else { 0 })));
+        assert!(a.len() >= n && b.len() >= n && more.is_none_or(|(c, d, _)| c.len() >= n && d.len() >= n));
+        macro_rules! pairs { ($p:expr, $q:expr, $x:expr, $w:expr) => {{
+            let p = _mm256_cvtepu8_epi16(_mm_loadu_si128($p.add($x).cast()));
+            let q = _mm256_cvtepu8_epi16(_mm_loadu_si128($q.add($x).cast()));
+            (_mm256_madd_epi16(_mm256_unpacklo_epi16(p, q), $w), _mm256_madd_epi16(_mm256_unpackhi_epi16(p, q), $w))
+        }} }
+        let (a, b, out) = (a.as_ptr(), b.as_ptr(), line.as_mut_ptr());
+        let put = |x: usize, l, h| _mm256_storeu_si256(out.add(x).cast(), _mm256_packus_epi32(_mm256_srli_epi32(l, 4), _mm256_srli_epi32(h, 4)));
+        match more {
+            None => for x in (0..n).step_by(16) { let (l, h) = pairs!(a, b, x, two); put(x, l, h); },
+            Some((c, d, w)) => {
+                let (c, d) = (c.as_ptr(), d.as_ptr());
+                for x in (0..n).step_by(16) {
+                    let ((l, h), (l2, h2)) = (pairs!(a, b, x, two), pairs!(c, d, x, w));
+                    put(x, _mm256_add_epi32(l, l2), _mm256_add_epi32(h, h2));
+                }
+            }
+        }
+        n
+    }
+
+    /// `across` for two to four weights a pixel and a whole number of fours, four pixels at a time. The multiplication that adds
+    /// up pairs takes signed numbers: the line goes in less 32768, and as a pixel's weights add up to 4096, that is the same
+    /// for every pixel and added again at the end.
+    ///
+    /// # Safety
+    /// Only where there is AVX2. (The lengths are checked.)
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn across<const N: usize>(line: &[u16], f: &super::Filter, out: &mut [u8]) {
+        let n = f.start.len();
+        assert!((2..=4).contains(&N) && n % 4 == 0 && out.len() >= n * 4 && f.weights.len() == n * N);
+        assert!(f.start.iter().all(|s| (s + N) * 4 <= line.len()));
+        let (top, back) = (_mm256_set1_epi16(i16::MIN), _mm256_set1_epi32((1 << 27) + (1 << 19)));
+        let (line, start, weights) = (line.as_ptr(), f.start.as_ptr(), f.weights.as_ptr());
+        // (Written out by a macro: as a function the compiler called it for every two pixels.)
+        macro_rules! both { ($low:expr, $high:expr) => { _mm256_inserti128_si256(_mm256_castsi128_si256($low), $high, 1) } }
+        // Two of the weights, side by side, for each of two pixels, by what they weigh.
+        macro_rules! pairs { ($x:expr, $k:expr) => {{
+            let (p, q) = (line.add((*start.add($x) + $k) * 4), line.add((*start.add($x + 1) + $k) * 4));
+            let (a, b) = (weights.add($x * N + $k), weights.add(($x + 1) * N + $k));
+            // (The last of three alone: nothing may be read beyond it.)
+            let (v, w) = if $k + 1 < N {
+                (both!(_mm_loadu_si128(p.cast()), _mm_loadu_si128(q.cast())),
+                    both!(_mm_set1_epi32(a.cast::<i32>().read_unaligned()), _mm_set1_epi32(b.cast::<i32>().read_unaligned())))
+            } else { (both!(_mm_loadl_epi64(p.cast()), _mm_loadl_epi64(q.cast())), both!(_mm_set1_epi32(*a as i32), _mm_set1_epi32(*b as i32))) };
+            let v = _mm256_xor_si256(v, top);
+            _mm256_madd_epi16(_mm256_unpacklo_epi16(v, _mm256_srli_si256(v, 8)), w)
+        }} }
+        macro_rules! two { ($x:expr) => {{
+            let mut sum = _mm256_add_epi32(pairs!($x, 0), back);
+            if N > 2 { sum = _mm256_add_epi32(sum, pairs!($x, 2)); }
+            _mm256_srli_epi32(sum, 20)
+        }} }
+        for x in (0..n).step_by(4) {
+            let v = _mm256_packs_epi32(two!(x), two!(x + 2));
+            let v = _mm_packus_epi16(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+            _mm_storeu_si128(out.as_mut_ptr().add(x * 4).cast(), _mm_shuffle_epi32(v, 0xd8));
+        }
     }
 
     /// Does as many of the `w` columns as go in 32s, and says how many.
@@ -559,7 +648,7 @@ mod tests {
     #[test]
     fn the_faster_scaler_matches_the_reference_byte_for_byte() {
         for (sw, sh, w, h) in [(2560usize, 1440usize, 1920usize, 1080usize), (1920, 1080, 1280, 720), (3840, 2160, 1920, 1080), (3840, 2160, 1280, 720),
-            (3840, 2160, 640, 360), (2880, 1800, 1919, 1199), (37, 21, 20, 11), (37, 21, 36, 21), (9, 9, 3, 3), (5, 7, 8, 5), (3, 2, 1, 1), (40, 40, 3, 39)] {
+            (3840, 2160, 640, 360), (3840, 2160, 1600, 900), (2880, 1800, 1919, 1199), (37, 21, 20, 11), (37, 21, 36, 21), (9, 9, 3, 3), (5, 7, 8, 5), (3, 2, 1, 1), (40, 40, 3, 39)] {
             let stride = sw * 4 + 12;
             let mut data: Vec<u8> = (0..stride * sh).map(|i| ((i * 2654435761usize) >> 13) as u8).collect();
             // Some of it black and white, where rounding would go over.
@@ -626,6 +715,23 @@ mod tests {
             let mut fast = I420::new(1, 1);
             to_i420(&bgra, w * 4, w, h, &mut fast);
             assert!(plain.y == fast.y && plain.u == fast.u && plain.v == fast.v, "BGRA {w}x{h}");
+        }
+    }
+
+    /// cargo test --release shrinking_timings -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn shrinking_timings() {
+        for (sw, sh, w, h) in [(1920usize, 1080usize, 1280usize, 720usize), (1920, 1080, 1600, 900), (1920, 1080, 960, 540), (2560, 1440, 1920, 1080), (3840, 2160, 1280, 720)] {
+            let data: Vec<u8> = (0..sw * sh * 4).map(|i| (i * 2654435761usize >> 13) as u8).collect();
+            let src = Bgra { width: sw, height: sh, stride: sw * 4, data: &data };
+            let (fx, fy) = (Filter::new(sw, w), Filter::new(sh, h));
+            let mut c = Converter::default();
+            let mut out = I420::new(w, h);
+            let mut best = |f: &mut dyn FnMut(&mut I420)| (0..80).map(|_| { let t = std::time::Instant::now(); f(&mut out); t.elapsed().as_secs_f64() * 1000.0 }).fold(f64::MAX, f64::min);
+            let one = best(&mut |o| scaled_band(&src, &fx, &fy, w, h, 0, &mut o.y, &mut o.u, &mut o.v));
+            let all = best(&mut |o| c.convert(&src, w, h, o));
+            println!("SHRINK {sw}x{sh} -> {w}x{h} ({} across, {} down): {one:.2} ms on one thread, {all:.2} as Roost does it", fx.per, fy.per);
         }
     }
 

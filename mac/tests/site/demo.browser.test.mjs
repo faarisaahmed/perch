@@ -1765,6 +1765,42 @@ test('First run on a phone: three cards from the controls as they are, only once
   await page.close();
 });
 
+test('The first-run cards come up only the first time, also when they were never closed or an older tab saves something', async () => {
+  const open = async name => {
+    const page = await openPage(stack, demoUrl({ log: '0', intro: '1' }), { view: PHONE, ua: UA.iphone, name });
+    await ready(page);
+    return page;
+  };
+  const up = page => page.eval(`!document.getElementById('intro').hidden`);
+  const older = await open('intro-older');
+  await older.waitFor(`!document.getElementById('intro').hidden`, { what: 'the first card' });
+  await older.eval(`localStorage.removeItem('perch.prefs.v1')`);
+  await older.eval(`window.__perch.viewer.prefs.values.introSeen = []; delete window.__perch.viewer.prefs.chosen.introSeen`); // (as a tab opened before all this)
+  const first = await open('intro-left');
+  await first.waitFor(`!document.getElementById('intro').hidden`, { what: 'the first card' });
+  await first.close(); // (gone with the cards still up)
+  let page = await open('intro-after-left');
+  await sleep(1200);
+  assert.equal(await up(page), false, 'left with the cards up: seen all the same');
+  await page.close();
+  await older.eval(`window.__perch.viewer.prefs.set('volume', 0.5)`);
+  page = await open('intro-after-older');
+  await sleep(1200);
+  assert.equal(await up(page), false, 'a tab opened earlier saved something: still seen');
+  // Another kind of device in the same browser (the bar instead of the bird, say) is not a first time.
+  await page.eval(`window.__perch.viewer.prefs.set('dock', 'bar')`);
+  await page.close();
+  page = await open('intro-after-bar');
+  await sleep(1200);
+  assert.equal(await up(page), false, 'the bar chosen: still not a first time');
+  // Where nothing is remembered they don't come up by themselves at all: every time would be the first.
+  assert.deepEqual(await page.eval(`import('./js/viewer/help-ui.js').then(({ HelpUi }) => { const v = window.__perch.viewer;
+    return [v.prefs.storage, { memoryOnly: true }].map(storage => new HelpUi({ $: v.$, env: {}, prefs: { storage } }).quiet); })`), [false, true]);
+  await page.eval(`localStorage.removeItem('perch.prefs.v1')`);
+  await page.close();
+  await older.close();
+});
+
 test('First run on a computer, and the help from the keyboard: ⌃⌥⇧/ opens it, and it lists my own shortcuts', async () => {
   const page = await openPage(stack, demoUrl({ log: '0', intro: '1' }), { view: DESKTOP, name: 'intro-desktop' });
   await ready(page);

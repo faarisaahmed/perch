@@ -229,7 +229,7 @@ export class Viewer {
     this._on(document, 'webkitfullscreenchange', () => this._fullscreenChanged());
     this.surface.focus({ preventScroll: true });
     this._showToolbar();
-    // The first time on this kind of device: three cards on clicking, scrolling and where everything is, once the
+    // The first time: three cards on clicking, scrolling and where everything is, once the
     // picture has had a moment to come up.
     this.introTimer = setTimeout(() => this.help?.maybeIntro(), INTRO_DELAY_MS);
   }
