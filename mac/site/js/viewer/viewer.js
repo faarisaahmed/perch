@@ -16,7 +16,7 @@ import { ControlsEditor } from './controls-editor.js';
 import { HelpUi } from './help-ui.js';
 import { readStats, summarize, linkQuality, QUALITY_WORDS, statsLines, selectedRoute, seenReport, noteFreeze, freezesAgo } from './stats.js';
 import { IDENTITY, isZoomed, viewTransform, clampView, SHAPES, CENTER, shownScale } from './coords.js';
-import { LINK_HINT_MS, linkHint, rememberView } from './lastview.js';
+import { LINK_HINT_MS, knowsKeyboard, linkHint, onlyAtATap, rememberView, wantsFocusTold } from './lastview.js';
 import { OwnPointer } from './ownpointer.js';
 import { Away, PROBE_MS, PROBE_RENEW_MS, PROBE_MOST_MS } from './away.js';
 import { touchpadOn } from './touchpad.js';
@@ -75,7 +75,7 @@ export class Viewer {
     this.status = {};
     this.over = false;
     // The phone's keyboard button needs no pointing out to someone who has been here before (_textFocus).
-    this.knowsKeyboard = !!(prefs.get('kbdNoted') || prefs.get('lastView'));
+    this.knowsKeyboard = knowsKeyboard(prefs);
     this.guest = ready.guest === true;   // watching through a guest link: never any control
     this.inputAllowed = !this.guest && ready.input !== false;
     this.display = { ...(ready.display || {}) };
@@ -1506,7 +1506,7 @@ export class Viewer {
       const hint = this.lastViewEdge ? null : this._linkHint();
       if (!this.lastViewEdge) rememberView(this.prefs, this.hi?.name, edge, [vw, vh], [box.width, box.height]); // for the next sign-in (lastview.js)
       this.lastViewEdge = edge;
-      this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}), ...(this.session.caps.includes('pointer') ? { pointer: !own } : {}), focus: !!this.touchFirst });
+      this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}), ...(this.session.caps.includes('pointer') ? { pointer: !own } : {}), focus: wantsFocusTold(this.touchFirst, this.knowsKeyboard) });
     }, this.lastViewEdge ? 600 : 0);
   }
 
@@ -2852,8 +2852,7 @@ export class Viewer {
 // Whether this browser will open its on-screen keyboard for a text field focused by the page itself, now: only just
 // after the person touched the screen, and never on iPhones and iPads (they insist on a tap on the field itself).
 function canOpenKeyboardNow() {
-  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-  return !apple && navigator.userActivation?.isActive === true;
+  return !onlyAtATap() && navigator.userActivation?.isActive === true;
 }
 
 // A Blob as base64 (no data: prefix).

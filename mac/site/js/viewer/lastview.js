@@ -60,6 +60,13 @@ export function signInView(prefs, name, via, ownPointer = null) {
   return { ...early, ...(own ? { pointer: false } : {}), ...(q in QUALITY ? { quality: q === 'fast' ? 'smooth' : q } : {}) };
 }
 
+// Whether this page does anything when it hears that a click left the computer waiting for typing (viewer.js _textFocus): a
+// touch screen's keyboard comes up by itself, but on an iPhone or iPad only ever at a tap, so there a hint is all, and only
+// until the button is known. For the computer the question has a price (host controller.mjs focusWanted).
+export const wantsFocusTold = (touchFirst, known, nav = navigator) => !!touchFirst && !(known && onlyAtATap(nav));
+export const onlyAtATap = (nav = navigator) => /iPhone|iPad|iPod/.test(nav.userAgent) || (/Macintosh/.test(nav.userAgent) && nav.maxTouchPoints > 1);
+export const knowsKeyboard = prefs => !!(prefs.get('kbdNoted') || prefs.get('lastView'));
+
 // {edge, kbps?} for a sign-in message to the computer named `name`, or null when this window isn't the one it was
 // and what it would be in this one can't be told (sizedAnew).
 export function earlyView(prefs, name, via) {

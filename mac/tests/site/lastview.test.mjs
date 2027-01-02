@@ -2,7 +2,7 @@
 // real prefs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { earlyView, signInView, rememberView, linkHint, viewGeometry, LINK_HINT_MS } from '../../site/js/viewer/lastview.js';
+import { earlyView, knowsKeyboard, signInView, wantsFocusTold, rememberView, linkHint, viewGeometry, LINK_HINT_MS } from '../../site/js/viewer/lastview.js';
 import { Prefs, PREFS_KEY } from '../../site/js/ui/prefs.js';
 
 function memStorage() {
@@ -102,4 +102,21 @@ test('in a window of another size, the size is worked out from the picture and t
   assert.equal(earlyView(prefs, 'studio', 'relay'), null);
   prefs.set('lastView', { name: 'studio', geo: 'x', edge: 900, pic: [0, 'a'], less: [1e9, 0] });
   assert.equal(earlyView(prefs, 'studio', 'relay'), null);
+});
+
+test('who hears that the Mac waits for typing: only a page that does something with it', () => {
+  const iphone = { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) AppleWebKit/605.1.15', maxTouchPoints: 5 };
+  const ipad = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', maxTouchPoints: 5 };
+  const android = { userAgent: 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/148.0 Mobile', maxTouchPoints: 5 };
+  const mac = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/148.0', maxTouchPoints: 0 };
+  // [the first time, once the keyboard button is known]
+  const told = (nav, touchFirst) => [false, true].map(known => wantsFocusTold(touchFirst, known, nav));
+  assert.deepEqual(told(iphone, true), [true, false]);
+  assert.deepEqual(told(ipad, true), [true, false]);
+  assert.deepEqual(told(android, true), [true, true], 'its keyboard comes up by itself, every time');
+  assert.deepEqual(told(mac, false), [false, false]);
+  const prefs = new Prefs({ storage: memStorage() });
+  assert.equal(knowsKeyboard(prefs), false);
+  prefs.set('kbdNoted', true);
+  assert.equal(knowsKeyboard(prefs), true);
 });

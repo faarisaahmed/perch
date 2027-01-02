@@ -11,7 +11,7 @@ import { getAssertion, createPasskey, takeAsking, webauthnErrorKind } from './pa
 import { deniedMessage } from './messages.js';
 import { bindProof } from '../shared/bind.js';
 import { toB64url, fromB64url, concat } from '../shared/bytes.js';
-import { signInView } from '../viewer/lastview.js';
+import { knowsKeyboard, signInView, wantsFocusTold } from '../viewer/lastview.js';
 
 const REPLY_MS = 30000; // how long the Mac may take to answer one sign-in message
 
@@ -34,7 +34,7 @@ export async function signIn(conn, ctx, ui) {
   const view = ctx.route !== 'guest' && conn.caps?.includes('view') ? signInView(ctx.prefs, hi.name, conn.via,
     conn.caps.includes('pointer') ? { touchFirst: ctx.touchFirst } : null) : null;
   // (And whether it wants to hear if a click left something waiting for typing: viewer.js says it again with its own `view`.)
-  if (view && typeof ctx.touchFirst === 'boolean') view.focus = ctx.touchFirst;
+  if (view && typeof ctx.touchFirst === 'boolean') view.focus = wantsFocusTold(ctx.touchFirst, knowsKeyboard(ctx.prefs));
   ctx.withView = msg => (view ? { ...msg, view } : msg);
   if (hi.route && hi.route !== ctx.route) throw new RoostError('protocol', { message: `PC answered for ${hi.route}` });
   ctx.onHi?.(hi);

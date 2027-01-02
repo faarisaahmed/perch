@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': 'f2aff3b5e3c4f2ae',
+    'version': 'bfed6f17049dcf39',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -31,7 +31,7 @@ const PAGES = {
       'js/ui/pairlink.js': '088cb3159ff28633',
       'js/ui/connection.js': 'f45e37c5fc4f6075',
       'js/ui/nearby.js': '5fe2dd63d3a473e1',
-      'js/ui/signin.js': '4aec1274a27d2411',
+      'js/ui/signin.js': 'df6ec0fa0d182fa2',
       'js/ui/screens.js': '72df2b93f63866f8',
       'js/ui/passkey.js': 'fbf39933a3de959e',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
@@ -53,7 +53,7 @@ const PAGES = {
       'js/ui/deadpath.js': '4c45fba4c540aab6',
       'js/shared/route.js': 'c3be82b2747bf4e7',
       'js/shared/bind.js': '3fa2012930058b3f',
-      'js/viewer/lastview.js': '0f80a3499d3df683',
+      'js/viewer/lastview.js': '8e694147068ee159',
       'js/shared/mqtt.js': 'eecdad36c0a7aa79',
       'js/shared/crypto.js': 'bdd38da62623e647',
       'js/shared/product.js': '31d36a0ec00a5e2d',
@@ -64,7 +64,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': 'c97f57c3ca7f4796',
-      'js/viewer/viewer.js': '8edc2d89f8d9c3ab',
+      'js/viewer/viewer.js': '20727008f068186a',
       'js/viewer/pointer.js': '1c0e41c53401c8d1',
       'js/viewer/keyboard.js': 'cb0e28499d7adbec',
       'js/viewer/banners.js': '42f614e439e7d757',
@@ -91,7 +91,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'e1e9ccae0aa7ec21',
+    'version': 'ce4149a9d9def7b9',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -105,7 +105,7 @@ const PAGES = {
       'windows/js/ui/pairlink.js': '3e8827b03eb58e51',
       'windows/js/ui/connection.js': '779bdd62d295f56c',
       'windows/js/ui/nearby.js': '5fe2dd63d3a473e1',
-      'windows/js/ui/signin.js': 'b5b5b6560b4e8919',
+      'windows/js/ui/signin.js': '43dc08de9c4738c5',
       'windows/js/ui/screens.js': 'a9d5043b1d9b393c',
       'windows/js/ui/passkey.js': '3686256740c84503',
       'windows/js/ui/quick.js': 'f3b3088c8bcfca8f',
@@ -128,7 +128,7 @@ const PAGES = {
       'windows/js/ui/deadpath.js': '4c45fba4c540aab6',
       'windows/js/shared/route.js': 'c3be82b2747bf4e7',
       'windows/js/shared/bind.js': '3fa2012930058b3f',
-      'windows/js/viewer/lastview.js': '0f80a3499d3df683',
+      'windows/js/viewer/lastview.js': '8e694147068ee159',
       'windows/js/shared/mqtt.js': 'eecdad36c0a7aa79',
       'windows/js/shared/crypto.js': 'bdd38da62623e647',
       'windows/js/shared/product.js': '32dbef616aaf25a2',
@@ -139,7 +139,7 @@ const PAGES = {
       'windows/css/viewer.css': '4ffb197a0cccc5c6',
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': 'c97f57c3ca7f4796',
-      'windows/js/viewer/viewer.js': '42b068c68dd441fb',
+      'windows/js/viewer/viewer.js': 'c01138793db93847',
       'windows/js/viewer/pointer.js': 'bff2c36803f4854c',
       'windows/js/viewer/keyboard.js': 'cab93b23f57b29be',
       'windows/js/viewer/banners.js': 'df730be026f13468',
