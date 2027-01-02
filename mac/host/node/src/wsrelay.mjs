@@ -749,6 +749,7 @@ export class WsMediaSender {
       this.rtts.push([t, this.rtt]);
       while (this.rtts.length > 1 && t - this.rtts[0][0] > RTT_WINDOW_MS) this.rtts.shift();
     }
+    this.known = this.bitrate.known; // (a cut after the last ack, with nothing getting through at all, says nothing about the link)
   }
 
   // A session's first acks: while frames queue, what came between two arrivals over the time between them is the link's

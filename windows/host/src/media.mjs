@@ -675,6 +675,9 @@ export class BitrateController {
   // The rate the link last ran out at, while it is remembered (kbit/s), or 0.
   get room() { return this._knowsCeiling(this.now()) ? Math.round(this.ceiling) : 0; }
 
+  // What is known of the link just now, for a new path to begin with (session.mjs, _onControlOpen).
+  get known() { return { target: this.target, room: this.room, byMemory: this.ceilingHinted, cut: this.lastDecrease }; }
+
   // The link ran out: remember where, then cut to `kbps`. Where is what was really going out, unless the screen was
   // quiet (then the trickle says nothing about the link, and all there is to go on is the target).
   // Over the relay: a picture that got through fast shows what the link carries at least. So a queue with such a picture
