@@ -3,6 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Connection } from '../../site/js/ui/connection.js';
 import { Channel } from '../../site/js/shared/wsrelay.js';
+import { Rendezvous, hostTopic, hostEnvelopeKey, replyTopic } from '../../site/js/shared/rendezvous.js';
+import { renewProof } from '../../site/js/shared/renew.js';
+import { randomBytes, toB64url } from '../../site/js/shared/bytes.js';
 
 class Socket {
   constructor() { this.readyState = 0; this.sent = []; this.bufferedAmount = 0; Socket.last = this; }
@@ -67,3 +70,41 @@ for (const closed of [true, false]) {
     assert.deepEqual(await heard(fresh, second.computer, 3), [{ t: 'renews' }, { t: 'away', on: false }, { t: 'view', edge: 2000 }]);
   });
 }
+
+// The computer and the page at one meeting point (MQTT, as far as they use it).
+class Broker {
+  static all = new Set();
+  constructor() { Broker.all.add(this); this.topics = new Set(); this.readyState = 0; setTimeout(() => { this.readyState = 1; this.onopen?.(); }); }
+  close() { this.readyState = 3; Broker.all.delete(this); }
+  down(b) { setTimeout(() => this.onmessage?.({ data: b.slice().buffer })); }
+  send(b) {
+    const type = b[0] >> 4; let i = 1, len = 0, k = 1, x;
+    do { x = b[i++]; len += (x & 127) * k; k *= 128; } while (x & 128);
+    const p = b.slice(i, i + len), str = o => new TextDecoder().decode(p.subarray(o + 2, o + 2 + (p[o] << 8 | p[o + 1])));
+    if (type === 1) this.down(Uint8Array.of(32, 2, 0, 0));
+    else if (type === 8) { this.topics.add(str(2)); this.down(Uint8Array.of(0x90, 3, p[0], p[1], 0)); } else if (type === 3) for (const s of Broker.all) if (s.topics.has(str(0))) s.down(b);
+  }
+}
+
+test('a new room that fails at once is asked for again in a second, not waited out', async t => {
+  const own = globalThis.WebSocket;
+  globalThis.WebSocket = Broker;
+  const KEY = toB64url(randomBytes(32)), brokers = ['ws://127.0.0.1:1/mqtt'], topic = await hostTopic(randomBytes(16)), key = await hostEnvelopeKey(randomBytes(32));
+  const computer = new Rendezvous({ brokers }), asked = [];
+  t.after(() => { computer.close(); c.close(); globalThis.WebSocket = own; });
+  await computer.start();
+  await computer.listen(topic, key, async m => {
+    if (m.t !== 'renew') return;
+    asked.push(performance.now());
+    await computer.send(replyTopic(topic, m.sid), key, { sid: m.sid, t: 'renew-offer', n: m.n, ws: 'offer', proof: await renewProof(KEY, 'offer', m.sid, m.n, 'offer') });
+  });
+  const c = new Connection({ route: 'passkey', label: 'x', brokers, iceServers: [], WebSocketImpl: class { constructor() { this.readyState = 0; setTimeout(() => { this.readyState = 3; this.onclose?.(); }, 20); } send() {} close() {} } });
+  Object.assign(c, { live: true, renewKey: KEY, via: 'relay', caps: ['ack'], relayOffer: 'o', _meeting: { topic, key }, media: { close() {}, video() {}, audioPackets() {} } });
+  c._relaySide = async () => ({ answer: 'a', url: 'ws://x', keys: (await keys()).page });
+  c._renew('relay closed');
+  for (const t0 = performance.now(); asked.length < 2 && performance.now() - t0 < 6000;) await soon();
+  assert.equal(asked.length, 2);
+  assert.ok(asked[1] - asked[0] < 2500, `asked again after ${Math.round(asked[1] - asked[0])} ms`);
+  assert.equal(c.closed, false);
+  assert.equal(c.path(), null, 'none for now');
+});

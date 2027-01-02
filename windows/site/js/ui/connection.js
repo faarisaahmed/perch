@@ -392,8 +392,9 @@ export class Connection {
     const text = JSON.stringify(numbered);
     if (text.length < COPY_MOST) setTimeout(() => { if (ch.readyState === 'open') ch.send(text); }, AGAIN_AFTER_MS);
   }
-  // Bytes waiting to go out on the control channel (big clipboard pictures wait for it to drain).
-  controlBacklog() { return this.channels[CONTROL_CHANNEL]?.bufferedAmount ?? 0; }
+  // Which connection carries the messages: another number once what was on its way may be lost, null while there is none. (Without the
+  // relay nothing is lost: the browser sends it again on the new path.)
+  path() { return this.via !== 'relay' ? 0 : this._renewing ? null : this._rooms ?? 0; }
   // Twice, where the PC knows that: the second a moment later on the channel that doesn't wait for a lost packet. Whichever
   // comes first counts (Session._numbered in its host).
   sendInput(msg) {
@@ -690,7 +691,7 @@ export class Connection {
     ws.onclose = () => {
       if (this.closed) return;
       for (const ch of Object.values(this.channels)) ch.readyState = 'closed';
-      if (this._renewing) return;
+      if (this._renewing) { this._roomGone?.(); return; }
       if (this.canRenew()) { this._renew('relay closed'); return; }
       this._shutdown(new RoostError(this.live ? 'lost' : 'webrtc'));
     };
@@ -866,9 +867,9 @@ export class Connection {
         if (r === 'done') break;
         this.log(`no new path yet: ${r}`);
         failed[r] = (failed[r] ?? 0) + 1;
-        if (r === 'over' || failed['no offer'] >= 2 || failed['no path'] >= 2) return this._end(why || r);
+        if (r === 'over' || failed['no offer'] >= 2 || failed['no path'] >= 2 || failed['room gone'] >= 5) return this._end(why || r);
         // (Longer each time: after a few failed tries Chrome holds the next ones back for seconds, a good one as well.)
-        if (r === 'no network' && await Promise.race([this._networkOr(pause), revived])) { this.send({ t: 'keyframe' }); break; }
+        if ((r === 'no network' || r === 'room gone') && await Promise.race([this._networkOr(pause), revived])) { this.send({ t: 'keyframe' }); break; }
         pause = Math.min(pause * 2, 8000);
         spent += Math.min(performance.now() - at, RENEW_STEP_MS * 2);
         if (this.closed) return;
@@ -910,7 +911,7 @@ export class Connection {
 
   async _renewOnce(run) {
     const { pc, sid, renewKey } = this, { topic, key } = this._meeting, relay = this.via === 'relay';
-    const rdv = new Rendezvous({ brokers: this.brokers, log: this.log }), timers = [];
+    const rdv = new Rendezvous({ brokers: this.brokers, log: this.log }), timers = []; let found = null;
     const within = (p, ms, what) => Promise.race([p, this.failed, new Promise((_, reject) => { timers.push(setTimeout(() => reject(new Error(what)), ms)); })]);
     try {
       await within(rdv.start(RENEW_STEP_MS), RENEW_STEP_MS, 'no network').catch(() => { throw new Error('no network'); });
@@ -935,15 +936,17 @@ export class Connection {
         this._leaveRelay();
         this.relayUrl = url;
         this._useRelayKeys(keys);
+        // (The new room itself failed, or the network went again: said at once. Waited out, two of them took 10 s and the session.)
+        const gone = new Promise((_, reject) => { this._roomGone = () => reject(new Error('room gone')); });
         this._openRelaySocket();
-        await within(done, RENEW_STEP_MS + 1000, 'no path');
+        await within(Promise.race([done, gone]), RENEW_STEP_MS + 1000, 'no path');
         return 'done';
       }
       await pc.setRemoteDescription({ type: 'offer', sdp: theirs });
       const families = reachableFamilies(theirs);
       const gathered = new Promise(resolve => {
         timers.push(setTimeout(resolve, RENEW_GATHER_MS));
-        pc.addEventListener('icecandidate', ev => {
+        pc.addEventListener('icecandidate', found = ev => {
           if (!ev.candidate) resolve();
           // (Only one the computer can reach, as in signing in: an iPhone's IPv6 address, which comes first, is none to one with IPv4 only.)
           else if (/ typ (srflx|relay)/.test(ev.candidate.candidate) && familyFits(familyOfCandidate(ev.candidate), families)) timers.push(setTimeout(resolve, GATHER_ENOUGH_GRACE_MS));
@@ -956,10 +959,11 @@ export class Connection {
       await within(done, RENEW_STEP_MS + 1000, 'no path');
       return 'done';
     } catch (e) {
-      return ['no network', 'no offer', 'over'].includes(e.message) ? e.message : 'no path';
+      return ['no network', 'no offer', 'over', 'room gone'].includes(e.message) ? e.message : 'no path';
     } finally {
       timers.forEach(clearTimeout);
-      this._renewed = null;
+      if (found) pc.removeEventListener('icecandidate', found); // (the connection lives on: one more was left on it each time)
+      this._renewed = this._roomGone = null;
       try { rdv.close(); } catch {}
     }
   }
@@ -974,6 +978,7 @@ export class Connection {
 
   // The old room, before going to a new one. The picture and the sound (RelayMedia) stay, and go on with the next keyframe.
   _leaveRelay() {
+    this._rooms = (this._rooms ?? 0) + 1;
     clearTimeout(this._relayGiveUp);
     clearInterval(this._relayPing);
     clearTimeout(this.ackTimer);

@@ -25,6 +25,7 @@ import { arrangement, neighbour, entryPoint, EdgeFlip, EDGE_DWELL_MS } from './d
 import { errorMessage } from '../ui/messages.js';
 import { fillIcons, setIcon, icon } from '../ui/icons.js';
 import { QUALITY } from '../shared/proto.js';
+import { ClipUp } from '../shared/clipup.js';
 
 import { pressMessages, keyMap, ownCode, SHIFT, META } from './keys.js';
 import {
@@ -47,8 +48,6 @@ const INTRO_DELAY_MS = 900;  // the first-run cards come up this long after the 
 const SEEN_EVERY_MS = 20000;   // how often the viewer tells the Mac what it showed (_seen)
 const MAX_CLIP = 30000; // clipboard text, either way (the Mac has the same limit)
 const MAX_CLIP_IMAGE = 20 * 1024 * 1024; // clipboard pictures, either way (the Mac has the same limit)
-const CLIP_PART = 48 * 1024;             // base64 characters per piece of a picture
-const CLIP_BACKLOG = 2 * 1024 * 1024;    // pieces wait while this much is still queued on the connection
 const PLAY_BACK_MS = 1000;               // back at the page: a video still stopped after this long is started again
 const PLAY_STOPPED_MS = 5000;            // and one stopped while the page shows (Siri, an alarm): the phone mostly does it itself when that is over
 const PASTE_WAIT_MS = 400;               // after ⌘V, how long the browser's paste event gets before the Mac pastes its own
@@ -361,6 +360,7 @@ export class Viewer {
 
   _message(m) {
     if (m.t === 'pong') {
+      if (m.n < 0) { this.clipUp?.pong(m.n); return; }
       if (typeof m.ts === 'number') this.pingMs = Math.max(0, performance.now() - m.ts);
       if (this.probeN && m.n >= this.probeN) { clearTimeout(this.probeTimer); this.probeN = 0; }
     } else if (m.t === 'status') {
@@ -375,6 +375,7 @@ export class Viewer {
         this.clipWaiter = null;
       }
     } else if (m.t === 'clip-set') {
+      this.clipUp?.done();
       this._clipSetDone(m.ok === true);
     } else if (m.t === 'cur' || m.t === 'curat') {
       this.ownPointer.message(m);
@@ -604,23 +605,29 @@ export class Viewer {
       if (!text) return this.keys.pasteOver();
     }
     if (!text && !file) { this.keys.pasteKey(); return; }
+    const turn = this.pasteTurn = (this.pasteTurn ?? 0) + 1; // (the newest one counts)
+    this.clipUp?.stop();
+    this.clipUp = null;
     const msg = { t: 'clip-set', paste: false };
     if (text) msg.text = text;
     if (file) {
       if (file.size > 1024 * 1024) this._clipNote('Sending the picture\u2026', 'paste', 0);
       let b64;
-      try { b64 = await blobToBase64(file); } catch { this._clipNote('Couldn\u2019t read that picture.', 'paste'); return this.keys.pasteOver(); }
-      const id = Math.random().toString(36).slice(2, 12);
-      const n = Math.ceil(b64.length / CLIP_PART);
-      for (let i = 0; i < n; i++) {
-        while ((this.session.controlBacklog?.() ?? 0) > CLIP_BACKLOG) await new Promise(r => setTimeout(r, 30));
-        if (this.gone) return;
-        this.session.send({ t: 'clip-part', id, i, n, data: b64.slice(i * CLIP_PART, (i + 1) * CLIP_PART) });
-      }
-      msg.img = { id, mime: file.type || 'image/png' };
+      try { b64 = await blobToBase64(file); } catch { if (turn !== this.pasteTurn) return; this._clipNote('Couldn\u2019t read that picture.', 'paste'); return this.keys.pasteOver(); }
+      if (this.gone || turn !== this.pasteTurn) return;
+      const up = this.clipUp = new ClipUp({ send: m => this.session.send(m), path: () => (this.session.path ? this.session.path() : 0), over: () => this.gone });
+      const got = await up.run(b64, id => {
+        this.clipPasting = 'key';
+        this.clipSentImage = true;
+        return { ...msg, img: { id, mime: file.type || 'image/png' } };
+      });
+      if (this.clipUp !== up) return;
+      this.clipUp = null;
+      if (!got && !this.gone) { this.clipPasting = null; this._clipNote('The picture didn\u2019t get there. Try again.', 'paste'); this.keys.pasteOver(); }
+      return;
     }
     this.clipPasting = 'key';
-    this.clipSentImage = !!file;
+    this.clipSentImage = false;
     this.session.send(msg);
   }
 

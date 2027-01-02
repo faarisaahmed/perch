@@ -294,7 +294,7 @@ test('clipboard: ⌘V pastes this device’s picture or text on the Mac, and wha
   await page.waitFor(`window.__perch.demoMessages.slice(${n}).filter(m => m.t === 'k').length >= 4`, { what: '⌘V on the Mac' });
   const sent = await messages(page, n);
   const parts = sent.filter(m => m.t === 'clip-part');
-  assert.equal(parts.length, 3);
+  assert.equal(parts.length, 12, 'in small pieces, so a key gets in between');
   assert.deepEqual(sent.filter(m => m.t === 'clip-set').map(m => [m.paste, m.text, m.img?.mime]), [[false, undefined, 'image/png']]);
   assert.equal(await page.eval(`atob(window.__perch.demoSession.clipboardImage).length`), 100 * 1024);
   assert.deepEqual(await keys(n), ['MetaLeft↓8', 'KeyV↓8', 'KeyV↑8', 'MetaLeft↑0'], 'pasted after the picture arrived, V never sent early');

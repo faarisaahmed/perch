@@ -31,6 +31,7 @@ const BYE_TEXT = {
 };
 const CAPTURE_ERRORS = ['no-screen-permission', 'capture-failed', 'lid-closed'];
 const MAX_GUESTS = 3;
+const GUEST_WHOLE_MS = 2500;
 // Finishing updates by itself (tick()): only once nobody has been connected, signing in, pairing or holding a guest
 // link for this long; a restart that didn't take isn't tried again for the same version for half an hour, an update
 // for six hours.
@@ -762,9 +763,24 @@ export class Controller {
   }
 
   // Any viewer may need a fresh picture to start from (a guest joining, a lost packet).
+  // A guest's wish makes a whole picture for the owner too. A guest whose link carries less than the owner's falls behind and asks each time
+  // it has caught up, about once a second: now and then is enough while the owner is there (its first one at once).
   keyframe(session) {
-    if (session === this.active || this.guests.has(session)) this.app.command('keyframe', {});
+    if (session !== this.active && !this.guests.has(session)) return;
+    if (session !== this.active && this.active && session.askedWhole) {
+      const wait = this.guestWholeAt + GUEST_WHOLE_MS - performance.now();
+      if (wait > 0) {
+        this.guestWholeTimer ??= setTimeout(() => { this.guestWholeTimer = null; if (this.guests.size) this._guestWhole(); }, wait);
+        this.guestWholeTimer.unref?.();
+        return;
+      }
+    }
+    if (session === this.active) { this.app.command('keyframe', {}); return; }
+    session.askedWhole = true;
+    this._guestWhole();
   }
+
+  _guestWhole() { this.guestWholeAt = performance.now(); this.app.command('keyframe', {}); }
 
   bitrate(session, kbps) {
     if (session === this.leader) this.app.command('bitrate', { kbps });
@@ -1133,11 +1149,15 @@ export class Controller {
   // The relay connection for a session whose viewer answered the Worker relay offer (session.answerRelay).
   async relayPeer(session, keys, answerText) {
     const { base, room, secret, offerText } = session.ws;
-    return new WsPeer({
+    const peer = new WsPeer({
       url: roomUrl(base, room, 'mac', await roomAuth(secret, room)),
       offerText, answerText, keys, log: this.log.child(`relay ${session.sid.slice(0, 6)}`), early: session.ws.early,
       av: !!session.soundWithVideo, patient: session.signedIn,
     });
+    // (Its room couldn't be opened, or the relay went away: with a backup set, the next offer looks which one is up. The one that was
+    // down was named for 90 s more. Not when the viewer or this side left the room: 1000.)
+    peer.stateChange.subscribe?.(s => { if (s === 'failed' || (s === 'closed' && session.state === 'ready' && !peer.closed && peer.closeCode !== 1000)) this.workerRelay.pickFailed(); });
+    return peer;
   }
 
   // The Worker relay is also a rendezvous broker: viewers whose network blocks the public brokers find the Mac there.

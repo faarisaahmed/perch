@@ -306,7 +306,7 @@ test('clipboard: Ctrl+V (⌘V on a Mac) pastes this device’s picture or text o
   await page.waitFor(`window.__roost.demoMessages.slice(${n}).filter(m => m.t === 'k').length >= 4`, { what: 'Ctrl+V on the PC' });
   const sent = await messages(page, n);
   const parts = sent.filter(m => m.t === 'clip-part');
-  assert.equal(parts.length, 3);
+  assert.equal(parts.length, 12, 'in small pieces, so a key gets in between');
   assert.deepEqual(sent.filter(m => m.t === 'clip-set').map(m => [m.paste, m.text, m.img?.mime]), [[false, undefined, 'image/png']]);
   assert.equal(await page.eval(`atob(window.__roost.demoSession.clipboardImage).length`), 100 * 1024);
   assert.deepEqual(keysOf(await messages(page, n)), PASTE, 'pasted after the picture arrived, V never sent early; ⌘ is Ctrl');

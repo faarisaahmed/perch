@@ -135,7 +135,6 @@ export function startDemo(app) {
   const session = {
     stream,
     caps: ['view', 'window', 'textfocus', 'clipboard', 'clipimg', 'levels', 'hide', 'fps60', 'pinch', 'pointer'],
-    controlBacklog: () => 0,
     clipboard: 'Text copied on the demo PC',
     onmessage: () => {},
     onstream: () => {},

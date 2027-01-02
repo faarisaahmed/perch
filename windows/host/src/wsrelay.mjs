@@ -435,6 +435,7 @@ export class WsPeer {
       this.channel.open(new Uint8Array(ev.data));
     };
     ws.onclose = ev => {
+      this.closeCode = ev.code;
       this.log?.info(`relay: closed (${ev.code}${ev.reason ? ` ${ev.reason}` : ''})`);
       this._down(this.connectionState === 'connected' ? 'closed' : 'failed');
     };
