@@ -9,7 +9,7 @@
   --line-strong: #D6CCBD;
   --text: #1B1712;
   --muted: #6E665C;
-  --accent: #D9531A;
+  --accent: #b54516;
   --accent-2: #B7790B;
   --accent-text: #FFFFFF;
   --accent-soft: #FDE7DB;
@@ -357,7 +357,7 @@ section.band h2 + .bento { margin-top: 28px; }
 }
 .term-bar { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; background: #151821; border-bottom: 1px solid #272C38; font-size: .86rem; color: #A39E96; }
 .term-bar .ps { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: #1F3B6E; color: #fff; font: 700 11px/1 var(--mono); }
-.term-bar .controls { margin-left: auto; display: flex; gap: 14px; padding-right: 6px; color: #6E665C; font-size: .9rem; letter-spacing: .1em; }
+.term-bar .controls { margin-left: auto; display: flex; gap: 14px; padding-right: 6px; color: #8b8174; font-size: .9rem; letter-spacing: .1em; }
 .term-body { padding: 20px 18px 18px; }
 .term-line { display: flex; align-items: flex-start; gap: 10px; font: 15px/1.6 var(--mono); }
 .term-line .prompt { color: #FF7A3D; flex: none; user-select: none; }
@@ -449,7 +449,7 @@ kbd {
 .guide .term { margin: 14px 0; }
 .guide .small { font-size: .92rem; color: var(--muted); }
 .guide .small-term .term-body { padding: 14px 18px; }
-.guide .small-term .term-out { margin: 0; }
+.guide .small-term .term-out { margin: 0; color: #A39E96; }
 .mock-search {
   max-width: 360px; margin: 14px 0; padding: 12px; border-radius: 14px; background: #202020; color: #fff;
   border: 1px solid #333; font: 14px/1.4 "Segoe UI", system-ui, sans-serif;
