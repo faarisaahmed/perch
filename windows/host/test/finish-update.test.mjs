@@ -2,7 +2,7 @@
 // an old version), automatic updates, and keeping a PC's own relay as a sign-in site.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
@@ -30,6 +30,7 @@ async function rig({ autoUpdate = false } = {}) {
   const result = { line: null, cleared: 0 };
   const updater = {
     clearUpdateResult: () => { result.cleared++; result.line = null; },
+    takeUpdateReady: () => { const r = result.ready; result.ready = false; return !!r; },
     takeUpdateResult: async () => { const l = result.line; result.line = null; return l; },
     installedVersion: async (dir) => { installDirs.push(dir); return disk.version; },
     checkForUpdate: async () => { latest.checks++; return latest.release; },
@@ -242,4 +243,50 @@ test('what the install script reports is logged once; a failure says why and let
   await r.c.takeUpdateResult();
   assert.deepEqual(logged.at(-1), ['info', 'updater: the install script says: installed 0.3.3']);
   r.done();
+});
+
+test('Roost closes itself once the install script has the new version ready, and for nothing left by an older one', async (t) => {
+  const r = await rig();
+  let quits = 0;
+  r.c.onQuit = () => { quits++; };
+  const later = ms => new Promise(f => setTimeout(f, ms));
+  try {
+    r.result.ready = true; // (an update cut short yesterday)
+    await r.c.installUpdate();
+    await later(700);
+    assert.equal(quits, 0);
+    r.result.ready = true;
+    for (let i = 0; i < 40 && !quits; i++) await later(50);
+    await later(700);
+    assert.equal(quits, 1);
+  } finally { clearInterval(r.c.readyTimer); r.done(); }
+});
+
+test('a full disk: a removed device and a pause end the sessions all the same, and are written down later', async () => {
+  const r = await rig();
+  const ended = [];
+  const session = (deviceId) => ({ deviceId, label: deviceId, end(reason) { ended.push([deviceId, reason]); r.c.sessions.delete(this); } });
+  const full = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  let fails = true;
+  const save = r.store.save;
+  // (As save() does when the file can't be written.)
+  r.store.save = function () { if (fails) { this.unsaved = full.message; throw full; } save.call(this); };
+  try {
+    fails = false;
+    for (const id of ['lost', 'mine']) r.store.addDevice({ id, publicKey: 'pk', counter: 0, label: id });
+    fails = true;
+    for (const id of ['lost', 'mine']) r.c.sessions.add(session(id));
+    assert.throws(() => r.c.deviceRemove('lost'), /ENOSPC/);
+    assert.deepEqual(ended, [['lost', 'removed']]);
+    await assert.rejects(r.c.updateSettings({ paused: true }), /ENOSPC/);
+    assert.deepEqual(ended.at(-1), ['mine', 'paused']);
+    r.c.sessions.add({ ...session('spare'), route: 'backup' });
+    await assert.rejects(r.c.backupRemove(), /ENOSPC/);
+    assert.deepEqual(ended.at(-1), ['spare', 'removed']);
+    await assert.rejects(r.c.updateSettings({ nonsense: 1 }), /no setting/);
+    fails = false;
+    await r.c.tick();
+    const saved = JSON.parse(readFileSync(r.store.path, 'utf8'));
+    assert.deepEqual([saved.devices.map(d => d.id), saved.settings.paused], [['mine'], true]);
+  } finally { r.done(); }
 });

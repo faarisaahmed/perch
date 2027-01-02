@@ -53,9 +53,20 @@ export function parseCreationOptions(json) {
   };
 }
 
+// How often this page asked for the passkey since it last told a computer, and how long the last request took the person: for
+// that computer's log. (Most of a sign-in's seconds go by here.)
+const asking = { n: 0, ms: 0 };
+export function takeAsking() {
+  const told = { ...asking };
+  asking.n = 0;
+  return told;
+}
+
 // Sign in: the challenge is the connection's bind value, so this signature only works on this one connection.
 // Resolves to {json, id, userHandle} (userHandle: Uint8Array or null).
 export async function getAssertion({ challenge, rpId, credentialIds = [], timeout = 120000, signal }) {
+  const from = performance.now();
+  asking.n++;
   const cred = await navigator.credentials.get({
     publicKey: {
       challenge,
@@ -67,6 +78,7 @@ export async function getAssertion({ challenge, rpId, credentialIds = [], timeou
     ...(signal ? { signal } : {}),
   });
   if (!cred) throw Object.assign(new Error('no passkey'), { name: 'NotAllowedError' });
+  asking.ms = Math.round(performance.now() - from);
   const userHandle = cred.response.userHandle ? new Uint8Array(cred.response.userHandle) : null;
   return { json: credentialToJSON(cred), id: cred.id, userHandle };
 }

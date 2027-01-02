@@ -177,8 +177,8 @@ test('installUpdate starts the install script detached and lets go of it', () =>
   assert.deepEqual(installUpdate({ spawnImpl, log: quiet }), { started: true });
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].cmd, '/bin/bash');
-  assert.deepEqual(spawned[0].args, ['-c', 'curl -fsSL https://just-rice.github.io/perch/install.sh | bash -s -- --update']);
-  assert.equal(INSTALL_COMMAND, spawned[0].args[1]);
+  assert.deepEqual(spawned[0].args, ['-c', 'set -o pipefail; curl -fsSL https://just-rice.github.io/perch/install.sh | bash -s -- --update']);
+  assert.ok(spawned[0].args[1].endsWith(INSTALL_COMMAND));
   assert.equal(spawned[0].opts.detached, true);
   assert.equal(spawned[0].opts.stdio, 'ignore');
   assert.equal(unrefs, 1);

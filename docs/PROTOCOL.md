@@ -261,7 +261,8 @@ Mac → viewer first: `{t:"hi", pv, hv, nonce, name, route}`.
 **Passkey** (`route:"passkey"`):
 
 1. viewer: `navigator.credentials.get({publicKey: {challenge: bind, rpId, allowCredentials: [known credential] or [],
-   userVerification: "required"}})` → `{t:"assert", response}` (`response` = `PublicKeyCredential.toJSON()` shape:
+   userVerification: "required"}})` → `{t:"assert", response, asked?}` (`asked: {n, ms}`, for the Mac's log
+   only: how often the page asked, and how long the last request was up; `response` = `PublicKeyCredential.toJSON()` shape:
    `{id, rawId, type, response: {clientDataJSON, authenticatorData, signature, userHandle}, clientExtensionResults}`).
 2. Mac verifies: the credential is one of its devices; `id` = `rawId`; signature; `type` `webauthn.get`; challenge =
    `bind`; origin is `APP_ORIGIN` (or the test origin); `crossOrigin` false/absent and no `topOrigin`; rpIdHash =

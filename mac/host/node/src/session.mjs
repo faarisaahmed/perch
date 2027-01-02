@@ -328,6 +328,12 @@ export class Session {
       const device = await this.auth.verifyAssertion(msg.response, challenge);
       this.deviceId = device.id;
       this.deviceLabel = device.label;
+      // (Where the seconds went, for the log: at the tap is once, and behind it the connection was made.)
+      const { n, ms } = msg.asked ?? {};
+      if (Number.isSafeInteger(n) && n > 0 && Number.isSafeInteger(ms) && ms >= 0) {
+        this.askedHow = ` (passkey asked for ${msg.quick !== undefined ? 'at the tap' : 'once connected'}${n > 1 ? `, ${Math.min(n, 99)} times` : ''}, `
+          + `${(Math.min(ms, 999_000) / 1000).toFixed(1)} s with the person)`;
+      }
     } catch (e) {
       if (!(e instanceof AuthError)) throw e;
       // Refused without counting toward the lockout. A passkey signature can't be guessed, so the lockout is only for
@@ -531,7 +537,7 @@ export class Session {
     const who = this.deviceLabel && this.deviceLabel !== this.label ? `${this.label} (${this.deviceLabel})` : this.label;
     this.store.activity(this.guest ? 'guest' : 'sign-in', this.guest ? `A guest started watching: ${this.label}` : `Signed in with ${how}: ${who}`);
     // How long the person's part took, for a slow sign-in: the passkey or password after the hi, then the code.
-    const took = this.provenAt ? `, proven ${((this.provenAt - this.hiAt) / 1000).toFixed(1)} s after the hi`
+    const took = this.provenAt ? `, proven ${((this.provenAt - this.hiAt) / 1000).toFixed(1)} s after the hi${this.askedHow ?? ''}`
       + (this.store.codeNeeded(this.route) ? `, the code ${((performance.now() - this.provenAt) / 1000).toFixed(1)} s later` : ', no code asked for') : '';
     this.log?.info(`signed in (${this.route})${took}`);
     const path = this.peer.route?.();

@@ -10,6 +10,8 @@ import PerchCore
 
 final class Curtain {
     private var windows: [NSWindow] = []
+    /// Those from before the displays changed: they stay until the new ones show.
+    private var retired: [NSWindow] = []
     private var keyMonitor: Any?
     private var screenObserver: NSObjectProtocol?
     private var escTimes: [Date] = []
@@ -18,15 +20,17 @@ final class Curtain {
     /// Someone at the Mac asked to see the screen again.
     var onLifted: (() -> Void)?
 
-    var isUp: Bool { !windows.isEmpty }
+    /// Wanted, rather than how many windows there are: with the lid closed there can be no display at all, and opening it then showed
+    /// the session.
+    private(set) var isUp = false
 
     func raise() {
-        guard windows.isEmpty else { return }
+        guard !isUp else { return }
+        isUp = true
         build()
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                                 object: nil, queue: .main) { [weak self] _ in
             guard let self, self.isUp else { return }
-            self.teardownWindows()
             self.build()
         }
         // Needs Accessibility (which Perch has whenever it can control the Mac); without it, the menu bar's
@@ -37,6 +41,7 @@ final class Curtain {
 
     func lower() {
         guard isUp else { return }
+        isUp = false
         teardownWindows()
         exclude?([], {})
         if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
@@ -45,20 +50,25 @@ final class Curtain {
     }
 
     private func teardownWindows() {
-        windows.forEach { $0.orderOut(nil) }
+        (windows + retired).forEach { $0.orderOut(nil) }
         windows = []
+        retired = []
     }
 
+    /// One for each display there is now. Those from before go once these show, so the desktop is never seen in between.
     private func build() {
+        retired += windows
         windows = NSScreen.screens.map { Self.makeWindow(frame: $0.frame, message: true) }
         // Invisible until the capture has been told to leave them out, so the viewer never sees a black flash.
         windows.forEach { $0.alphaValue = 0; $0.orderFrontRegardless() }
         let made = windows
-        let ids = made.map { CGWindowID($0.windowNumber) }
+        let ids = (made + retired).map { CGWindowID($0.windowNumber) }
         let reveal = { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.windows.elementsEqual(made, by: { $0 === $1 }) else { return }
                 made.forEach { $0.alphaValue = 1 }
+                self.retired.forEach { $0.orderOut(nil) }
+                self.retired = []
             }
         }
         if let exclude { exclude(ids, reveal) } else { reveal() }

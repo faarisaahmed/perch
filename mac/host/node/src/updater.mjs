@@ -128,16 +128,18 @@ export async function checkLatest(currentVersion, { fetchImpl = globalThis.fetch
 
 // Starts the install script in its own process group so it outlives this process: the script quits Perch (which
 // ends this host process too), replaces the app and opens it again. It always installs the latest release, so it
-// needs nothing about the update; `options` may carry {log} (and {spawnImpl} in tests), and anything else is ignored.
+// needs nothing about the update; `options` may carry {log, ended(exit code)} (and {spawnImpl} in tests), and anything else is ignored.
 export function installUpdate(options) {
-  const { spawnImpl = spawn, log = defaultLog } = options ?? {};
+  const { spawnImpl = spawn, log = defaultLog, ended = () => {} } = options ?? {};
   // Without the installer's own settings: a PERCH_VERSION this copy was opened with (by an install that named a version)
   // would make the update install that same version again instead of the newest.
   const env = { ...process.env };
   delete env.PERCH_VERSION;
   delete env.PERCH_RELEASES_API;
-  const child = spawnImpl('/bin/bash', ['-c', INSTALL_COMMAND], { detached: true, stdio: 'ignore', cwd: '/', env });
-  child.on?.('error', (e) => log(`updater: couldn't start the update (${e.message})`));
+  // (pipefail: with no network curl fails, and bash, given nothing to run, said all was well.)
+  const child = spawnImpl('/bin/bash', ['-c', `set -o pipefail; ${INSTALL_COMMAND}`], { detached: true, stdio: 'ignore', cwd: '/', env });
+  child.on?.('error', (e) => { log(`updater: couldn't start the update (${e.message})`); ended(null); });
+  child.on?.('exit', code => ended(code)); // (only when it failed: otherwise it closes this Perch first)
   child.unref();
   log('updater: update started');
   return { started: true };

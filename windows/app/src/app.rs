@@ -84,7 +84,7 @@ pub struct App {
 impl App {
     /// Test and development runs never change anything on the PC (start with Windows, the clipboard, windows, the
     /// curtain, locking), unless explicitly allowed.
-    fn system_changes_allowed(o: &Options) -> bool {
+    pub fn system_changes_allowed(o: &Options) -> bool {
         o.allow_system_changes || (!o.no_ui && !o.synthetic && !o.echo_input && std::env::var("ROOST_TEST").as_deref() != Ok("1"))
     }
 

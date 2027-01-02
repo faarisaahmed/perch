@@ -52,7 +52,8 @@ function Uninstall-Roost {
   # administrator hides it from an unelevated PowerShell).
   function Get-RoostProcesses([string]$Folder) {
     $prefix = $Folder.TrimEnd('\') + '\'
-    foreach ($p in @(Get-Process -Name roost -ErrorAction SilentlyContinue)) {
+    $mine = (Get-Process -Id $PID).SessionId # (not the Roost of somebody else signed in to this PC)
+    foreach ($p in @(Get-Process -Name roost -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $mine })) {
       $path = $null
       try { $path = $p.Path } catch { }
       if (-not $path -or $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $p }

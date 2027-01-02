@@ -38,6 +38,8 @@ const WM_CURTAIN: u32 = WM_APP + 6;
 const WM_REMOVE_TRAY: u32 = WM_APP + 7;
 const WM_SHOW_PANEL: u32 = WM_APP + 8;
 const WM_QUIT_APP: u32 = WM_APP + 9;
+/// After a crash Roost starts again by itself, unless it had only just started (not in circles).
+const RELAUNCH_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 const WM_CURTAIN_LIFT: u32 = WM_APP + 10;
 const WM_OPEN_SETUP: u32 = WM_APP + 11;
 const WM_KEEP_PANEL: u32 = WM_APP + 12;
@@ -128,12 +130,21 @@ pub fn run(mut o: Options) -> i32 {
     let (tx, rx) = mpsc::channel::<AppMsg>();
     let _ = TX.set(tx.clone());
     let ui = !o.no_ui;
+    let real = App::system_changes_allowed(&o);
     let (ready_tx, ready_rx) = mpsc::channel();
     let ui_thread_id = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
     // The controller runs on its own thread; this one keeps the message loop.
     let controller = std::thread::Builder::new().name("roost-app".into()).spawn(move || {
         let _ = ready_rx.recv();
-        let code = App::new(o, tx, rx, Pc).run();
+        let since = std::time::Instant::now();
+        // A panic in here (log.rs writes it down) left the tray icon with nothing behind it, and that kept a fresh start out.
+        let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| App::new(o, tx, rx, Pc).run())).unwrap_or_else(|_| {
+            if real && since.elapsed() > RELAUNCH_AFTER {
+                info!("starting Roost again");
+                if let Err(e) = super::relaunch_after_exit() { warn!("could not start Roost again: {e}"); }
+            }
+            101
+        });
         unsafe { let _ = PostThreadMessageW(ui_thread_id, WM_QUIT, WPARAM(code as usize), LPARAM(0)); }
         code
     }).expect("controller thread");

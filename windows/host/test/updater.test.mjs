@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { tempDir } from './tmp.mjs';
 import {
   checkForUpdate, installUpdate, installCommand, installedVersion, powershellPath, parseVersion, compareVersions,
-  clearUpdateResult, takeUpdateResult, UPDATE_RESULT_FILE,
+  clearUpdateResult, takeUpdateResult, UPDATE_RESULT_FILE, takeUpdateReady, UPDATE_READY_FILE,
   RELEASES_API, INSTALL_SCRIPT_URL,
 } from '../src/updater.mjs';
 
@@ -265,6 +265,9 @@ test('the install script\'s result: read once (BOM and all), then gone; cleared 
   const { tmpdir } = await import('node:os');
   const home = mkdtempSync(join(tmpdir(), 'roost-result-'));
   assert.equal(await takeUpdateResult(home), null, 'no update finished');
+  assert.equal(takeUpdateReady(home), false);
+  writeFileSync(join(home, UPDATE_READY_FILE), '0.3.30');
+  assert.deepEqual([takeUpdateReady(home), takeUpdateReady(home), takeUpdateReady(null)], [true, false, false], 'once');
   writeFileSync(join(home, UPDATE_RESULT_FILE), '\uFEFFfailed: the download didn\'t finish. Try again.\r\n');
   assert.equal(await takeUpdateResult(home), "failed: the download didn't finish. Try again.");
   assert.equal(existsSync(join(home, UPDATE_RESULT_FILE)), false);

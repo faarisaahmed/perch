@@ -91,9 +91,14 @@ export class FileSecrets {
 
 function writeAtomic(path, text) {
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text, { mode: 0o600, flush: true }); // on the disk before it takes the old one's place
-  chmodSync(tmp, 0o600);
-  patiently(() => renameSync(tmp, path));
+  try {
+    writeFileSync(tmp, text, { mode: 0o600, flush: true }); // on the disk before it takes the old one's place
+    chmodSync(tmp, 0o600);
+    patiently(() => renameSync(tmp, path));
+  } catch (e) {
+    try { rmSync(tmp, { force: true }); } catch {} // (half of it, on a full disk)
+    throw e;
+  }
 }
 
 // Antivirus and backup programs hold files open for a moment: tries again for up to a second.
@@ -115,6 +120,7 @@ export class Store {
     this.backend = secretsBackend;
     this.config = null;
     this.secrets = null;
+    this.unsaved = null; // why the last save failed, if it did
   }
 
   static async open({ home = defaultHome(), secrets = 'keychain' } = {}) {
@@ -137,7 +143,8 @@ export class Store {
     }
     let sec = await this.backend.read();
     // A config without its secrets (or the reverse) can't be used: the rendezvous key is in every passkey.
-    if (!cfg || cfg.v !== 1 || !sec?.sigKey) {
+    const fresh = !cfg || cfg.v !== 1 || !sec?.sigKey;
+    if (fresh) {
       cfg = {
         v: 1,
         hostId: toB64url(randomBytes(HOST_ID_BYTES)),
@@ -157,11 +164,21 @@ export class Store {
     cfg.limits = { passkey: freshLimit(), backup: freshLimit(), ...cfg.limits };
     this.config = cfg;
     this.secrets = sec;
-    this.save();
+    if (fresh) this.save(); else this.note();
   }
 
   save() {
-    writeAtomic(this.path, JSON.stringify(this.config, null, 2));
+    try { writeAtomic(this.path, JSON.stringify(this.config, null, 2)); } catch (e) {
+      this.unsaved = e?.message ?? String(e); // (written later: a removed device must not come back)
+      throw e;
+    }
+    this.unsaved = null;
+  }
+
+  // For what this Mac writes down by itself (who signed in and when, the activity, the limits): on a full disk it is kept in
+  // memory and written later (controller.mjs tick). It threw, so the right passkey was refused, and a session's end stopped halfway.
+  note() {
+    try { this.save(); } catch {}
   }
 
   async saveSecrets() {
@@ -225,14 +242,16 @@ export class Store {
   // --- authenticator app ---
   get totpSecret() { return this.secrets.totpSecret ? Buffer.from(fromB64url(this.secrets.totpSecret)) : null; }
   async setTotpSecret(bytes) {
+    const before = this.secrets.totpSecret;
     this.secrets.totpSecret = bytes ? toB64url(bytes) : null;
-    await this.saveSecrets();
+    // (Or its codes would work until the next start, and then only the old ones.)
+    try { await this.saveSecrets(); } catch (e) { this.secrets.totpSecret = before; throw e; }
     this.config.totp = { set: !!bytes, lastStep: -1, setAt: bytes ? new Date().toISOString() : null };
-    this.save();
+    this.note(); // (the secret is in use now: saying that it failed, the owner would keep the old entry, and be locked out)
   }
   markTotpUsed(step) {
     this.config.totp.lastStep = Math.max(this.config.totp.lastStep ?? -1, step);
-    this.save();
+    this.note();
   }
 
   // --- backup sign-in ---
@@ -279,15 +298,16 @@ export class Store {
   get devices() { return this.config.devices; }
   findDevice(id) { return this.config.devices.find(d => d.id === id) ?? null; }
   addDevice(dev) {
-    this.config.devices = this.config.devices.filter(d => d.id !== dev.id);
-    this.config.devices.push({ createdAt: new Date().toISOString(), lastUsedAt: null, ...dev });
-    this.save();
+    const before = this.config.devices;
+    this.config.devices = [...before.filter(d => d.id !== dev.id), { createdAt: new Date().toISOString(), lastUsedAt: null, ...dev }];
+    // (Its pairing is told that it failed: no device may be left behind that the owner never saw paired.)
+    try { this.save(); } catch (e) { this.config.devices = before; throw e; }
   }
   updateDevice(id, patch) {
     const d = this.findDevice(id);
     if (!d) return null;
     Object.assign(d, patch);
-    this.save();
+    this.note();
     return d;
   }
   removeDevice(id) {
@@ -321,18 +341,18 @@ export class Store {
   }
   noteAutoTry(kind, version, now) {
     this.config.autoTried = { ...this.config.autoTried, [kind]: { version, at: new Date(now).toISOString() } };
-    this.save();
+    this.note();
   }
 
   // --- lockouts ---
   limit(route) { return this.config.limits[route] ?? freshLimit(); }
-  setLimit(route, value) { this.config.limits[route] = value; this.save(); }
+  setLimit(route, value) { this.config.limits[route] = value; this.note(); }
 
   // --- activity log (sign-ins, failures, pairing) ---
   activity(kind, text) {
     this.config.log.push({ at: new Date().toISOString(), kind, text });
     if (this.config.log.length > LOG_KEEP) this.config.log.splice(0, this.config.log.length - LOG_KEEP);
-    this.save();
+    this.note();
   }
 
   // --- start over: new id, name and keys; every paired device stops working ---

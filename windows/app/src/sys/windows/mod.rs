@@ -404,7 +404,9 @@ pub fn secrets(cmd: &str, home: &str) -> i32 {
             };
             let _ = std::fs::create_dir_all(home);
             let tmp = path.with_extension("tmp");
-            if patiently(|| std::fs::write(&tmp, &sealed)).is_err() || patiently(|| std::fs::rename(&tmp, &path)).is_err() {
+            // (On the disk before it takes the old one's place: the power going just then left keys that could never be read.)
+            let write = || { use std::io::Write; let mut f = std::fs::File::create(&tmp)?; f.write_all(&sealed)?; f.sync_all() };
+            if patiently(write).is_err() || patiently(|| std::fs::rename(&tmp, &path)).is_err() {
                 eprintln!("could not write {}", path.display());
                 return 1;
             }

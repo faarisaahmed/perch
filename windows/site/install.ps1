@@ -92,7 +92,8 @@ function Install-Roost {
   # counts too.
   function Get-RoostProcesses([string]$Folder) {
     $prefix = $Folder.TrimEnd('\') + '\'
-    foreach ($p in @(Get-Process -Name roost -ErrorAction SilentlyContinue)) {
+    $mine = (Get-Process -Id $PID).SessionId # (not the Roost of somebody else signed in to this PC)
+    foreach ($p in @(Get-Process -Name roost -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $mine })) {
       $path = $null
       try { $path = $p.Path } catch { }
       if (-not $path -or $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { $p }
@@ -123,6 +124,36 @@ function Install-Roost {
     } catch { }
   }
 
+  # The new version is unpacked and checked: Roost, which started this, closes itself when it sees %LOCALAPPDATA%\Roost\update-ready.txt
+  # (goodbye to whoever is connected, keys let go). Versions before 0.3.30 don't look for it.
+  function Write-Ready([string]$Version) {
+    if (-not $Update -or -not $env:LOCALAPPDATA) { return }
+    try { Set-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'Roost\update-ready.txt') -Value $Version -Encoding UTF8 } catch { }
+  }
+
+  # Renames a folder, whole or not at all. Move-Item, when a file in it is held open, goes on file by file: it left
+  # half a Roost, without roost.exe (January 2027). An antivirus lets go after a moment, so it is tried for a while.
+  function Rename-Folder([string]$From, [string]$To) {
+    for ($i = 0; ; $i++) {
+      try { [IO.Directory]::Move($From, $To); return } catch {
+        if ($i -ge 20) { throw }
+        Start-Sleep -Milliseconds 250
+      }
+    }
+  }
+  function Start-Roost([string]$Exe, [bool]$Quiet) {
+    if (Test-RoostTask) {
+      # Through its task, so it runs as administrator again, as it did before (no UAC prompt: the task was
+      # approved once, when "Control admin apps" was turned on).
+      try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName; return } catch { }
+    }
+    $folder = Split-Path -Parent $Exe
+    if ($Quiet) { Start-Process -FilePath $Exe -ArgumentList '--startup' -WorkingDirectory $folder }
+    else { Start-Process -FilePath $Exe -WorkingDirectory $folder }
+  }
+
+  $RoostFiles = @('host', 'node', 'install.ps1', 'uninstall.ps1', 'VERSION', 'LICENSE', 'NOTICE', 'THIRD_PARTY.md', 'unins000.exe', 'unins000.dat')
+  $reopen = $false # Roost was running and hasn't been started again
   $work = $null
   $stage = $null
   $global:LASTEXITCODE = 0
@@ -271,13 +302,20 @@ function Install-Roost {
     $parent = Split-Path -Parent $dest
     if (-not $parent) { Fail "$dest is a whole drive. Choose a folder for Roost instead." }
     # Never throw away a folder that holds something else: -Dir must name a new, empty or earlier Roost folder.
-    if ((Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath (Join-Path $dest 'roost.exe')) -and
-        @(Get-ChildItem -LiteralPath $dest -Force).Count -gt 0) {
-      Fail "$dest already has other files in it. Choose an empty folder for Roost."
+    # What a failed update of a version before 0.3.30 left is repaired: only Roost's own files, and its roost.exe in the .old folder
+    # beside it (or this is Roost's usual folder).
+    $old = $dest + '.old'
+    $half = (Test-Path -LiteralPath $dest) -and -not (Test-Path -LiteralPath (Join-Path $dest 'roost.exe'))
+    if ($half -and @(Get-ChildItem -LiteralPath $dest -Force).Count -gt 0) {
+      $strange = @(Get-ChildItem -LiteralPath $dest -Force | Where-Object { $RoostFiles -notcontains $_.Name }).Count -gt 0
+      if ($strange -or ($Dir -and -not (Test-Path -LiteralPath (Join-Path $old 'roost.exe')))) {
+        Fail "$dest already has other files in it. Choose an empty folder for Roost."
+      }
     }
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
     $stage = $dest + '.new'
-    $old = $dest + '.old'
+    # An install cut short between its two renames: the old Roost is put back first.
+    if (-not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath (Join-Path $old 'roost.exe'))) { Rename-Folder $old $dest }
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     try { Expand-Archive -LiteralPath $zip -DestinationPath $stage -Force } catch {
       Fail "couldn't unpack the download into $parent."
@@ -303,13 +341,14 @@ function Install-Roost {
     # Belt and braces: make sure nothing in it is marked as downloaded, so SmartScreen leaves it alone.
     try { Get-ChildItem -LiteralPath $root -Recurse -File | Unblock-File } catch { }
 
-    # 5. Close the running Roost. With -Update, Roost started this installer and is quitting by itself, so give it
+    # 5. Close the running Roost. With -Update, Roost started this installer and quits by itself once told, so give it
     # time; otherwise there is no polite way to ask a tray app, so it is closed after a moment.
     $wasRunning = @(Get-RoostProcesses $dest).Count -gt 0
     if ($wasRunning) {
+      $reopen = -not $NoStart
       Say 'Closing the running Roost...'
       $grace = 3
-      if ($Update) { $grace = 30 }
+      if ($Update) { $grace = 30; Write-Ready $version }
       if (-not (Wait-RoostExit $dest $grace)) {
         foreach ($p in @(Get-RoostProcesses $dest)) {
           try { Stop-Process -Id $p.Id -Force -ErrorAction Stop } catch { }
@@ -322,19 +361,22 @@ function Install-Roost {
     }
 
     # Swap: the old copy steps aside, the new one moves in, and the old one goes back if that fails.
-    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $old) { Fail "couldn't remove $old, left from an earlier install. Delete it, then try again." }
+    # (Of half a Roost the .old folder can be the whole one: that stays until the new one is in.)
+    $gone = $old
+    if ($half) { $gone = $dest }
+    if (Test-Path -LiteralPath $gone) { Remove-Item -LiteralPath $gone -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $gone) { Fail "couldn't remove $gone, left from an earlier install. Delete it, then try again." }
     if (Test-Path -LiteralPath $dest) {
-      try { Move-Item -LiteralPath $dest -Destination $old } catch {
+      try { Rename-Folder $dest $old } catch {
         Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         Fail "couldn't replace $dest. Is a file in it still open? Close Roost, then try again."
       }
     }
     try {
-      Move-Item -LiteralPath $root -Destination $dest
+      Rename-Folder $root $dest
     } catch {
       if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $dest)) {
-        Move-Item -LiteralPath $old -Destination $dest -ErrorAction SilentlyContinue
+        try { Rename-Folder $old $dest } catch { } # (tried once more below)
       }
       Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
       Fail "couldn't put Roost in $dest."
@@ -372,19 +414,8 @@ function Install-Roost {
 
     # 7. Start it. --startup starts it quietly in the tray; without it Roost opens its Control Center.
     if (-not $NoStart) {
-      $started = $false
-      if ($hasTask) {
-        # Through its task, so it runs as administrator again, as it did before (no UAC prompt: the task was
-        # approved once, when "Control admin apps" was turned on).
-        try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName; $started = $true } catch { }
-      }
-      if (-not $started) {
-        if ($Update) {
-          Start-Process -FilePath $exe -ArgumentList '--startup' -WorkingDirectory $dest
-        } else {
-          Start-Process -FilePath $exe -WorkingDirectory $dest
-        }
-      }
+      Start-Roost $exe ([bool]$Update)
+      $reopen = $false
     }
     Say "Roost $version is installed in $dest."
     Write-Result "installed $version"
@@ -407,6 +438,17 @@ function Install-Roost {
     # The install already running reports for itself.
     if (-not $lockBusy) { Write-Result ('failed: ' + $ex.Message + $where) }
   } finally {
+    # Stopped after Roost had closed: nobody may be at this PC, and without Roost nobody can reach it.
+    if ($reopen) {
+      try {
+        if (-not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath $old)) {
+          Rename-Folder $old $dest
+        }
+        $exe = Join-Path $dest 'roost.exe'
+        $up = @(Get-RoostProcesses $dest | Where-Object { $_.Name -eq 'roost' }).Count -gt 0
+        if (-not $up -and (Test-Path -LiteralPath $exe)) { Start-Roost $exe $true }
+      } catch { }
+    }
     if ($haveLock -and $lock) { try { $lock.ReleaseMutex() } catch { } }
     # The unpacked copy, if the install stopped before it moved in (it is next to the install folder, not in Temp).
     if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }

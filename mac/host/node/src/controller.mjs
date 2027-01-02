@@ -35,6 +35,8 @@ const MAX_GUESTS = 3;
 // link for this long; a restart that didn't take isn't tried again for the same version for half an hour, an update
 // for six hours.
 export const IDLE_BEFORE_AUTO_MS = 2 * 60 * 1000;
+// How long an update started here counts as running, unless its script ends before: a download of some 40 MB, then the swap.
+export const UPDATE_RUNNING_MS = 5 * 60 * 1000;
 const AUTO_RESTART_RETRY_MS = 30 * 60 * 1000;
 const AUTO_UPDATE_RETRY_MS = 6 * 60 * 60 * 1000;
 // How often to ask GitHub for a new version: daily, or every six hours when Perch may update itself.
@@ -404,6 +406,7 @@ export class Controller {
         break;
       }
       case 'lock':
+        if (this.locked && !ev.locked) this.lockDue = false; // somebody is at it
         this.locked = !!ev.locked;
         this.active?.sendStatus();
         break;
@@ -633,6 +636,7 @@ export class Controller {
     const limit = this.auth.guestInfo() ? this.guestLimit ?? old : null;
     this.guestLimit = null;
     if (limit?.window) session.window = limit.window;
+    this.lockDue = false;
     // Hidden before a dropped connection or a reload: still hidden when the viewer is straight back, as they believe it is.
     if (!old && this.now() - this.hideLeftAt > HIDE_KEPT_MS) this.hideNow = null;
     this.hideFailed = false;
@@ -801,6 +805,8 @@ export class Controller {
         this.capture = null;
         this.app.command('capture', { on: false });
         this.app.command('session', { active: false });
+        if (this.lockDue && reason !== 'quit') this.app.command('lock', {});
+        this.lockDue = false;
       } else if (!this.active && this.auth.guestInfo()) { // (without a link they are all on their way out: guestStop)
         this._sendCapture(this.leader); // the next guest's link now sets the bitrate
       }
@@ -819,6 +825,8 @@ export class Controller {
       for (const g of this.guests) Object.assign(g, this.guestLimit, { limited: true });
       this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: false });
       this._sendCapture(this.leader);
+      // (Locked behind the last of them, then: the owner asked for that.)
+      this.lockDue = wasReady && this.store.settings.lockOnDisconnect && reason !== 'quit';
       if (wasReady && reason !== 'signed-in-elsewhere') {
         this.store.activity('session', `${session.label} disconnected (${BYE_TEXT[reason] ?? reason})`);
       }
@@ -935,21 +943,32 @@ export class Controller {
 
   deviceRemove(id) {
     const d = this.store.findDevice(id);
-    const ok = this.store.removeDevice(id);
-    if (ok) {
+    const failed = this._unsaved(() => this.store.removeDevice(id));
+    if (d) {
       this.store.activity('device', `Removed ${d.label}`);
       this._endSessions(s => s.deviceId === id, 'removed');
     }
     this._changed();
-    return ok;
+    if (failed) throw failed;
+    return !!d;
+  }
+
+  // On a full disk what was changed holds from now on all the same (the sessions end), and is written down later; the owner is
+  // told at the end that it couldn't be saved. Returns that error, or null.
+  _unsaved(change) {
+    try { change(); return null; } catch (e) {
+      if (!e?.code) throw e; // not the disk: nothing was changed
+      return e;
+    }
   }
 
   devicesRemoveAll() {
     const n = this.store.devices.length;
-    this.store.removeAllDevices();
+    const failed = this._unsaved(() => this.store.removeAllDevices());
     if (n) this.store.activity('device', `Removed all ${n} devices`);
     this._endSessions(s => s.deviceId !== null, 'removed');
     this._changed();
+    if (failed) throw failed;
   }
 
   // --- sites this Mac accepts sign-ins from ---
@@ -980,17 +999,18 @@ export class Controller {
   siteRemove(origin) {
     const site = this.auth.siteFor(origin);
     if (!site || site.builtIn) throw new Error('That site can’t be removed.');
-    this.store.removeSite(origin);
+    let failed = this._unsaved(() => this.store.removeSite(origin));
     const stillServed = new Set(this.auth.sites().map(x => x.rpId));
     const gone = this.store.devices.filter(d => !stillServed.has(this.auth.deviceRpId(d)));
     for (const d of gone) {
-      this.store.removeDevice(d.id);
+      failed = this._unsaved(() => this.store.removeDevice(d.id));
       this._endSessions(x => x.deviceId === d.id, 'removed');
     }
     if (this.auth.pairing?.site === origin) this.auth.cancelPairing();
     this.store.activity('settings', `Sign-ins are no longer accepted from ${origin}` +
       (gone.length ? ` (${gone.length} device${gone.length === 1 ? '' : 's'} paired there removed)` : ''));
     this._changed();
+    if (failed) throw failed;
     return { removedDevices: gone.length };
   }
 
@@ -1176,10 +1196,11 @@ export class Controller {
 
   async backupRemove() {
     if (this.store.config.backup.record) this.store.activity('settings', 'Backup password removed; backup sign-in is off');
-    this.store.setBackupRecord(null);
+    const failed = this._unsaved(() => this.store.setBackupRecord(null));
     this._endSessions(s => s.route === 'backup', 'removed');
     await this._applyListening();
     this._changed();
+    if (failed) throw failed;
   }
 
   async updateSettings(patch) {
@@ -1223,7 +1244,8 @@ export class Controller {
     }
     if (patch.backupOn === true && !s.config.backup.record) throw new Error('Choose a backup password first.');
     const before = { ...s.settings };
-    const after = s.updateSettings(patch);
+    const failed = this._unsaved(() => s.updateSettings(patch));
+    const after = s.settings;
     if (after.paused !== before.paused) {
       s.activity('settings', after.paused ? 'Paused: nobody can connect' : 'Resumed');
       if (after.paused) this._endSessions(() => true, 'paused');
@@ -1254,6 +1276,7 @@ export class Controller {
         : 'Automatic updates turned off');
     }
     this._changed();
+    if (failed) throw failed;
     return { ...after };
   }
 
@@ -1302,10 +1325,11 @@ export class Controller {
   async _rename(name) {
     const hadBackup = !!this.store.config.backup.record;
     this._endSessions(s => s.route === 'backup', 'removed');
-    this.store.setMacName(name);
+    const failed = this._unsaved(() => this.store.setMacName(name));
     this.store.activity('settings', `Mac renamed to ${name}${hadBackup ? '; the backup password was removed' : ''}`);
     await this._applyListening();
     this._changed();
+    if (failed) throw failed;
     return name;
   }
 
@@ -1366,7 +1390,17 @@ export class Controller {
     if (!this.updater?.installUpdate) throw new Error('This copy of Perch can’t update itself.');
     if (this.config.test) throw new Error('Updates are turned off in test mode.');
     const log = this.log.child('updater');
-    const started = this.updater.installUpdate({ log: m => log.info(m) });
+    // One at a time: Setup, the menu and a viewer can each ask for it, and a second script would close the Perch the first has just opened.
+    const t = this.now();
+    if (this.updateStartedAt != null && t - this.updateStartedAt < UPDATE_RUNNING_MS) {
+      log.info(`updater: an update is already running (started ${Math.round((t - this.updateStartedAt) / 1000)} s ago)`);
+      return { started: true, already: true };
+    }
+    this.updateStartedAt = t;
+    const started = this.updater.installUpdate({ log: m => log.info(m), ended: code => {
+      this.updateStartedAt = null;
+      if (code) log.warn(`updater: the update ended with ${code}; nothing was changed`);
+    } });
     // The install script quits Perch and opens the new one. Should that fail, the new copy is on disk while this one
     // runs on: look a few times over the next minutes, so Setup and the menu bar can offer the restart soon.
     for (const s of [20, 45, 90, 180, 300]) setTimeout(() => this.refreshInstalled().catch(() => {}), s * 1000).unref?.();
@@ -1389,6 +1423,12 @@ export class Controller {
     if (this._busy()) this.lastBusyAt = t;
     else this.workerRelay.keepRooms();
     this.workerRelay.keepPick().catch(() => {});
+    const why = this.store.unsaved;
+    if (why) {
+      if (why !== this.saidUnsaved) this.log.warn(`what changed can't be saved for now: ${why}`);
+      this.store.note();
+    }
+    this.saidUnsaved = why;
     if (this.updater?.checkForUpdate && !this.config.test && this.lastUpdateCheckAt !== null &&
         t - this.lastUpdateCheckAt >= (this.store.settings.autoUpdate ? AUTO_UPDATE_CHECK_EVERY_MS : UPDATE_CHECK_EVERY_MS)) {
       await this.checkForUpdates().catch(() => {});

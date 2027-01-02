@@ -1333,6 +1333,20 @@ test('lock on disconnect and the privacy curtain: the app is told when the owner
   await app.waitForCommand(c => c.c === 'lock', { since });
   const tail = app.commands.slice(since).map(c => c.c);
   assert.ok(tail.lastIndexOf('lock') > tail.lastIndexOf('session'), 'locked after the session ended');
+
+  // With a guest watching it is locked behind the last guest, unless the owner is back by then.
+  const b = Buffer.from(new URL((await app.call('guestStart', 30)).link).hash.replace('#guest=', ''), 'base64url');
+  const g = { guestId: new Uint8Array(b.subarray(0, 16)), guestSecret: new Uint8Array(b.subarray(16, 48)) };
+  const guest = viewer(t, { label: 'Guest' });
+  await guest.open({ route: 'guest', ...g });
+  assert.equal((await guest.signInGuest({ guestSecret: g.guestSecret })).t, 'ready');
+  const owner = await passkey(t, ctx);
+  since = app.commands.length;
+  owner.v.send({ t: 'bye' });
+  await app.waitForCommand(c => c.c === 'session' && c.route === 'guest', { since });
+  assert.equal(app.commands.slice(since).some(c => c.c === 'lock'), false, 'not while the guest watches');
+  guest.send({ t: 'bye' });
+  await app.waitForCommand(c => c.c === 'lock', { since });
 });
 
 test('hide the PC: one button, off until pressed, for this session; back after a drop, undone at the PC', async (t) => {

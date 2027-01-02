@@ -289,6 +289,39 @@ jobs:
           if (Test-Path $result) { throw 'the refused update wrote update-result.txt' }
           $lock.ReleaseMutex()
 
+          # An update that can't put the new version in place (a file is held open) opens the Roost it closed again.
+          $env:ROOST_TEST = '1'
+          Start-Process -FilePath (Join-Path $dir 'roost.exe') -ArgumentList '--startup' -WorkingDirectory $dir
+          Start-Sleep -Seconds 5
+          $before = @(Get-Process -Name roost -ErrorAction SilentlyContinue)
+          if (-not $before.Count) { throw 'Roost did not start' }
+          $held = [IO.File]::Open((Join-Path $dir 'uninstall.ps1'), 'Open', 'Read', 'None')
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Update -Dir $dir
+          $held.Close()
+          $said = (Get-Content $result -Raw).Trim()
+          "with a file held open: $said"
+          if ($said -notmatch '^failed') { throw 'the update was meant to fail' }
+          Start-Sleep -Seconds 3
+          $after = @(Get-Process -Name roost -ErrorAction SilentlyContinue)
+          if (-not $after.Count) { throw 'Roost stayed closed' }
+          if ($after | Where-Object { $before.Id -contains $_.Id }) { throw 'the old Roost was never closed' }
+          $v = (Get-Content (Join-Path $dir 'VERSION') -Raw).Trim()
+          if ($v -ne $older) { throw "the failed update left $v" }
+          if (-not (Test-Path (Join-Path $dir 'roost.exe')) -or (Test-Path ($dir + '.old'))) { throw 'the failed update took Roost apart' }
+          'Roost is whole and runs again after an update that failed'
+          $after | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          # What such a failure left before 0.3.30, half a Roost, is repaired by the next install (the one below).
+          New-Item -ItemType Directory ($dir + '.old') | Out-Null
+          Move-Item (Join-Path $dir 'roost.exe'), (Join-Path $dir 'install.ps1') ($dir + '.old')
+          # (But a folder that only looks like one is left alone.)
+          $other = Join-Path $env:RUNNER_TEMP 'SomebodyElses'
+          New-Item -ItemType Directory (Join-Path $other 'node') | Out-Null
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -NoStart -Dir $other
+          if (-not (Test-Path (Join-Path $other 'node')) -or (Test-Path (Join-Path $other 'roost.exe'))) { throw 'took the folder of something else' }
+          Remove-Item $result, (Join-Path $env:LOCALAPPDATA 'Roost\update-ready.txt') -ErrorAction SilentlyContinue
+          Remove-Item Env:ROOST_TEST
+
           & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Update -NoStart -Dir $dir
           $v = (Get-Content (Join-Path $dir 'VERSION') -Raw).Trim()
           if ($v -ne $latest) { throw "after updating: $v, not $latest" }
@@ -296,6 +329,7 @@ jobs:
           $said = (Get-Content $result -Raw).Trim()
           "update-result.txt: $said"
           if ($said -ne "installed $latest") { throw "update-result.txt says '$said'" }
+          if (Test-Path ($dir + '.old')) { throw 'the old copy was left behind' }
           if (Test-Path ($dir + '.new')) { throw 'the unpacked copy was left behind' }
           'an update during another install stopped; the next one installed'
           exit 0

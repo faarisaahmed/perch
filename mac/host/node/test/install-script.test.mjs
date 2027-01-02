@@ -4,8 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../../../site/install.sh', import.meta.url));
@@ -49,8 +52,73 @@ test("Perch's Update always asks for the latest release, even when Perch was ope
     assert.match(r.text, /doesn't have the files/);
   });
 
+// The whole script, in a folder of its own: a made-up Perch 1 that is running, a release of Perch 2, and stand-ins for the
+// commands that would reach this Mac's own Perch. `faulty`: shell for one of them, put before what it does otherwise.
+async function update(t, faulty = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'perch-install-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const apps = join(dir, 'Apps'), bin = join(dir, 'bin'), said = join(dir, 'said'), running = join(dir, 'running');
+  const app = (where, version) => {
+    mkdirSync(join(where, 'Perch.app/Contents'), { recursive: true });
+    writeFileSync(join(where, 'Perch.app/Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict>
+      <key>CFBundleIdentifier</key><string>io.github.just-rice.perch</string><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`);
+  };
+  app(apps, '1'); app(join(dir, 'new'), '2');
+  execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', join(dir, 'new/Perch.app'), join(dir, 'Perch.zip')]);
+  const zip = readFileSync(join(dir, 'Perch.zip'));
+  writeFileSync(said, ''); writeFileSync(running, '');
+  mkdirSync(bin);
+  const version = `$(/usr/bin/defaults read "$APPS/Perch.app/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo none)`;
+  const commands = {
+    codesign: 'exit 0', sleep: '/bin/sleep 0.01',
+    pgrep: '[ -e "$RUNNING" ]', pkill: 'rm -f "$RUNNING"',
+    osascript: `echo "quit beside $(ls "$APPS" | sed 's/[.][0-9]*$//' | tr '\\n' ' ')" >> "$SAID"; rm -f "$RUNNING"`,
+    open: `echo "open ${version}" >> "$SAID"; touch "$RUNNING"`,
+    ditto: '/usr/bin/ditto "$@"', mv: '/bin/mv "$@"', rm: '/bin/rm "$@"',
+  };
+  for (const [name, body] of Object.entries(commands)) {
+    writeFileSync(join(bin, name), `#!/bin/bash\n${faulty[name] ?? ''}\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  const server = http.createServer((req, res) => {
+    const at = `http://127.0.0.1:${server.address().port}`, files = ['', '-intel'].map(s => `Perch-2.0.0${s}.zip`);
+    if (req.url.endsWith('.zip')) return res.end(zip);
+    if (req.url.endsWith('.sha256')) return res.end(createHash('sha256').update(zip).digest('hex'));
+    res.end(JSON.stringify({ tag_name: 'v2.0.0', assets: files.flatMap(f => [f, `${f}.sha256`]).map(f => ({ browser_download_url: `${at}/${f}` })) }, null, 1));
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const code = await new Promise(resolve => {
+    const p = spawn('/bin/bash', [SCRIPT, '--update', '--dir', apps], { stdio: 'ignore', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, APPS: apps,
+      SAID: said, RUNNING: running, PERCH_RELEASES_API: `http://127.0.0.1:${server.address().port}/releases` } });
+    p.on('close', (c, sig) => resolve(sig ?? c));
+  });
+  return { code, said: readFileSync(said, 'utf8').trim().split('\n').filter(Boolean), left: readdirSync(apps), running: existsSync(running),
+    version: execFileSync('/usr/bin/defaults', ['read', join(apps, 'Perch.app/Contents/Info'), 'CFBundleShortVersionString'], { encoding: 'utf8' }).trim() };
+}
+
+test('an update: the new Perch is beside the old one before that is closed, and nothing else is left', { skip: !onMac && 'macOS only' }, async t => {
+  assert.deepEqual(await update(t), { code: 0, said: ['quit beside Perch.app Perch.app.new ', 'open 2'], left: ['Perch.app'], running: true, version: '2' });
+});
+
+test('an update that fails or is stopped leaves a whole Perch, and it runs', { skip: !onMac && 'macOS only' }, async t => {
+  const old = { left: ['Perch.app'], running: true, version: '1' };
+  // The disk is full: part of it is copied. The old one was never closed.
+  assert.deepEqual(await update(t, { ditto: 'case "${@: -1}" in "$APPS"*) mkdir -p "${@: -1}/Contents"; exit 1;; esac' }), { ...old, code: 1, said: [] });
+  // The new one can't be put in its place.
+  const failed = await update(t, { mv: 'case "$1" in *.new.*) exit 1;; esac' });
+  assert.deepEqual(failed, { ...old, code: 1, said: [failed.said[0], 'open 1'] });
+  // And its own clean-up fails as well (a disk so full that nothing can be removed).
+  const both = await update(t, { mv: 'case "$1" in *.new.*) exit 1;; esac', rm: 'case "$2" in */perch-install.*) /bin/rm "$@"; exit 1;; esac' });
+  assert.deepEqual(both, { ...old, code: both.code, said: [both.said[0], 'open 1'] });
+  // Stopped between the two.
+  const stopped = await update(t, { mv: 'case "$1" in *.new.*) kill -TERM $PPID; exit 1;; esac' });
+  assert.deepEqual(stopped, { ...old, code: stopped.code, said: [stopped.said[0], 'open 1'] });
+  assert.ok([143, 'SIGTERM', 1].includes(stopped.code), `${stopped.code}`);
+});
+
 test('the installer opens Perch without its own settings, so they never reach Perch or its updates', () => {
-  const opens = readFileSync(SCRIPT, 'utf8').split('\n').filter(l => /^\s*[^#]*\bopen "\$DEST"/.test(l));
+  const opens = readFileSync(SCRIPT, 'utf8').split('\n').filter(l => /^\s*[^#]*\bopen "\$app"/.test(l));
   assert.equal(opens.length, 1);
-  assert.match(opens[0], /env -u PERCH_VERSION -u PERCH_RELEASES_API open "\$DEST"/);
+  assert.match(opens[0], /env -u PERCH_VERSION -u PERCH_RELEASES_API open "\$app"/);
 });

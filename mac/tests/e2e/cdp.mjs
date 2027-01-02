@@ -55,6 +55,8 @@ export async function launchChrome({ port = randomPort(), userDataDir, extraArgs
   outliveGuard(proc, userDataDir ? null : dir);
   let stderr = '';
   proc.stderr.on('data', (d) => { stderr += d; if (stderr.length > 20000) stderr = stderr.slice(-10000); });
+  // (Google's updater, which Chrome starts now and then, outlives it with this pipe open, and the tests never ended for it.)
+  proc.once('exit', () => setTimeout(() => proc.stderr.destroy(), 500).unref());
   let version;
   // (Half a minute: on GitHub's fresh Windows machines ten seconds were too few, twice in a row, December 2026.)
   for (const until = Date.now() + 30000; Date.now() < until && proc.exitCode === null;) {

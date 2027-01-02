@@ -201,6 +201,16 @@ export function takeUpdateResult(home, { readFileImpl = readFile, rmImpl = rmSyn
   });
 }
 
+// The script has the new version ready and waits for Roost to close (install.ps1 Write-Ready). True once.
+export const UPDATE_READY_FILE = 'update-ready.txt';
+export function takeUpdateReady(home, { existsImpl = existsSync, rmImpl = rmSync } = {}) {
+  if (!home) return false;
+  const file = path.join(home, UPDATE_READY_FILE);
+  if (!existsImpl(file)) return false;
+  try { rmImpl(file, { force: true }); } catch {}
+  return true;
+}
+
 // --- finishing an update ---
 //
 // An update only takes effect once Roost has restarted. installedVersion looks at the copy on disk, so the host can

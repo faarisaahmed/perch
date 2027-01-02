@@ -180,6 +180,37 @@ test('settings that cannot be read just now are not taken for a first run', { sk
   await free.terminate();
 });
 
+// (A folder nothing can be written to stands for the full disk.)
+test('a full disk: what is noted along the way is kept and written later; only what the owner changes says so', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const home = tmp(), path = join(home, 'config.json');
+  const a = await Store.open({ home, secrets: 'file' });
+  a.addDevice({ id: 'cred1', publicKey: 'pk', counter: 0, label: 'iPad' });
+  chmodSync(home, 0o500);
+  try {
+    a.updateDevice('cred1', { counter: 5 });
+    a.setLimit('passkey', { fails: 2, lockedUntil: 0 });
+    a.activity('sign-in', 'Signed in');
+    assert.match(a.unsaved, /EACCES/);
+    assert.equal(a.findDevice('cred1').counter, 5);
+    assert.throws(() => a.updateSettings({ idleMinutes: 5 }), /EACCES/);
+    assert.throws(() => a.addDevice({ id: 'cred2', publicKey: 'pk', counter: 0, label: 'Phone' }), /EACCES/);
+    await assert.rejects(a.setTotpSecret(new Uint8Array(20)), /EACCES/);
+    assert.deepEqual([a.devices.map(d => d.id), a.totpSecret], [['cred1'], null]);
+    // (Its secret is written in another place, and that can still work.)
+    const write = a.backend.write;
+    a.backend.write = async () => {};
+    await a.setTotpSecret(new Uint8Array(20));
+    a.backend.write = write;
+    assert.deepEqual([a.totpSecret.length, a.config.totp.set], [20, true]);
+    const again = await Store.open({ home, secrets: 'file' }); // (the helper restarted meanwhile)
+    assert.deepEqual([again.hostId, again.findDevice('cred1').counter], [a.hostId, 0]);
+  } finally { chmodSync(home, 0o700); }
+  a.note();
+  assert.equal(a.unsaved, null);
+  const saved = JSON.parse(readFileSync(path, 'utf8'));
+  assert.deepEqual([saved.devices[0].counter, saved.limits.passkey.fails, saved.log.at(-1).text], [5, 2, 'Signed in']);
+});
+
 test('settings that are no longer JSON are kept beside the new ones', async () => {
   const home = tmp(), path = join(home, 'config.json');
   await Store.open({ home, secrets: 'file' });

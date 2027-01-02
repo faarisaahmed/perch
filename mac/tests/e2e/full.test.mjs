@@ -355,7 +355,7 @@ test('a tap on a known computer asks for the passkey at once and connects behind
   assert.match(app.log, /one-tap sign-in: too old/);
   const later = await go();
   assert.equal(later.asks.length, 1, 'from then on once, when connected');
-  assert.match(app.log, /signed in \(passkey\), proven \d+\.\d s after the hi, the code \d+\.\d s later/);
+  assert.match(app.log, /signed in \(passkey\), proven \d+\.\d s after the hi \(passkey asked for (at the tap|once connected), \d+\.\d s with the person\), the code \d+\.\d s later/);
   await page.eval(`localStorage.setItem('perch.macs.v1', JSON.stringify(JSON.parse(localStorage.getItem('perch.macs.v1')).map(m => ({ ...m, late: undefined }))))`);
 });
 

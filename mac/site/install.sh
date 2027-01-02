@@ -87,7 +87,28 @@ say "By installing Perch you agree to its terms of use: https://just-rice.github
 
 # 3. Download and check.
 WORK="$(mktemp -d -t perch-install)"
-trap 'rm -rf "$WORK"' EXIT
+CLOSED=0 # 1: this script has closed Perch and not opened it again
+NEW=""
+WAS="" # the Perch that was running, which can be another than $DEST
+# However this ends (a full disk, a stopped script), a Perch that was running is opened again: nobody may be at this Mac, and
+# without it nobody can reach it.
+finish() {
+  rm -rf "$WORK" || true # (each step on its own: a failing one would end this before Perch is opened)
+  [ -z "$NEW" ] || rm -rf "$NEW" || true
+  if [ "$CLOSED" = 1 ] && [ "$OPEN" = 1 ]; then
+    if [ ! -d "$DEST" ] && [ -d "$DEST.old" ]; then mv "$DEST.old" "$DEST" || true; fi
+    open_perch || true
+  fi
+}
+# Without this installer's own settings: `open` would pass them on to Perch, and to every update it runs.
+open_perch() {
+  local app="$DEST"
+  if [ ! -d "$app" ] && [ -d "$WAS" ]; then app="$WAS"; fi
+  env -u PERCH_VERSION -u PERCH_RELEASES_API open "$app"
+}
+trap finish EXIT
+trap 'exit 143' TERM HUP
+trap 'exit 130' INT
 curl -fL --retry 3 --progress-bar -o "$WORK/Perch.zip" "$ZIP_URL" 2>/dev/null || curl -fsSL --retry 3 -o "$WORK/Perch.zip" "$ZIP_URL" ||
   fail "the download didn't finish. Try again."
 curl -fsSL --retry 3 -o "$WORK/Perch.zip.sha256" "$SUM_URL" || fail "couldn't download the checksum."
@@ -117,6 +138,14 @@ fi
 mkdir -p "$DEST_DIR"
 DEST="$DEST_DIR/Perch.app"
 
+# Copied beside the old one while that still runs: the copying is the part that takes time and can fail, and a Mac whose update
+# was cut short in it was left without Perch (December 2026). What follows is two renames.
+find "$DEST_DIR" -maxdepth 1 -name 'Perch.app.new.*' -cmin +60 -exec rm -rf {} + 2>/dev/null || true # (left by one cut short)
+NEW="$DEST.new.$$"
+ditto "$NEW_APP" "$NEW" || fail "couldn't copy Perch into $DEST_DIR. Is the disk full?"
+# Belt and braces: make sure nothing marked the copy as downloaded.
+xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+
 # -a matters: pgrep and pkill leave out their own ancestors unless asked, and Perch's "Update" runs this script from
 # inside Perch, so without it Perch was never found, never quit, and kept running on files deleted from under it (no
 # picture until it was restarted by hand).
@@ -128,6 +157,9 @@ wait_for_exit() { # seconds
 }
 if perch_running; then
   say "Closing the running Perch…"
+  WAS="$(ps -o comm= -p "$(pgrep -a -x Perch | head -n 1)" 2>/dev/null || true)"
+  WAS="${WAS%/Contents/MacOS/Perch}"
+  CLOSED=1
   # In the background: if macOS stops to ask whether this may control Perch, the steps below carry on regardless.
   osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 &
   if ! wait_for_exit 8; then
@@ -141,18 +173,15 @@ fi
 
 # Replace in place at the same path, so macOS keeps Perch's login item.
 if [ -d "$DEST" ]; then rm -rf "$DEST.old"; mv "$DEST" "$DEST.old"; fi
-if ditto "$NEW_APP" "$DEST"; then
-  rm -rf "$DEST.old"
-else
-  [ -d "$DEST.old" ] && mv "$DEST.old" "$DEST"
-  fail "couldn't copy Perch into $DEST_DIR."
+if ! mv "$NEW" "$DEST"; then
+  if [ -d "$DEST.old" ]; then mv "$DEST.old" "$DEST"; fi
+  fail "couldn't put Perch into $DEST_DIR."
 fi
-# Belt and braces: make sure nothing marked the copy as downloaded.
-xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+rm -rf "$DEST.old"
 
 say "Perch ${TAG#v} is installed in $DEST_DIR."
 if [ "$OPEN" = 1 ]; then
-  # Without this installer's own settings: `open` would pass them on to Perch, and to every update it runs.
-  env -u PERCH_VERSION -u PERCH_RELEASES_API open "$DEST"
+  open_perch || { sleep 2; open_perch; } # (macOS sometimes refuses for a moment after the old one has quit)
+  CLOSED=0
   say "Perch is starting: look for its icon in the menu bar. Setup opens in your browser the first time."
 fi

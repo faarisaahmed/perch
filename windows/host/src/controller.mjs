@@ -451,6 +451,7 @@ export class Controller {
         break;
       }
       case 'lock':
+        if (this.locked && !ev.locked) this.lockDue = false; // somebody is at it
         this.locked = !!ev.locked;
         this.active?.sendStatus();
         break;
@@ -699,6 +700,7 @@ export class Controller {
     const limit = this.auth.guestInfo() ? this.guestLimit ?? old : null;
     this.guestLimit = null;
     if (limit?.window) session.window = limit.window;
+    this.lockDue = false;
     // Hidden before a dropped connection or a reload: still hidden when the viewer is straight back, as they believe it is.
     // (Still hidden at the PC, however long ago that was: hidden on.)
     if (!old && this.staysHidden) this.hideNow = true;
@@ -864,6 +866,8 @@ export class Controller {
         this.capture = null;
         this.app.command('capture', { on: false });
         this.app.command('session', { active: false });
+        if (this.lockDue && reason !== 'quit') this.app.command('lock', {});
+        this.lockDue = false;
       } else if (!this.active && this.auth.guestInfo()) { // (without a link they are all on their way out: guestStop)
         this._sendCapture(this.leader); // the next guest's link now sets the bitrate
       }
@@ -884,6 +888,8 @@ export class Controller {
       this.app.command('session', { active: true, viewer: 'A guest (view only)', route: 'guest', curtain: this.staysHidden, stay: this.staysHidden,
         ...(this.appInfo?.soundTap ? { speakers: this._speakers() } : {}) });
       this._sendCapture(this.leader);
+      // (Locked behind the last of them, then: the owner asked for that.)
+      this.lockDue = wasReady && this.store.settings.lockOnDisconnect && reason !== 'quit';
       if (wasReady && reason !== 'signed-in-elsewhere') {
         this.store.activity('session', `${session.label} disconnected (${BYE_TEXT[reason] ?? reason})`);
       }
@@ -1000,21 +1006,32 @@ export class Controller {
 
   deviceRemove(id) {
     const d = this.store.findDevice(id);
-    const ok = this.store.removeDevice(id);
-    if (ok) {
+    const failed = this._unsaved(() => this.store.removeDevice(id));
+    if (d) {
       this.store.activity('device', `Removed ${d.label}`);
       this._endSessions(s => s.deviceId === id, 'removed');
     }
     this._changed();
-    return ok;
+    if (failed) throw failed;
+    return !!d;
+  }
+
+  // On a full disk what was changed holds from now on all the same (the sessions end), and is written down later; the owner is
+  // told at the end that it couldn't be saved. Returns that error, or null.
+  _unsaved(change) {
+    try { change(); return null; } catch (e) {
+      if (!e?.code) throw e; // not the disk: nothing was changed
+      return e;
+    }
   }
 
   devicesRemoveAll() {
     const n = this.store.devices.length;
-    this.store.removeAllDevices();
+    const failed = this._unsaved(() => this.store.removeAllDevices());
     if (n) this.store.activity('device', `Removed all ${n} devices`);
     this._endSessions(s => s.deviceId !== null, 'removed');
     this._changed();
+    if (failed) throw failed;
   }
 
   // --- sites this PC accepts sign-ins from ---
@@ -1045,17 +1062,18 @@ export class Controller {
   siteRemove(origin) {
     const site = this.auth.siteFor(origin);
     if (!site || site.builtIn) throw new Error('That site can’t be removed.');
-    this.store.removeSite(origin);
+    let failed = this._unsaved(() => this.store.removeSite(origin));
     const stillServed = new Set(this.auth.sites().map(x => x.rpId));
     const gone = this.store.devices.filter(d => !stillServed.has(this.auth.deviceRpId(d)));
     for (const d of gone) {
-      this.store.removeDevice(d.id);
+      failed = this._unsaved(() => this.store.removeDevice(d.id));
       this._endSessions(x => x.deviceId === d.id, 'removed');
     }
     if (this.auth.pairing?.site === origin) this.auth.cancelPairing();
     this.store.activity('settings', `Sign-ins are no longer accepted from ${origin}` +
       (gone.length ? ` (${gone.length} device${gone.length === 1 ? '' : 's'} paired there removed)` : ''));
     this._changed();
+    if (failed) throw failed;
     return { removedDevices: gone.length };
   }
 
@@ -1247,10 +1265,11 @@ export class Controller {
 
   async backupRemove() {
     if (this.store.config.backup.record) this.store.activity('settings', 'Backup password removed; backup sign-in is off');
-    this.store.setBackupRecord(null);
+    const failed = this._unsaved(() => this.store.setBackupRecord(null));
     this._endSessions(s => s.route === 'backup', 'removed');
     await this._applyListening();
     this._changed();
+    if (failed) throw failed;
   }
 
   async updateSettings(patch) {
@@ -1297,7 +1316,8 @@ export class Controller {
     }
     if (patch.backupOn === true && !s.config.backup.record) throw new Error('Choose a backup password first.');
     const before = { ...s.settings };
-    const after = s.updateSettings(patch);
+    const failed = this._unsaved(() => s.updateSettings(patch));
+    const after = s.settings;
     if (after.paused !== before.paused) {
       s.activity('settings', after.paused ? 'Paused: nobody can connect' : 'Resumed');
       if (after.paused) this._endSessions(() => true, 'paused');
@@ -1329,6 +1349,7 @@ export class Controller {
         : 'Automatic updates turned off');
     }
     this._changed();
+    if (failed) throw failed;
     return { ...after };
   }
 
@@ -1407,10 +1428,11 @@ export class Controller {
   async _rename(name) {
     const hadBackup = !!this.store.config.backup.record;
     this._endSessions(s => s.route === 'backup', 'removed');
-    this.store.setMacName(name);
+    const failed = this._unsaved(() => this.store.setMacName(name));
     this.store.activity('settings', `PC renamed to ${name}${hadBackup ? '; the backup password was removed' : ''}`);
     await this._applyListening();
     this._changed();
+    if (failed) throw failed;
     return name;
   }
 
@@ -1475,6 +1497,17 @@ export class Controller {
     }
     this.updateStartedAt = t;
     this.updater.clearUpdateResult?.(this.store.home);
+    this.updater.takeUpdateReady?.(this.store.home); // (one left by an update cut short)
+    // It was closed by force after half a minute, every time: no goodbye to the viewer, and what it held down stayed down.
+    clearInterval(this.readyTimer);
+    this.readyTimer = setInterval(() => {
+      if (this.updateStartedAt !== t || this.now() - t >= UPDATE_RUNNING_MS) return clearInterval(this.readyTimer);
+      if (!this.updater.takeUpdateReady?.(this.store.home)) return;
+      clearInterval(this.readyTimer);
+      log.info('updater: the new version is ready; closing Roost for it');
+      this.onQuit();
+    }, 500);
+    this.readyTimer.unref?.();
     const started = this.updater.installUpdate({ log: m => log.info(m), installDir: this.installDir });
     // The install script quits Roost and opens the new one. Should that fail, the new copy is on disk while this one
     // runs on: look a few times over the next minutes, so the Control Center and the tray can offer the restart soon,
@@ -1517,6 +1550,12 @@ export class Controller {
     if (this._busy()) this.lastBusyAt = t;
     else this.workerRelay.keepRooms();
     this.workerRelay.keepPick().catch(() => {});
+    const why = this.store.unsaved;
+    if (why) {
+      if (why !== this.saidUnsaved) this.log.warn(`what changed can't be saved for now: ${why}`);
+      this.store.note();
+    }
+    this.saidUnsaved = why;
     if (this.updater?.checkForUpdate && !this.config.test && this.lastUpdateCheckAt !== null &&
         t - this.lastUpdateCheckAt >= (this.store.settings.autoUpdate ? AUTO_UPDATE_CHECK_EVERY_MS : UPDATE_CHECK_EVERY_MS)) {
       await this.checkForUpdates().catch(() => {});

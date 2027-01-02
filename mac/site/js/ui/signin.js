@@ -7,7 +7,7 @@
 // `ui` provides the screens (ui/screens.js): askPasskey, askCreate, askCode and stage. Every wait on the person goes
 // through conn.guard(), so if the Mac gives up meanwhile (2-minute limit, a bye) the flow stops at once.
 import { PerchError } from './connection.js';
-import { getAssertion, createPasskey, webauthnErrorKind } from './passkey.js';
+import { getAssertion, createPasskey, takeAsking, webauthnErrorKind } from './passkey.js';
 import { deniedMessage } from './messages.js';
 import { bindProof } from '../shared/bind.js';
 import { toB64url, fromB64url, concat } from '../shared/bytes.js';
@@ -41,12 +41,12 @@ export async function signIn(conn, ctx, ui) {
     if (ctx.quick && conn.caps?.includes('quick') && conn.pin) {
       // One-tap: the passkey was already used before connecting, over this connection's own certificate.
       const response = ctx.quick.response ?? await askedAlready(conn, ctx, ui);
-      if (response) conn.send(ctx.withView({ t: 'assert', response, quick: ctx.quick.proof }));
-      else conn.send(ctx.withView({ t: 'assert', response: (await passkeyStep(conn, { ...ctx, alwaysTap: true }, ui, hi)).json }));
+      if (response) conn.send(ctx.withView({ t: 'assert', response, quick: ctx.quick.proof, asked: takeAsking() }));
+      else conn.send(ctx.withView({ t: 'assert', response: (await passkeyStep(conn, { ...ctx, alwaysTap: true }, ui, hi)).json, asked: takeAsking() }));
     } else {
       ctx.quick?.stop?.(); // (one request at a time)
       const cred = await passkeyStep(conn, ctx, ui, hi);
-      conn.send(ctx.withView({ t: 'assert', response: cred.json }));
+      conn.send(ctx.withView({ t: 'assert', response: cred.json, asked: takeAsking() }));
     }
   } else if (ctx.route === 'backup') {
     await backupSteps(conn, ctx, ui);

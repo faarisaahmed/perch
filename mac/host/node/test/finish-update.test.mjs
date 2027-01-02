@@ -2,7 +2,7 @@
 // that are gone, and can't show the screen), automatic updates, and keeping a Mac's own relay as a sign-in site.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store.mjs';
@@ -37,7 +37,7 @@ async function rig({ autoUpdate = false } = {}) {
       latest.checks++;
       return latest.offline ? { answered: false, update: null } : { answered: true, update: latest.release };
     },
-    installUpdate: () => { installs.push(t); return { started: true }; },
+    installUpdate: (o) => { installs.push(t); installs.ended = o?.ended; return { started: true }; },
   };
   const rendezvous = { connectedCount: 1, status: () => [] };
   const c = new Controller({ config, store, auth, rendezvous, app: { command: (name) => commands.push(name) }, updater, now });
@@ -56,6 +56,22 @@ test('the app bundle is found only when running from inside one', () => {
   assert.equal(appBundleOf('/Users/x/Applications/Perch.app/Contents/Helpers/node'), '/Users/x/Applications/Perch.app');
   assert.equal(appBundleOf('/opt/homebrew/bin/node'), null);
   assert.equal(appBundleOf('Perch.app/Contents/Helpers/node'), null, 'relative paths are not trusted');
+});
+
+test('one update at a time, until its script has ended or has had its time', async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.c.installUpdate()).already, undefined);
+    r.advance(20_000);
+    assert.equal((await r.c.installUpdate()).already, true);
+    assert.equal(r.installs.length, 1);
+    r.installs.ended(1); // (no network: again at once)
+    await r.c.installUpdate();
+    assert.equal(r.installs.length, 2);
+    r.advance(5 * 60_000 + 1);
+    await r.c.installUpdate();
+    assert.equal(r.installs.length, 3);
+  } finally { r.done(); }
 });
 
 test('a check that finds nothing newer makes the menu bar say Perch is up to date', async () => {
@@ -276,4 +292,33 @@ test('a newer copy already on disk: the viewer is offered a restart, but only in
   assert.deepEqual(s.commands, []);
   r.done();
   s.done();
+});
+
+test('a full disk: a removed device and a pause end the sessions all the same, and are written down later', async () => {
+  const r = await rig();
+  const ended = [];
+  const session = (deviceId) => ({ deviceId, label: deviceId, end(reason) { ended.push([deviceId, reason]); r.c.sessions.delete(this); } });
+  const full = Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  let fails = true;
+  const save = r.store.save;
+  // (As save() does when the file can't be written.)
+  r.store.save = function () { if (fails) { this.unsaved = full.message; throw full; } save.call(this); };
+  try {
+    fails = false;
+    for (const id of ['lost', 'mine']) r.store.addDevice({ id, publicKey: 'pk', counter: 0, label: id });
+    fails = true;
+    for (const id of ['lost', 'mine']) r.c.sessions.add(session(id));
+    assert.throws(() => r.c.deviceRemove('lost'), /ENOSPC/);
+    assert.deepEqual(ended, [['lost', 'removed']]);
+    await assert.rejects(r.c.updateSettings({ paused: true }), /ENOSPC/);
+    assert.deepEqual(ended.at(-1), ['mine', 'paused']);
+    r.c.sessions.add({ ...session('spare'), route: 'backup' });
+    await assert.rejects(r.c.backupRemove(), /ENOSPC/);
+    assert.deepEqual(ended.at(-1), ['spare', 'removed']);
+    await assert.rejects(r.c.updateSettings({ nonsense: 1 }), /no setting/);
+    fails = false;
+    await r.c.tick();
+    const saved = JSON.parse(readFileSync(r.store.path, 'utf8'));
+    assert.deepEqual([saved.devices.map(d => d.id), saved.settings.paused], [['mine'], true]);
+  } finally { r.done(); }
 });
