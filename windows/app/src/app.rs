@@ -326,6 +326,7 @@ impl App {
             }
             if last_outputs.elapsed() >= Duration::from_secs(5) && !self.o.synthetic {
                 last_outputs = Instant::now();
+                sys::speakers_recover();
                 if sys::audio_outputs_changed() { self.send_audio_outputs(); }
             }
         }

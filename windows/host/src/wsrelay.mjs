@@ -607,6 +607,9 @@ export class WsMediaSender {
     this.onKeyframe();
   }
 
+  // The pictures are on their way for longer than they should be: nothing large next to them now (Session.clipOut).
+  get late() { return this._behindMs(this.now()) > 60; }
+
   // How much may wait to be sent before frames are dropped: about half a second of the target bitrate.
   get _maxQueued() { return Math.max(256 * 1024, this.bitrate.target * 1000 / 8 / 2); }
 

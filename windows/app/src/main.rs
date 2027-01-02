@@ -16,6 +16,7 @@ mod icon;
 mod ipc;
 mod jsonv;
 mod keymap;
+mod levels;
 mod media;
 mod mic;
 mod options;

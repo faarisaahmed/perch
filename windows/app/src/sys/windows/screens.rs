@@ -3,6 +3,7 @@
 //! per-monitor DPI aware), matching what Desktop Duplication captures.
 use crate::planner::Rect;
 use crate::system::{DisplayInfo, WindowInfo};
+use std::time::{Duration, Instant};
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
@@ -192,7 +193,8 @@ pub fn raise_window(id: u32) -> bool {
     let h = hwnd(id);
     unsafe {
         if !IsWindow(Some(h)).as_bool() { return false; }
-        if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
+        // (Only once it is back can it be found, to be shown.)
+        if IsIconic(h).as_bool() { let _ = ShowWindowAsync(h, SW_RESTORE); answers(|| describe(h, 0).is_some()); }
         keybd_event(VK_MENU.0 as u8, 0, Default::default(), 0);
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
         SetForegroundWindow(h).as_bool()
@@ -204,15 +206,115 @@ pub fn fit_window(id: u32, aspect: f64) -> Result<(), String> {
     let h = hwnd(id);
     let w = find_window(id).ok_or("That window is no longer on screen.")?;
     let area = work_area_at(w.rect.mid()).ok_or("no display")?;
-    let target = crate::system::fit_rect(w.rect, aspect, area);
+    reshape(h, crate::system::fit_rect(w.rect, aspect, area))
+}
+
+/// Waits until another program's window has done what it was asked, but not for long: false if it hasn't.
+fn answers(done: impl Fn() -> bool) -> bool {
+    let t = Instant::now();
+    while !done() {
+        if t.elapsed() > Duration::from_millis(400) { return false; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// A window's visible frame, and how far its invisible borders go beyond it: left, top, right, bottom.
+fn borders(h: HWND) -> Option<(Rect, [f64; 4])> {
+    let (mut outer, f) = (RECT::default(), window_rect(h)?);
+    unsafe { GetWindowRect(h, &mut outer).ok()?; }
+    Some((f, [f.x - outer.left as f64, f.y - outer.top as f64, outer.right as f64 - (f.x + f.w), outer.bottom as f64 - (f.y + f.h)]))
+}
+
+/// Puts a window's visible frame at `target`. Never waits long for its program: one that hangs held up everything here,
+/// keyframes and the end of the session too, for as long as it did.
+fn reshape(h: HWND, target: Rect) -> Result<(), String> {
     unsafe {
-        if IsZoomed(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
-        // The frame bounds exclude the invisible borders; SetWindowPos includes them, so add the difference.
-        let mut outer = RECT::default();
-        let _ = GetWindowRect(h, &mut outer);
-        let (dl, dt) = (w.rect.x - outer.left as f64, w.rect.y - outer.top as f64);
-        let (dr, db) = (outer.right as f64 - (w.rect.x + w.rect.w), outer.bottom as f64 - (w.rect.y + w.rect.h));
+        if IsZoomed(h).as_bool() {
+            let _ = ShowWindowAsync(h, SW_RESTORE);
+            // (Windows may say so a moment before both of its outlines are the new ones.)
+            let _ = answers(|| !IsZoomed(h).as_bool() && borders(h).is_some_and(|(_, b)| b.iter().all(|b| (-1.0..40.0).contains(b))));
+            if IsZoomed(h).as_bool() { return Err("That window doesn't answer.".into()); }
+        }
+        // The frame bounds exclude the invisible borders; SetWindowPos includes them, so add the difference. (Both as it is
+        // now: a maximised window's frame against the borders it had once restored made it 122x32 and not 640x480.)
+        let (_, [dl, dt, dr, db]) = borders(h).ok_or("no frame")?;
         SetWindowPos(h, None, (target.x - dl) as i32, (target.y - dt) as i32, (target.w + dl + dr) as i32, (target.h + dt + db) as i32,
-            SWP_NOZORDER | SWP_NOACTIVATE).map_err(|e| e.to_string())
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
+
+    /// A window of an ordinary program, in a thread of its own; while `hangs` is set that thread doesn't answer.
+    fn a_window(style: WINDOW_STYLE) -> (HWND, Arc<AtomicBool>, Arc<AtomicBool>) {
+        let (tx, rx) = mpsc::channel();
+        let (hangs, end) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (hang, over) = (hangs.clone(), end.clone());
+        std::thread::spawn(move || unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), windows::core::w!("STATIC"), windows::core::w!("test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE | style,
+                120, 90, 500, 400, None, None, None, None).unwrap();
+            tx.send(h.0 as isize).unwrap();
+            while !over.load(Ordering::Relaxed) {
+                let mut m = MSG::default();
+                while !hang.load(Ordering::Relaxed) && PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&m); }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = DestroyWindow(h);
+        });
+        let h = HWND(rx.recv().unwrap() as *mut _);
+        std::thread::sleep(Duration::from_millis(400));
+        (h, hangs, end)
+    }
+
+    #[test]
+    fn a_window_gets_its_new_shape_maximised_or_not_and_one_that_hangs_is_not_waited_for() {
+        if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
+        let target = Rect::new(60.0, 40.0, 640.0, 480.0);
+        for (style, hang) in [(WINDOW_STYLE(0), true), (WS_MAXIMIZE, true), (WS_MAXIMIZE, false), (WS_MAXIMIZE, false)] {
+            let (h, hangs, end) = a_window(style);
+            let was = window_rect(h).unwrap();
+            assert_eq!(unsafe { IsZoomed(h).as_bool() }, style == WS_MAXIMIZE);
+            hangs.store(hang, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+            let t = Instant::now();
+            let done = reshape(h, target);
+            let took = t.elapsed();
+            assert!(done.is_ok() || hang, "{done:?}");
+            hangs.store(false, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(600));
+            if hang { reshape(h, target).unwrap(); std::thread::sleep(Duration::from_millis(600)); }
+            let now = window_rect(h).unwrap();
+            end.store(true, Ordering::Relaxed);
+            println!("0 moves: a window {was:?} to {now:?}; that took {took:?}, hanging: {hang}");
+            assert!(took < Duration::from_millis(700), "{took:?}");
+            for (a, b) in [(now.x, target.x), (now.y, target.y), (now.w, target.w), (now.h, target.h)] { assert!((a - b).abs() <= 2.0, "{now:?}"); }
+        }
+    }
+
+    /// Chosen from the list after it was minimised: it is there, to be shown, when raise_window is through.
+    #[test]
+    fn a_minimised_window_is_back_once_it_is_raised() {
+        if std::env::var_os("CI").is_none() { return; }
+        let _turn = super::super::the_screen();
+        let (h, hangs, end) = a_window(WINDOW_STYLE(0));
+        for hang in [false, true] {
+            unsafe { let _ = ShowWindow(h, SW_MINIMIZE); }
+            assert!(unsafe { IsIconic(h).as_bool() } && describe(h, 0).is_none());
+            hangs.store(hang, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(50));
+            let t = Instant::now();
+            raise_window(h.0 as usize as u32);
+            let (took, there) = (t.elapsed(), describe(h, 0).is_some());
+            println!("0 moves: a minimised window raised in {took:?}, there: {there}, hanging: {hang}");
+            assert!(hang || there);
+            assert!(took < Duration::from_millis(700), "{took:?}");
+        }
+        hangs.store(false, Ordering::Relaxed);
+        end.store(true, Ordering::Relaxed);
     }
 }

@@ -766,7 +766,26 @@ test('clipboard images both ways in pieces, and what is copied on the Mac comes 
   assert.equal(m.text, 'copied on the Mac');
   assert.equal(m.img.id, got[0].id);
   assert.equal(got.map(p => p.data).join(''), png);
-  assert.equal(got.length, parts.length);
+  assert.ok(got.length > parts.length && got.every((p, i) => p.i === i && p.n === got.length), `${got.length} small pieces, in order`);
+  // The viewer's own Copy while one is on its way: the text at once, and the picture still comes, whole.
+  const two = async () => { const all = []; let m; while (!(m = await v.next(['clip-part', 'clip'])).auto) all.push(m); return [all, m]; };
+  await sleep(350);
+  app.event({ e: 'clipboard-changed' });
+  await v.next(['clip-part']);
+  v.send({ t: 'clip-get' });
+  const [all, last] = await two();
+  const asked = all.findIndex(m => m.t === 'clip');
+  assert.ok(asked >= 0 && asked < all.length - 1, 'the text in between');
+  assert.equal(all.filter(m => m.t === 'clip-part').length, got.length - 1, 'and every other piece');
+  assert.equal(last.img.id, all.at(-1).id);
+  // Sharing turned off meanwhile: the rest stays here.
+  app.event({ e: 'clipboard-changed' });
+  await v.next(['clip-part']);
+  v.send({ t: 'clip-sync', on: false });
+  await sleep(300);
+  let more = 0;
+  while (await v.next(['clip'], 700).then(() => true, () => false)) more++;
+  assert.equal(more, 0);
 });
 
 test('after a click, the viewer hears whether the Mac now waits for typing', async (t) => {
@@ -1997,12 +2016,14 @@ test('a new path, or back in sight after a rest: the speed and the size are foun
 test('a relay path renewed again and again starts as fast as the first time', async () => {
   const { BitrateController } = await import('../src/media.mjs'), { QUALITY } = await import('../../../site/js/shared/proto.js');
   let now = 0;
-  const s = Object.assign(Object.create(Session.prototype), { state: 'ready', pathless: true, renewN: 1, _pathBack() {},
+  let again = 0;
+  const s = Object.assign(Object.create(Session.prototype), { state: 'ready', pathless: true, renewN: 1, _pathBack() {}, clipOut: { again() { again++; } },
     _startMedia() { s.media = { bitrate: new BitrateController({ preset: QUALITY.balanced, now: () => now, startAt: 3000 }), get known() { return this.bitrate.known; } }; } });
   s._startMedia();
   const first = s.media.bitrate.target, starts = [];
   s.media.bitrate._set(QUALITY.balanced.kbps * 0.9);
   for (let i = 0; i < 12; i++) { now += 15000; s.pathless = true; await s._onControlOpen(); starts.push(s.media.bitrate.target); }
+  assert.equal(again, 12, 'a copied picture on its way starts again each time');
   assert.ok(Math.min(...starts) >= starts[0], `${first}: ${starts}`);
   const after = async (known, lastDecrease = known.cut ?? 0) => { s.media = { known: { room: 0, byMemory: false, cut: 0, ...known }, bitrate: { lastDecrease } }; s.pathless = true; await s._onControlOpen(); return s.media.bitrate.target; };
   assert.ok(await after({ room: 1000, target: 900, cut: 5 }) <= 1000, 'ran out: as it is, lower than before');
