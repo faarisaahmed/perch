@@ -511,7 +511,7 @@ export class Controller {
   }
 
   createSession(hello) {
-    const peer = new HostPeer({ iceServers: this.stun.iceServers(), onOffer: sdp => this.stun.offered(sdp), iceLoopback: this.config.iceLoopback,
+    const peer = new HostPeer({ iceServers: this.stun.iceServers(), stunWaitMs: this.stun.waitMs, onOffer: sdp => this.stun.offered(sdp), iceLoopback: this.config.iceLoopback,
       dtlsKeys: this.store.dtlsKeys, log: this.log.child('rtc'), netem: this.config.netem });
     const session = new Session({
       sid: hello.sid, route: hello.route, label: hello.label, peer, auth: this.auth, store: this.store, hub: this,

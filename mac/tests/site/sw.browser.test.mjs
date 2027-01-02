@@ -69,6 +69,58 @@ test('later visits come from the copy; a new version of the website is used at o
   assert.deepEqual(page.problems(), []);
 });
 
+// GitHub Pages: a browser may keep each file for ten minutes, counted from when its CDN fetched it. Here the page and app.js have just
+// run out and the rest hasn't.
+test('minutes after a visit, a new version starts whole, though the browser may still keep old files of it', async () => {
+  const page = await openPage(stack, 'about:blank', { name: 'sw-aged' });
+  stack.server.how.cached = p => (p === '/connect.html' || p === '/js/ui/app.js' ? 599 : 1);
+  try {
+    await page.eval(`caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k))))`).catch(() => {});
+    await visit(page);
+    appendFileSync(path.join(site, 'js/ui/messages.js'), '\nexport const ALSO = 3;\n');
+    const app = path.join(site, 'js/ui/app.js'), was = readFileSync(app, 'utf8');
+    assert.equal(was.split('import { failureMessage, ').length, 2);
+    writeFileSync(app, was.replace('import { failureMessage, ', 'import { ALSO, failureMessage, '));
+    const b = build(site);
+    writeFileSync(path.join(site, 'connect.html'), withStamp(readFileSync(path.join(site, 'connect.html'), 'utf8'), b.version));
+    writeFileSync(path.join(site, 'sw.js'), serviceWorker({ mac: b }));
+    await sleep(1200); // (the two have run out)
+    await visit(page);
+    assert.equal(await page.eval(`import('./js/ui/messages.js').then(m => String(m.ALSO))`), '3');
+    assert.deepEqual(page.problems(), []);
+  } finally { stack.server.how.cached = null; }
+});
+
+test('the home-screen app starts at the connect page without asking the website for its first page; offline, "Try again" keeps the link', async () => {
+  const page = await openPage(stack, 'about:blank', { name: 'sw-home' });
+  await visit(page);
+  assert.ok(await copyOf(page, build(site)));
+  await page.eval(`localStorage.setItem('perch.platform.v1', 'mac')`);
+  const from = stack.server.requests.length;
+  await page.goto(`${stack.base}app.html`);
+  await page.waitFor(`location.pathname.endsWith('/connect.html')`, { what: 'the connect page' });
+  const asked = stack.server.requests.slice(from);
+  assert.deepEqual(asked.filter(r => /app\.html|\/js\/app\.js/.test(r)), []);
+  stack.server.how.down = true;
+  try {
+    await page.goto('about:blank');
+    await page.goto(`${stack.base}connect.html?sw=1${local()}#kept=1`);
+    await page.waitFor(`document.title.includes('offline')`, { what: 'the offline note' });
+  } finally { stack.server.how.down = false; }
+  await page.eval(`document.querySelector('a').click()`);
+  await page.waitFor(`!document.title.includes('offline') && !!document.getElementById('s-home')`, { what: 'the page again' });
+  assert.equal(await page.eval(`performance.getEntriesByType('navigation')[0].name.split('#')[1]`), 'kept=1');
+  // A copy the browser may still keep opens without a network, as on a phone that has just woken.
+  stack.server.how.cached = () => 1;
+  try {
+    await visit(page);
+    stack.server.how.down = true;
+    await page.goto('about:blank');
+    await page.goto(`${stack.base}connect.html?sw=1${local()}`);
+    await page.waitFor(HOME, { what: 'the home screen, without a network' });
+  } finally { stack.server.how.down = false; stack.server.how.cached = null; }
+});
+
 // A tab left open on the sign-in screens while the website changes (js/ui/fresh.js); ?fresh=0: at every look.
 test('a page left open on a sign-in screen takes up a new version, on the same screen, but not under a half-typed password', async () => {
   const page = await openPage(stack, null, { name: 'fresh' });

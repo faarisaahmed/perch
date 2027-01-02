@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
 import { RTCSctpTransport, RtcpPayloadSpecificFeedback, PictureLossIndication, ReceiverEstimatedMaxBitrate } from 'werift';
 import { HostPeer, retrySooner, deliverAll, joinInAnyOrder, finishWithNext, goOnceChosen, fixFeedbackRouting, peerConfig, applyWeriftPatches, VIDEO_FMTP, VIDEO_FMTP_HIGH, VIDEO_FMTP_HIGH_PLAIN, profileOf } from '../src/rtc.mjs';
+import { StunAddress } from '../src/stun.mjs';
 import { connect, waitConnected } from './rtc-helpers.mjs';
 import { parseNetem } from '../src/netem.mjs';
 import { ICE_SERVERS } from '../../site/js/shared/proto.js';
@@ -603,4 +604,58 @@ test('a picture-loss request reaches the video sender it names, even when the br
   } finally {
     peer.close();
   }
+});
+
+// A STUN server of our own: it answers what it is asked with 203.0.113.5, unless it is mute.
+async function stunServer() {
+  const s = dgram.createSocket('udp4'), srv = { asked: 0, mute: false, close: () => s.close() };
+  s.on('message', (m, r) => {
+    srv.asked++;
+    if (srv.mute) return;
+    const b = Buffer.alloc(32);
+    b.writeUInt16BE(0x0101, 0); b.writeUInt16BE(12, 2); m.copy(b, 4, 4, 20);
+    b.writeUInt16BE(0x0020, 20); b.writeUInt16BE(8, 22); b[25] = 1; b.writeUInt16BE(r.port ^ 0x2112, 26);
+    [203, 0, 113, 5].forEach((x, i) => { b[28 + i] = x ^ [0x21, 0x12, 0xa4, 0x42][i]; });
+    s.send(b, r.port, r.address);
+  });
+  await new Promise(r => s.bind(0, '127.0.0.1', r));
+  srv.servers = [{ urls: `stun:127.0.0.1:${s.address().port}` }];
+  return srv;
+}
+
+test('a new path: its offer names the public address too, asked for again, in the new round', async t => {
+  const srv = await stunServer();
+  const host = new HostPeer({ iceServers: srv.servers });
+  t.after(async () => { await host.close(); srv.close(); });
+  const named = sdp => [...new Set(sdp.match(/203\.0\.113\.5 \d+ typ srflx[^\r\n]*/g))];
+  const first = await host.createOffer(), asked = srv.asked;
+  assert.ok(named(first).length >= 1);
+  for (let i = 1; i <= 2; i++) {
+    const sdp = await host.renewOffer(), ufrag = /a=ice-ufrag:(\S+)/.exec(sdp)[1];
+    assert.equal(named(sdp).length, named(first).length, sdp);
+    assert.ok(srv.asked > asked, 'asked again: it may be another by now');
+    for (const l of lines(sdp, /typ srflx/)) if (/ ufrag /.test(l)) assert.ok(l.includes(` ufrag ${ufrag}`), l);
+  }
+  // A server gone mute holds the offer up for a moment only: the viewer is waiting.
+  srv.mute = true;
+  const t0 = performance.now(), sdp = await host.renewOffer(), took = performance.now() - t0;
+  assert.equal(named(sdp).length, 0);
+  assert.ok(lines(sdp, /typ host/).length > 0 && took < 1500, `${Math.round(took)} ms`);
+});
+
+test('a STUN server that says nothing holds up one offer, not all of them', async t => {
+  const srv = await stunServer();
+  t.after(() => srv.close());
+  srv.mute = true;
+  const stun = new StunAddress({ iceServers: srv.servers });
+  const offer = async () => {
+    const t0 = performance.now(), host = new HostPeer({ iceServers: stun.iceServers(), stunWaitMs: stun.waitMs, onOffer: sdp => stun.offered(sdp) });
+    await host.createOffer(); await host.close();
+    return performance.now() - t0;
+  };
+  assert.ok(await offer() > 2500);
+  for (let i = 0; i < 2; i++) { const ms = await offer(); assert.ok(ms < 1500, `${Math.round(ms)} ms`); }
+  srv.mute = false;
+  await offer();
+  assert.equal(stun.waitMs, 3000, 'it answers again: waited for as before');
 });

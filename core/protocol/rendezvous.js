@@ -86,6 +86,7 @@ export function brokerLogin(url) {
 
 const WAKE_CHECK_MS = 5000;
 const WAKE_GAP_MS = 20000;
+const EAGER_RETRY_MS = 1000; // (every 400 ms, Chrome held new connections back after a dozen refused ones, for seconds)
 
 // --- the multi-broker client ---
 
@@ -117,7 +118,9 @@ export class Rendezvous {
 
   // Resolves once at least one broker is connected; keeps (re)connecting to the rest in the background. Started
   // already (connections made ahead of a sign-in, ui/warm.js): resolves as soon as one is connected.
-  start(timeoutMs = 10000) {
+  // Fails once every broker has failed, but not within `patienceMs`: a phone's network may only be coming up (just woken, out of a
+  // lift), and every connection is refused at once until it has. They are tried again sooner for that long.
+  start(timeoutMs = 10000, { patienceMs = 0 } = {}) {
     if (this.started) {
       if (this.connectedCount) return Promise.resolve();
       return new Promise((resolve, reject) => {
@@ -127,6 +130,7 @@ export class Rendezvous {
       });
     }
     this.started = true;
+    this.eagerUntil = this.now() + patienceMs;
     this._watchForSleep();
     return new Promise((resolve, reject) => {
       let failures = 0;
@@ -136,11 +140,15 @@ export class Rendezvous {
       for (const url of this.brokers) {
         this.clients.set(url, { client: null, retry: 0, timer: null });
         this._dial(url, () => {
-          if (++failures === this.brokers.length && this.connectedCount === 0) {
+          if (++failures !== this.brokers.length) return;
+          const giveUp = () => {
+            if (this.connectedCount) return;
             clearTimeout(timer);
             this.waiters.delete(done);
             reject(new Error('could not reach any rendezvous server'));
-          }
+          };
+          const left = this.eagerUntil - this.now();
+          if (left > 0) setTimeout(giveUp, left); else giveUp();
         });
       }
     });
@@ -309,7 +317,8 @@ export class Rendezvous {
     const slot = this.clients.get(url);
     if (this.closed || !slot) return;
     clearTimeout(slot.timer);
-    const delay = Math.min(30000, 1000 * 2 ** slot.retry++) * (0.75 + Math.random() / 2);
+    const eager = this.now() < this.eagerUntil && !this.connectedCount;
+    const delay = eager ? EAGER_RETRY_MS : Math.min(30000, 1000 * 2 ** slot.retry++) * (0.75 + Math.random() / 2);
     slot.timer = setTimeout(() => this._dial(url), delay);
     slot.timer.unref?.();
   }

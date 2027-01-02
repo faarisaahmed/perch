@@ -43,6 +43,7 @@ const RENEW_GATHER_MS = 1000;
 const SAID_AGAIN = new Set(['away', 'view', 'quality', 'display', 'window', 'levels', 'hide', 'clip-sync', 'mic']); // (_noteSaid)
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
 const HELLO_AGAIN_MS = 3000;
+const NETWORK_PATIENCE_MS = 4000;      // no service reached at all: the phone's network may only be coming up
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
 // ...but no sooner than this when no public address has turned up and the Mac has a Worker relay to fall back on. Where
 // STUN gets through it answers in 15–55 ms; where a network blocks it (school and office networks) the browser keeps
@@ -219,7 +220,7 @@ export class Connection {
     this.rdv = this.rendezvous ?? new Rendezvous({ brokers: this.brokers, log: this.log });
     this.rendezvous = null;
     try {
-      await this.rdv.start(10000);
+      await this.rdv.start(10000, { patienceMs: NETWORK_PATIENCE_MS });
     } catch {
       throw this._fail(new PerchError('brokers'));
     }

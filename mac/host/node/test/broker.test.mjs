@@ -117,3 +117,25 @@ test('start() again before any broker is in waits for the first, and still fails
   await assert.rejects(none.start(200), /could not reach/);
   none.close();
 });
+
+test('no service to be reached: given up at once, or after the patience asked for; a network that comes up within it is used soon', async () => {
+  let up = false;
+  class WS {
+    constructor() { this.readyState = 0; setTimeout(() => { if (up) { this.readyState = 1; this.onopen?.(); } else { this.readyState = 3; this.onerror?.(); this.onclose?.(); } }, 5); }
+    send(b) { if (b[0] >> 4 === 1) setTimeout(() => this.onmessage?.({ data: Uint8Array.of(32, 2, 0, 0).buffer }), 5); }
+    close() { this.readyState = 3; }
+  }
+  const run = async opts => {
+    const r = new Rendezvous({ brokers: ['wss://a.test/1', 'wss://b.test/2'], WebSocketImpl: WS }), t0 = performance.now();
+    const ok = await r.start(10000, opts).then(() => true, () => false);
+    r.close();
+    return [ok, performance.now() - t0];
+  };
+  const [no, soon] = await run();
+  assert.ok(!no && soon < 500, `${no} ${soon}`);
+  const [still, later] = await run({ patienceMs: 1000 });
+  assert.ok(!still && later >= 950 && later < 2000, `${still} ${later}`);
+  setTimeout(() => { up = true; }, 600);
+  const [ok, ms] = await run({ patienceMs: 4000 });
+  assert.ok(ok && ms < 1700, `${ok} ${ms}`);
+});

@@ -19,8 +19,11 @@ const TYPES = {
 // site: another copy of the website to serve instead (tests/site/sw.browser.test.mjs changes one, as a new version would).
 export function serveSite({ port = 0, site = SITE } = {}) {
   const requests = [];
+  // For a test: cached(path) -> how old a file may say it is, of the 600 s a browser may keep it (as GitHub Pages' files do); down: no answer.
+  const how = { cached: null, down: false };
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
+    if (how.down) { req.socket.destroy(); return; }
     requests.push(`${req.method} ${url.pathname}`);
     let root = site;
     let p = decodeURIComponent(url.pathname);
@@ -32,7 +35,7 @@ export function serveSite({ port = 0, site = SITE } = {}) {
       const data = await readFile(file);
       res.writeHead(200, {
         'content-type': TYPES[path.extname(file)] || 'application/octet-stream',
-        'cache-control': 'no-store',
+        ...(how.cached ? { 'cache-control': 'max-age=600', age: String(how.cached(url.pathname)) } : { 'cache-control': 'no-store' }),
         'access-control-allow-origin': '*',
       });
       res.end(data);
@@ -42,7 +45,7 @@ export function serveSite({ port = 0, site = SITE } = {}) {
   });
   return new Promise(resolve => srv.listen(port, '127.0.0.1', () => resolve({
     port: srv.address().port,
-    requests,
+    requests, how,
     close: () => new Promise(r => { srv.closeAllConnections?.(); srv.close(() => r()); }),
   })));
 }

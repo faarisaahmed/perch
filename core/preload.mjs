@@ -61,7 +61,8 @@ export function pageFiles(site) {
   const html = readFileSync(join(site, 'connect.html'), 'utf8');
   const tags = [...html.matchAll(/<(?:link|script)\b[^>]*?\b(?:href|src)="([^"#:]+)"/g)].map(m => m[1]);
   const later = LATER.filter(f => existsSync(join(site, f))).flatMap(f => moduleGraph(site, f));
-  return [...new Set(['connect.html', ...tags, ...moduleGraph(site), ...later])].filter(f => existsSync(join(site, f)));
+  // (app.html: the home-screen app's first page, which only sends on to this one.)
+  return [...new Set(['connect.html', ...tags, ...moduleGraph(site), ...later, 'app.html'])].filter(f => existsSync(join(site, f)));
 }
 
 const BUILD = /(<meta name="perch-build" content=")[0-9a-f]*(">)/;

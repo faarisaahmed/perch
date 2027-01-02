@@ -242,10 +242,10 @@ test('gathering: a network found blocked last time is given 200 ms, not a second
       PeerConnection: gatheringPc(cands), blockedBefore, onNetwork: b => seen.push(b) });
     conn.relayOffer = 'offer';
     conn.offerSdp = 'v=0\r\n';
-    const t0 = Date.now();
+    const t0 = performance.now();
     // The password check, as on a slow computer: it holds the page that long, and doesn't wait on the network.
-    await conn._answer({ whileGathering: slowMs ? async () => { const end = Date.now() + slowMs; while (Date.now() < end); } : null });
-    const ms = Date.now() - t0;
+    await conn._answer({ whileGathering: slowMs ? async () => { const end = performance.now() + slowMs; while (performance.now() < end); } : null });
+    const ms = performance.now() - t0;
     conn.pc.close();
     return { ms, blocked: looksBlocked(conn.answerSdp, conn.iceServers), seen };
   };

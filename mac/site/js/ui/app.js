@@ -372,7 +372,7 @@ async function runSession(app, { spare: ready = null, ...target }) {
     ? backupEarly(target.password).catch(e => { app.log(`early password check unavailable: ${e?.message}`); return null; })
     : null);
   const early = ready ? null : await earlyCheck();
-  if (app.run !== run) { ready?.close(); return; }
+  if (app.run !== run) { ready?.close(); rendezvous?.close(); return; }
   const options = {
     route, ...ids, macName: target.macName, pairId: pair?.pairId, label: app.label, pin,
     guestId: target.guest?.guestId, guestSecret: target.guest?.guestSecret,

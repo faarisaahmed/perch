@@ -3,8 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-s11kFCYqRb3ojjqiXhsPd7HRQFtFuxnt9Vc3D4l81fU='; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="referrer" content="no-referrer">
+<!-- As js/app.js, but before anything else is asked for (its hash is in the policy above). -->
+<script>
+try { const to = { mac: 'connect.html', windows: 'windows/connect.html' }[localStorage.getItem('perch.platform.v1')]; if (to) location.replace(to); } catch { /* not remembered */ }
+</script>
 <meta name="theme-color" content="#0d1015">
 <meta name="perch-platform" content="mac">
 <title>Perch</title>

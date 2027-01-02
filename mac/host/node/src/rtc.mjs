@@ -7,11 +7,12 @@
 // answer texts are kept because the sign-in proofs are bound to them (site/js/shared/bind.js).
 import { crc32c, RTCPeerConnection, RTCSctpTransport, Connection, createSelfSignedCertificate, SignatureAlgorithm, HashAlgorithm,
   NamedCurveAlgorithm, useH264, useOPUS, useNACK, usePLI, useREMB, useSdesMid, useAbsSendTime,
-  RTCRtpCodecParameters, RTCRtpHeaderExtensionParameters, SrtpSession, GenericNack } from 'werift';
+  RTCRtpCodecParameters, RTCRtpHeaderExtensionParameters, SrtpSession, GenericNack, serverReflexiveCandidate } from 'werift';
 import { CONTROL_CHANNEL, INPUT_CHANNEL, POINTER_CHANNEL } from '../../../site/js/shared/proto.js';
 import { fingerprintBytes } from '../../../site/js/shared/bind.js';
 import { routeOf } from '../../../site/js/shared/route.js';
 import { X509Certificate, randomBytes } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 import { netemSend, parseNetem } from './netem.mjs';
 import { SPARE_CODEC, offerSpares, spareType } from './fec.mjs';
 import { patchSrtpRollover } from './srtp-roc.mjs';
@@ -102,6 +103,8 @@ function waitOn(c) {
 
 const ASK_WAIT_MS = 3000; // see HostPeer.ask
 
+const AGAIN_STUN_MS = 800; // for the public address again, while the viewer waits for its new path (4 s: connection.js RENEW_STEP_MS)
+
 export function applyWeriftPatches() {
   const ice = Connection.prototype;
   if (!ice.__perchNoDefaultStun) {
@@ -125,6 +128,25 @@ export function applyWeriftPatches() {
       try { return handleConnectionClosed.apply(this, a); } finally { this.__gone = false; }
     };
     ice.__perchPatient = true;
+  }
+  // A new path (an ICE restart) keeps the sockets there are, and werift then offers only their addresses at home: the public one was left
+  // out, and a viewer whose new network lets in nothing it didn't send to first found no way here (January 2027). So it is asked for again.
+  if (!ice.__perchAsksAgain) {
+    const { getCandidatePromises } = ice;
+    if (typeof getCandidatePromises !== 'function' || typeof serverReflexiveCandidate !== 'function') throw new Error('werift changed: getCandidatePromises is missing');
+    ice.getCandidatePromises = function (addresses, timeout = 5) {
+      const had = this.stunServer ? this.protocols.filter(p => p.localCandidate?.type === 'host' && isIPv4(p.localCandidate.host)) : [];
+      return [...getCandidatePromises.call(this, addresses, timeout), ...had.map(async p => {
+        let timer;
+        const found = await Promise.race([serverReflexiveCandidate(p, this.stunServer).catch(() => null),
+          new Promise(r => { timer = setTimeout(r, Math.min(AGAIN_STUN_MS, timeout * 1000), null); })]);
+        clearTimeout(timer);
+        if (!found || this.state === 'closed') return;
+        Object.assign(found, { generation: this.generation, ufrag: this.localUsername });
+        this.appendLocalCandidate(found);
+      })];
+    };
+    ice.__perchAsksAgain = true;
   }
   const sctp = RTCSctpTransport.prototype;
   if (sctp.__perchUnorderedFlag === undefined) {
@@ -530,7 +552,7 @@ export async function ensureDtlsIdentity(store) {
   return store.dtlsKeys;
 }
 
-export function peerConfig({ iceServers = [], iceLoopback = false, dtlsKeys = null } = {}) {
+export function peerConfig({ iceServers = [], iceLoopback = false, dtlsKeys = null, stunWaitMs = 3000 } = {}) {
   return {
     ...(dtlsKeys ? { dtls: { keys: { certPem: dtlsKeys.certPem, keyPem: dtlsKeys.keyPem, signatureHash: dtlsKeys.signatureHash } } } : {}),
     iceServers: iceServers.map(s => ({ ...s })),
@@ -547,7 +569,7 @@ export function peerConfig({ iceServers = [], iceLoopback = false, dtlsKeys = nu
       audio: [useSdesMid()],
     },
     bundlePolicy: 'max-bundle',
-    iceStunGatherTimeout: 3,
+    iceStunGatherTimeout: stunWaitMs / 1000,
     // Test mode without STUN: also offer a loopback candidate so two processes on one Mac always find each other.
     ...(iceLoopback ? { iceAdditionalHostAddresses: ['127.0.0.1'], iceUseIpv6: false } : {}),
   };
@@ -568,12 +590,12 @@ const EARLY_DTLS_MAX = 8;
 const isDtlsPacket = buf => buf?.length > 0 && buf[0] >= 20 && buf[0] <= 63;
 
 export class HostPeer {
-  constructor({ iceServers = [], iceLoopback = false, dtlsKeys = null, log = null, netem = null, onOffer = null } = {}) {
+  constructor({ iceServers = [], stunWaitMs, iceLoopback = false, dtlsKeys = null, log = null, netem = null, onOffer = null } = {}) {
     applyWeriftPatches();
     this.log = log;
     this.onOffer = onOffer; // called with each finished offer text
     this.netem = netem; // tests only: a pretend link for what this Mac sends (netem.mjs)
-    this.pc = new RTCPeerConnection(peerConfig({ iceServers, iceLoopback, dtlsKeys }));
+    this.pc = new RTCPeerConnection(peerConfig({ iceServers, iceLoopback, dtlsKeys, stunWaitMs }));
     // Picture and sound in streams of their own, so the browser doesn't lip-sync them: with both in one stream (or no
     // stream named, which Chrome treats the same) it holds every picture back to line up with the sound's buffer,
     // measured as 15–27 ms of extra delay on every frame (tests/e2e/latency.bench.mjs). On a remote screen a picture
