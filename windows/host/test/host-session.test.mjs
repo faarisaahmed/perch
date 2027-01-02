@@ -17,10 +17,12 @@ import { fromB64url, randomBytes } from '../../site/js/shared/bytes.js';
 import { startHost, TEST_ORIGIN, TEST_RP_ID, TEST_SITE } from './fake-app.mjs';
 import { SoftViewer, Refused, parsePairLink } from './soft-viewer.mjs';
 import { CLIP_PART_CHARS, Session } from '../src/session.mjs';
+import { Controller } from '../src/controller.mjs';
 import { RateLimiter, INPUT_RATE, POINTER_RATE } from '../src/input.mjs';
 import { FpsGovernor, ResolutionGovernor } from '../src/media.mjs';
 import { QUALITY } from '../../site/js/shared/proto.js';
 import { SoftAuthenticator } from './soft-authenticator.mjs';
+import { newEcdh, sessionKeys } from '../../site/js/shared/wsrelay.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -344,7 +346,9 @@ test('passkey sign-in: a wrong code can be retried, each code works once, and a 
 
   // The same code again (someone who watched it being typed) is refused.
   const replay = await passkey(t, ctx, { label: 'Replay', code: [used, used, used] });
-  assert.deepEqual([replay.end.t, replay.end.reason], ['denied', 'wrong-code']);
+  assert.deepEqual([replay.end.t, replay.end.reason], ['denied', 'code-used']);
+  assert.deepEqual(replay.v.all.filter(m => m.t === 'denied').map(m => m.reason), ['code-used', 'code-used', 'code-used']);
+  assert.ok(JSON.stringify((await app.call('state')).activity).includes('Used authenticator code typed again'), 'the owner can see it');
   assert.equal((await app.call('state')).session.viewer, 'Chrome on Mac', 'the first viewer is still the one');
 
   // A second device signing in takes over; the first is told why.
@@ -551,6 +555,34 @@ test('backup sign-in: a right password followed by a wrong code is one failure, 
   assert.deepEqual([end.t, end.reason, end.final], ['denied', 'wrong-code', false]);
   await sleep(100);
   assert.equal((await app.call('debug')).limits.backup.fails, 1);
+});
+
+test('a new backup password ends a sign-in begun with the old one', async (t) => {
+  const ctx = await pairedHost(t);
+  const { app, macName } = ctx;
+  await setBackupPassword(app, 'correct-horse-battery-staple');
+  const v = viewer(t);
+  await v.open({ route: 'backup', macName });
+  let changed = false;
+  v.signInBackup({ password: 'correct-horse-battery-staple', code: [async () => {
+    await setBackupPassword(app, 'another-horse-battery-staple');
+    changed = true;
+    return app.freshCode();
+  }] }).catch(() => {}); // (it waits for an answer that no longer comes)
+  const over = () => v.all.find(m => m.t === 'bye' || m.t === 'ready');
+  for (let i = 0; i < 400 && !(changed && over()); i++) await sleep(20);
+  assert.equal(over()?.t, 'bye');
+  assert.equal(over().reason, 'removed');
+  assert.equal((await app.call('state')).session, null);
+});
+
+test('by the relay, only a session already signed in waits for its viewer before it sends', async () => {
+  const hub = { log: { child: () => null } };
+  const s = { sid: 'S'.repeat(22), ws: { base: 'https://relay.example', room: 'R'.repeat(22), secret: new Uint8Array(32), offerText: '' } };
+  const { privateKey, pub } = await newEcdh(), keys = await sessionKeys(privateKey, pub, '', '', 'mac');
+  for (const signedIn of [false, true]) {
+    assert.equal((await Controller.prototype.relayPeer.call(hub, { ...s, signedIn }, keys, '')).patient, signedIn);
+  }
 });
 
 // --- someone in the middle ---

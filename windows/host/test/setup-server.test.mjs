@@ -461,9 +461,9 @@ test('old event streams are closed past the limit, and close() ends them all', a
       req.end();
     });
   }
-  for (let i = 0; i < 50 && ended.length < 2; i++) await new Promise(r => setTimeout(r, 20));
-  assert.deepEqual(ended.sort(), [0, 1], 'the two oldest of ten were closed');
-  assert.equal(mock.listenerCount, 8);
+  for (let i = 0; i < 50 && ended.length < 6; i++) await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(ended.sort(), [0, 1, 2, 3, 4, 5], 'the six oldest of ten were closed');
+  assert.equal(mock.listenerCount, 4, 'a browser has connections left for the page itself');
   await srv.close();
   assert.equal(mock.listenerCount, 0, 'close() unsubscribes every stream');
   await assert.rejects(http(port, 'GET', '/api/state'), /ECONNREFUSED/);

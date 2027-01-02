@@ -363,6 +363,12 @@ export class Auth {
     return true;
   }
 
+  // A right code, refused only because it (or a newer one) has been used: no guess.
+  codeWasUsed(code) {
+    const secret = this.store.totpSecret;
+    return !!secret && checkCode(secret, code, { now: this.now() }) !== null;
+  }
+
   // --- backup password (OPAQUE: the Mac never learns the password) ---
 
   get opaqueUser() { return normalizeMacName(this.store.macName); }

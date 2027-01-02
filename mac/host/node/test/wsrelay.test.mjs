@@ -292,6 +292,22 @@ test('the relay peer times its own way to the relay, an answer still awaited inc
   await new Promise(r => setTimeout(r, 10));
 });
 
+test('a new path by the relay waits for the viewer itself: pictures into an empty room would close it', async () => {
+  const sid = 'S'.repeat(22), mac = await W.newEcdh(), viewer = await W.newEcdh();
+  const offerText = W.makeOffer({ sid, url: BASE, room: 'R'.repeat(22), eph: mac.pub }), answerText = W.makeAnswer({ sid, eph: viewer.pub });
+  const keys = await W.sessionKeys(mac.privateKey, viewer.pub, offerText, answerText, 'mac');
+  for (const patient of [false, true]) {
+    const early = openEarly('wss://relay/room', FakeSocket);
+    early.ws.onmessage({ data: 'wait' });
+    const peer = new WsPeer({ url: 'wss://relay/room', offerText, answerText, keys, WebSocketImpl: FakeSocket, early, patient });
+    peer.connect();
+    assert.equal(peer.connectionState, patient ? 'connecting' : 'connected', 'signing in goes on at once');
+    early.ws.onmessage({ data: 'peer' });
+    assert.equal(peer.connectionState, 'connected');
+    peer.close();
+  }
+});
+
 test('a relay room opened early: what arrived before the answer is kept, the peer takes the socket over, and an unused one closes', async () => {
   const sid = 'S'.repeat(22);
   const mac = await W.newEcdh(), viewer = await W.newEcdh();

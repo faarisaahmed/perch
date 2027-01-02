@@ -1104,6 +1104,8 @@ export class Controller {
 
   async backupRegisterFinish(registrationRecord) {
     this.auth.backupRegisterFinish(registrationRecord);
+    // A sign-in under way was begun with the password before this one.
+    this._endSessions(s => s.route === 'backup' && !s.signedIn, 'removed');
     await this._applyListening();
     this._changed();
     return { ok: true };
@@ -1201,7 +1203,7 @@ export class Controller {
     return new WsPeer({
       url: roomUrl(base, room, 'mac', await roomAuth(secret, room)),
       offerText, answerText, keys, log: this.log.child(`relay ${session.sid.slice(0, 6)}`), early: session.ws.early,
-      av: !!session.soundWithVideo,
+      av: !!session.soundWithVideo, patient: session.signedIn,
     });
   }
 

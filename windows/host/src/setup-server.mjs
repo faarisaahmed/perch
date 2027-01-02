@@ -31,7 +31,7 @@ export const DEFAULT_SETUP_DIR = path.join(HERE, '..', 'setup');
 export const DEFAULT_OPAQUE_PATH = path.join(HERE, '..', '..', 'site', 'js', 'vendor', 'opaque', 'index.js');
 
 const MAX_BODY = 64 * 1024;
-const MAX_EVENT_STREAMS = 8;
+const MAX_EVENT_STREAMS = 4; // (a browser opens 6 connections to one address: with 6 taken by these, the next tab stays blank)
 const KEEPALIVE_MS = 15_000;
 const COALESCE_MS = 30;
 

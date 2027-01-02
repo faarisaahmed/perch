@@ -357,8 +357,10 @@ export const relayDay = {
 export class WsPeer {
   // early: this side of the room, already opened (openEarly), to take over instead of connecting now.
   // av: the viewer takes sound inside video messages (WsMediaSender.pushVideo).
-  constructor({ url, offerText, answerText, keys, log = null, WebSocketImpl = globalThis.WebSocket, early = null, av = false }) {
-    Object.assign(this, { url, log, WebSocketImpl, early, av });
+  // patient: pictures go out as soon as it is up (a new path for a session already signed in), so only once the viewer is
+  // there: the relay holds 16 messages or 64 KB for it, then closes the room.
+  constructor({ url, offerText, answerText, keys, log = null, WebSocketImpl = globalThis.WebSocket, early = null, av = false, patient = false }) {
+    Object.assign(this, { url, log, WebSocketImpl, early, av, patient });
     this.offerSdp = offerText;    // the binding (bind.js) is made over these texts, as over SDP with WebRTC
     this.answerSdp = answerText;
     this.transport = 'relay';
@@ -427,7 +429,7 @@ export class WsPeer {
         if (ev.data === 'pong') { this.nearWorst = Math.max(this.nearWorst, this.nearWait()); this.pingAt = 0; return; }
         // "wait": the viewer isn't in the room yet, but the relay holds what is sent until it comes, so there is no need
         // to wait for it ("peer") before saying hello: one round trip to the relay sooner (core/relay/src/index.js).
-        if (ev.data === 'peer' || ev.data === 'wait') this._up();
+        if (ev.data === 'peer' || (ev.data === 'wait' && !this.patient)) this._up();
         return;
       }
       this.channel.open(new Uint8Array(ev.data));

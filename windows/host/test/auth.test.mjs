@@ -247,6 +247,9 @@ test('authenticator codes: setup, each code once, a window of one step', async (
   assert.equal(ctl.auth.checkTotp(totp(secret, ctl.now - 30000)), false, 'step already passed');
   assert.equal(ctl.auth.checkTotp(totp(secret, ctl.now)), true);
   assert.equal(ctl.auth.checkTotp('12345'), false);
+  assert.equal(ctl.auth.codeWasUsed(totp(secret, ctl.now)), true, 'right, but used');
+  assert.equal(ctl.auth.codeWasUsed(totp(secret, ctl.now + 600_000)), false, 'a guess');
+  assert.equal(ctl.auth.codeWasUsed(null), false);
   assert.equal(ctl.auth.checkTotp(null), false);
 });
 

@@ -523,6 +523,14 @@ export class Session {
     const code = typeof msg.code === 'string' ? msg.code.replace(/\s/g, '') : '';
     if (!this.auth.checkTotp(code)) {
       this.codeTries++;
+      if (this.auth.codeWasUsed(code)) { // (signed in, dropped, and back before the app shows the next one)
+        if (this.codeTries >= MAX_CODE_TRIES) {
+          this.auth.note('failure', `Used authenticator code typed again (${ROUTE_TEXT[this.route]} sign-in, ${this.label})`); // (somebody who saw it typed?)
+          return this._deny('code-used');
+        }
+        this._send({ t: 'denied', reason: 'code-used', final: false });
+        return;
+      }
       const lockedMs = this.auth.fail(this.route, `Wrong authenticator code (${ROUTE_TEXT[this.route]} sign-in, ${this.label})`);
       if (lockedMs > 0) return this._deny('locked-out', { retryAfter: seconds(lockedMs) });
       if (this.codeTries >= MAX_CODE_TRIES) return this._deny('wrong-code');
