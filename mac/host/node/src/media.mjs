@@ -1812,10 +1812,7 @@ export class MediaSender {
     this.onSlow = onSlow; // (kbps, sure) what a slow link gets from now on, said by the first picture while still on its way; true: another size
     this.crawling = false; // told so since the target fell under FLOOR_KBPS (_crawlSize)
     // (The spare packets are part of the bitrate: the picture gets that much less.)
-    this.encodeAt = kbps => {
-      const to = this.watch?.eased ? Math.min(kbps, this.watch.eased.kbps) : kbps;
-      onBitrate(this.sparing ? Math.round(to * (1 - this.spareShare)) : to);
-    };
+    this.encodeAt = kbps => onBitrate(this._encoderPart(kbps));
     this.watch = { n: 0, sentAt: -Infinity, out: new Map(), rtts: [], took: [], worst: 0, eased: null, timer: null }; // see WATCH_ECHO
     this.sentBytes = 0;  // of video, ever
     this.now = now;
@@ -1955,6 +1952,14 @@ export class MediaSender {
   // what that carried as it died (1.8 Mbit/s), then cut for losses that were still the old one's, and twice for a "queue" that
   // was only the new network's longer round trip: 253 kbit/s after 5 s. Back in sight 90 s later it stood at 120, 640 x 416,
   // and had come to 588 after 20 s (host.log, 27 December 2026). The caller asks for the whole picture to go on from.
+  _encoderPart(kbps) {
+    const to = this.watch?.eased ? Math.min(kbps, this.watch.eased.kbps) : kbps;
+    return this.sparing ? Math.round(to * (1 - this.spareShare)) : to;
+  }
+
+  // What the encoder may use just now (a new capture is told this: with the whole target the spare packets went on top).
+  get encodeKbps() { return this._encoderPart(this.bitrate.target); }
+
   startAgain(why) {
     if (!this.enabled) return;
     const t = this.now(), w = this.watch;

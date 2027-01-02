@@ -82,7 +82,9 @@ function cleanWindows(list) {
 // What a capture is, without what the running encoder can be told (bitrate, detail cap).
 const DISPLAY_AGAIN_MS = 1500;
 const LIMIT_DISPLAY_MS = 15_000; // how long the display guests are limited to may be missing before their link is over
-const captureKey = ({ kbps, maxQp, ...rest }) => rest;
+// (Sound levels are told to the app by themselves.)
+const captureKey = ({ kbps, maxQp, speakers, stream, ...rest }) => rest;
+const encoderKbps = session => session.media?.encodeKbps ?? session.media?.bitrate.target;
 
 export class Controller {
   constructor({ config, store, auth, rendezvous, app, log = silentLog(), updater = null, now = () => Date.now(),
@@ -544,7 +546,7 @@ export class Controller {
       ?? { id: 0, name: 'Display', width: 0, height: 0, main: true };
   }
 
-  _sendCapture(session, kbps = session.media?.bitrate.target) {
+  _sendCapture(session, kbps = encoderKbps(session)) {
     session.log?.debug?.('capture asked for');
     this.app.command('capture', this._capture(session, kbps));
   }
@@ -575,6 +577,11 @@ export class Controller {
     };
     this.lastCapture = captureKey(capture);
     return capture;
+  }
+
+  // What the owner's viewer is otherwise told only as it changes.
+  standing(session) {
+    return { displays: this.displays.map(d => ({ ...d })), display: session.display, hide: this.hidden(), levels: this.levels() };
   }
 
   // Every viewer's page has been out of sight for a while (session.mjs REST_AFTER_MS).
@@ -749,14 +756,14 @@ export class Controller {
     if (session !== this.leader) return;
     const was = this.lastCapture;
     if (!this.captureOn || this.firstCaptureTimer || !was) return this.captureChanged(session);
-    const c = this._capture(session, session.media?.bitrate.target);
+    const c = this._capture(session, encoderKbps(session));
     if (JSON.stringify(this.lastCapture) !== JSON.stringify(was)) return this.captureChanged(session);
     this.app.command('bitrate', { kbps: c.kbps, maxQp: c.maxQp ?? 51 });
   }
 
   // Only the frames a second changed: told to the running encoder, with no whole picture. As a new capture it took one, and a
   // 3 Mbit/s link stood still for 0.6 s for it, 4 s into every session (real.bench.mjs, December 2026).
-  fpsChanged(session, kbps = session.media?.bitrate.target ?? 0) {
+  fpsChanged(session, kbps = encoderKbps(session) ?? 0) {
     if (session !== this.leader) return;
     if (!this.captureOn) return this.captureChanged(session, kbps);
     if (!this.slowed) { this.app.command('bitrate', { kbps, fps: session.captureFps() }); if (this.lastCapture) this.lastCapture.fps = session.captureFps(); } // (else with the next capture: restChanged)
@@ -767,6 +774,9 @@ export class Controller {
   // it has caught up, about once a second: now and then is enough while the owner is there (its first one at once).
   keyframe(session) {
     if (session !== this.active && !this.guests.has(session)) return;
+    // (A new capture is on its way, or comes with the first viewer back in sight: it starts with one. Asked of the old encoder as well,
+    // often set for a picture a second, a big one went out first.)
+    if (this.firstCaptureTimer || this.slowed) return;
     if (session !== this.active && this.active && session.askedWhole) {
       const wait = this.guestWholeAt + GUEST_WHOLE_MS - performance.now();
       if (wait > 0) {
@@ -795,7 +805,7 @@ export class Controller {
   // no cap). An older app ignores it and keeps the cap it started with.
   maxQpChanged(session) {
     if (session !== this.leader || !this.captureOn) return;
-    this.app.command('bitrate', { kbps: session.media?.bitrate.target ?? 0, maxQp: session.captureMaxQp() ?? 51 });
+    this.app.command('bitrate', { kbps: encoderKbps(session) ?? 0, maxQp: session.captureMaxQp() ?? 51 });
   }
 
   // A guest finished joining: they get the same picture the owner's viewer gets (or the main display, if nobody
@@ -816,9 +826,7 @@ export class Controller {
       // This guest's browser can't decode the High profile the others were getting: everyone gets Baseline now. Or the
       // others were all out of sight, and the capture slowed down.
       this._sendCapture(this.leader);
-    } else {
-      this.app.command('keyframe', {});
-    }
+    } // (else its sender asks for a whole picture as it starts)
     this._notify('Perch', `A guest is watching this Mac's screen (${session.label}).`);
     this._changed();
     return {
@@ -847,11 +855,18 @@ export class Controller {
         this.lockDue = false;
       } else if (!this.active && this.auth.guestInfo()) { // (without a link they are all on their way out: guestStop)
         this._sendCapture(this.leader); // the next guest's link now sets the bitrate
+      } else if (this.active && this.captureOn && !this.firstCaptureTimer) {
+        // What was there only for the guest goes with it: Baseline, the pointer in the picture, full speed with the owner out of sight.
+        const was = JSON.stringify(this.lastCapture);
+        this._capture(this.active);
+        if (JSON.stringify(this.lastCapture) !== was) this._sendCapture(this.active);
       }
       this._changed();
       return;
     }
     if (this.active === session) {
+      clearTimeout(this.firstCaptureTimer); // (left running, it kept whole pictures from the guests who stay: keyframe)
+      this.firstCaptureTimer = null;
       this.hideLeftAt = this.now();
       if (this.guests.size || this.auth.guestInfo()) this.guestLimit = { display: session.display, window: session.window ?? null };
     }

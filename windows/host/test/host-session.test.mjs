@@ -2109,7 +2109,7 @@ test('a new path, or back in sight after a rest: the speed and the size are foun
     const done = [], hub = { restChanged: () => false, captureChanged: () => done.push('capture'), fpsChanged: () => done.push('fps') };
     const s = { state: 'ready', now: () => 0, renewFrom: 0, quality: 'balanced', transport: 'direct', viewEdge: 1280, away: false, resting: false, otherPath: false,
       governor: Object.assign(new ResolutionGovernor(), { cap: 640 }), fpsGovernor: new FpsGovernor(), hub, peer: {}, _send() {}, sendStatus() {},
-      media: { bitrate: { target: 6000, unspent: false }, startAgain: why => { done.push(why); s.media.bitrate.unspent = true; }, askKeyframe: () => done.push('key') }, ...over };
+      media: { bitrate: { target: 6000, unspent: false, lastDecrease: 1 }, startAgain: why => { done.push(why); Object.assign(s.media.bitrate, { unspent: true, lastDecrease: 0 }); }, askKeyframe: () => done.push('key') }, ...over };
     Object.setPrototypeOf(s, Session.prototype);
     return { s, done };
   };
@@ -2132,7 +2132,7 @@ test('a new path, or back in sight after a rest: the speed and the size are foun
   glance.s._handleReady({ t: 'away', on: false });
   assert.deepEqual(glance.done, ['key'], 'a glance elsewhere changes nothing');
   const fine = make({ away: true, resting: true });
-  fine.s.media.bitrate.unspent = true;
+  fine.s.media.bitrate.lastDecrease = 0; // (its phone remembers what it carried: not unspent)
   fine.s._handleReady({ t: 'away', on: false });
   assert.deepEqual(fine.done, ['key'], 'nor does a rest, on a link that never ran out');
 });
