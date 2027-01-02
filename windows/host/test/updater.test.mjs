@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { tempDir } from './tmp.mjs';
 import {
-  checkForUpdate, installUpdate, installCommand, installedVersion, powershellPath, parseVersion, compareVersions,
+  checkForUpdate, checkLatest, installUpdate, installCommand, installedVersion, powershellPath, parseVersion, compareVersions,
   clearUpdateResult, takeUpdateResult, UPDATE_RESULT_FILE, takeUpdateReady, UPDATE_READY_FILE,
   RELEASES_API, INSTALL_SCRIPT_URL,
 } from '../src/updater.mjs';
@@ -89,6 +89,13 @@ test('the same or an older release is no update', async () => {
   assert.equal(await checkForUpdate('v0.2.0', { fetchImpl: fakeFetch(one()), log: quiet }), null);
   assert.equal(await checkForUpdate('0.3.0', { fetchImpl: fakeFetch(one()), log: quiet }), null);
   assert.equal(await checkForUpdate('1.0.0', { fetchImpl: fakeFetch(one({ tag_name: 'windows-v0.10.0' })), log: quiet }), null);
+});
+
+test('checkLatest tells "this is the newest" apart from "couldn\'t find out"', async () => {
+  assert.deepEqual(await checkLatest('0.2.0', { fetchImpl: fakeFetch(one()), log: quiet }), { answered: true, update: null });
+  const newer = await checkLatest('0.1.0', { fetchImpl: fakeFetch(one()), log: quiet });
+  assert.deepEqual([newer.answered, newer.update.version], [true, '0.2.0']);
+  assert.deepEqual(await checkLatest('0.2.0', { fetchImpl: async () => { throw new TypeError('fetch failed'); }, log: quiet }), { answered: false, update: null });
 });
 
 test('Perch\'s releases are passed over for the newest of Roost\'s own', async () => {

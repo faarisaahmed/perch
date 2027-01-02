@@ -296,11 +296,13 @@ jobs:
           $before = @(Get-Process -Name roost -ErrorAction SilentlyContinue)
           if (-not $before.Count) { throw 'Roost did not start' }
           $held = [IO.File]::Open((Join-Path $dir 'uninstall.ps1'), 'Open', 'Read', 'None')
-          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Update -Dir $dir
+          # (What it says, not update-result.txt: the Roost opened again reads that first, and removes it.)
+          $told = Join-Path $env:RUNNER_TEMP 'told.txt'
+          cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File `"$script`" -Update -Dir `"$dir`" > `"$told`" 2>&1"
           $held.Close()
-          $said = (Get-Content $result -Raw).Trim()
+          $said = (Get-Content $told -Raw).Trim()
           "with a file held open: $said"
-          if ($said -notmatch '^failed') { throw 'the update was meant to fail' }
+          if ($said -notmatch 'install failed') { throw 'the update was meant to fail' }
           Start-Sleep -Seconds 3
           $after = @(Get-Process -Name roost -ErrorAction SilentlyContinue)
           if (-not $after.Count) { throw 'Roost stayed closed' }
@@ -319,6 +321,40 @@ jobs:
           New-Item -ItemType Directory (Join-Path $other 'node') | Out-Null
           & powershell -NoProfile -ExecutionPolicy Bypass -File $script -NoStart -Dir $other
           if (-not (Test-Path (Join-Path $other 'node')) -or (Test-Path (Join-Path $other 'roost.exe'))) { throw 'took the folder of something else' }
+
+          # A new version that never comes up is undone: here Windows won't start its node.exe.
+          Remove-Item $result -ErrorAction SilentlyContinue
+          $env:ROOST_VERSION = $older
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -NoStart -Dir $dir
+          Remove-Item Env:ROOST_VERSION
+          Start-Process -FilePath (Join-Path $dir 'roost.exe') -ArgumentList '--startup' -WorkingDirectory $dir
+          Start-Sleep -Seconds 5
+          $no = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\node.exe'
+          New-Item -Path $no -Force | Out-Null
+          try {
+            Set-ItemProperty -Path $no -Name Debugger -Value 'C:\not\there.exe'
+            cmd /c "powershell -NoProfile -ExecutionPolicy Bypass -File `"$script`" -Update -Dir `"$dir`" > `"$told`" 2>&1"
+          } finally { Remove-Item $no -Recurse -Force }
+          $said = (Get-Content $told -Raw).Trim()
+          "a version that can't start: $said"
+          if ($said -notmatch "didn't start") { throw 'the update was meant to be undone' }
+          $v = (Get-Content (Join-Path $dir 'VERSION') -Raw).Trim()
+          if ($v -ne $older) { throw "the version that can't start stayed: $v" }
+          Start-Sleep -Seconds 3
+          if (-not @(Get-Process -Name roost -ErrorAction SilentlyContinue).Count) { throw 'the one before it was not started again' }
+          if ((Test-Path ($dir + '.old')) -or (Test-Path ($dir + '.new'))) { throw 'a copy was left behind' }
+          # And one that does stays.
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -Update -Dir $dir
+          $said = (Get-Content $result -Raw).Trim()
+          "a version that starts: $said"
+          if ($said -ne "installed $latest") { throw 'the update was undone' }
+          if (-not @(Get-Process -Name roost -ErrorAction SilentlyContinue).Count) { throw 'Roost is not running' }
+          if (Test-Path ($dir + '.old')) { throw 'the old copy was left behind' }
+          Get-Process -Name roost | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          $env:ROOST_VERSION = $older
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -NoStart -Dir $dir
+          Remove-Item Env:ROOST_VERSION
           Remove-Item $result, (Join-Path $env:LOCALAPPDATA 'Roost\update-ready.txt') -ErrorAction SilentlyContinue
           Remove-Item Env:ROOST_TEST
 

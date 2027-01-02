@@ -185,7 +185,8 @@ async function main() {
   const updater = await optionalImport(() => import('./updater.mjs'), 'updater.mjs', log);
   if (updater?.checkForUpdate) {
     controller.updater = updater;
-    controller.takeUpdateResult().catch(() => {}); // an update that just restarted Roost: say how it went
+    // An update that just restarted Roost: say how it went. (The script says so once it has seen this one run for a while.)
+    for (const s of [0, 30, 120]) setTimeout(() => controller.takeUpdateResult().catch(() => {}), s * 1000).unref();
     if (!config.test) {
       // The first check a minute after starting; after that the controller's maintenance tick checks daily (every six
       // hours with automatic updates on), and notices an update that is installed but not yet running.

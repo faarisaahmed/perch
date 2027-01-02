@@ -78,11 +78,17 @@ function releasePage(release, tag) {
 }
 
 // Resolves to {version, url, notes} when Roost's newest release is newer than `currentVersion`, otherwise null.
-export async function checkForUpdate(currentVersion, { fetchImpl = globalThis.fetch, log = defaultLog, timeoutMs = TIMEOUT_MS } = {}) {
+export async function checkForUpdate(currentVersion, opts) {
+  return (await checkLatest(currentVersion, opts)).update;
+}
+
+// The same, saying whether GitHub gave an answer: {answered: true, update: null} means "this is the newest Roost".
+export async function checkLatest(currentVersion, { fetchImpl = globalThis.fetch, log = defaultLog, timeoutMs = TIMEOUT_MS } = {}) {
+  const none = { answered: false, update: null };
   const current = parseVersion(currentVersion);
   if (!current) {
     log(`updater: this copy's version "${currentVersion}" isn't a version number; not checking`);
-    return null;
+    return none;
   }
   let releases;
   try {
@@ -98,16 +104,16 @@ export async function checkForUpdate(currentVersion, { fetchImpl = globalThis.fe
     if (!res.ok) {
       // 404 means no release has been published yet; 403/429 means GitHub's hourly limit for this address.
       log(`updater: GitHub answered ${res.status}`);
-      return null;
+      return none;
     }
     releases = await res.json();
   } catch (e) {
     log(`updater: couldn't check for updates (${e?.name === 'TimeoutError' ? 'timed out' : e?.message || e})`);
-    return null;
+    return none;
   }
   if (!Array.isArray(releases)) {
     log('updater: GitHub sent something that isn\'t a list of releases');
-    return null;
+    return none;
   }
   // The newest of Roost's own releases (drafts and pre-releases aside), by version, whatever order they come in.
   const own = releases.filter(r => r && typeof r === 'object' && !r.draft && !r.prerelease
@@ -116,19 +122,22 @@ export async function checkForUpdate(currentVersion, { fetchImpl = globalThis.fe
   const release = own.filter(versionOf).sort((a, b) => compareVersions(versionOf(b), versionOf(a)))[0] ?? own[0];
   if (!release) {
     log('updater: no Roost release yet');
-    return null;
+    return none;
   }
   const tag = release.tag_name.trim();
   const latest = parseVersion(tag.slice(TAG_PREFIX.length));
   if (!latest) {
     log(`updater: the latest release's tag "${tag.slice(0, 40)}" isn't a version number`);
-    return null;
+    return none;
   }
-  if (compareVersions(latest, current) <= 0) return null;
+  if (compareVersions(latest, current) <= 0) return { answered: true, update: null };
   return {
-    version: tag.slice(TAG_PREFIX.length).replace(/^v/, '').replace(/\+.*$/, ''),
-    url: releasePage(release, tag),
-    notes: shortNotes(release.body),
+    answered: true,
+    update: {
+      version: tag.slice(TAG_PREFIX.length).replace(/^v/, '').replace(/\+.*$/, ''),
+      url: releasePage(release, tag),
+      notes: shortNotes(release.body),
+    },
   };
 }
 

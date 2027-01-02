@@ -79,6 +79,22 @@ test('a key held on the picture and let go after the focus moved (a shortcut of 
   assert.equal(mac.held.size, 0);
 });
 
+test('Caps Lock: an Apple keyboard says only down for on and up for off, and the PC gets a whole press for each', () => {
+  const make = apple => {
+    const sent = [], k = new KeyboardInput({ surface: thing(), softkbd: thing(), keysBar: thing(), session: { sendInput: m => sent.push(m) }, swapCtrlCmd: () => false, apple });
+    return { caps: (type, on) => k._key({ type, code: 'CapsLock', key: 'CapsLock', target: k.surface, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+      getModifierState: n => n === 'CapsLock' && on, preventDefault() {}, stopPropagation() {} }), said: () => sent.splice(0).map(m => m.c + (m.d ? '+' : '-')).join(' ') };
+  };
+  const mac = make(true);
+  mac.caps('keydown', true); assert.equal(mac.said(), 'CapsLock+ CapsLock-');
+  mac.caps('keyup', false); assert.equal(mac.said(), 'CapsLock+ CapsLock-');
+  mac.caps('keydown', true); mac.caps('keyup', true); assert.equal(mac.said(), 'CapsLock+ CapsLock-', 'one that says both is pressed once');
+  const off = make(true); off.caps('keyup', false); assert.equal(off.said(), 'CapsLock+ CapsLock-', 'on since before');
+  const pc = make(false);
+  pc.caps('keydown', true); pc.caps('keyup', true); assert.equal(pc.said(), 'CapsLock+ CapsLock-');
+  pc.caps('keydown', false); pc.caps('keyup', false); assert.equal(pc.said(), 'CapsLock+ CapsLock-');
+});
+
 test('Enter typed right after a paste waits for it; not for ever, nor after the focus is gone', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const make = () => {

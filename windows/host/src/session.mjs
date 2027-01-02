@@ -17,6 +17,7 @@ import { readAnswer, sessionKeys } from '../../site/js/shared/wsrelay.js';
 import { validateInput, RateLimiter, POINTER_RATE, INPUT_RATE, CONTROL_RATE } from './input.mjs';
 import { ROUTE_WORDS } from '../../site/js/shared/route.js';
 
+const PRESS = /"t":"(?:b|k|rel)"/; // (inside a text its quotes would be escaped)
 const HELD_UP_MS = 300;         // a relay round trip this long is said in the log (_seen)
 const RELAY_60_KBPS = 3000;     // the least link 60 frames a second go on over the Worker relay (_presetRates)
 const ANSWER_TIMEOUT_MS = 15000; // offer sent, no answer yet
@@ -131,6 +132,7 @@ export class Session {
       maxParts: Math.ceil(MAX_CLIP_B64 / CLIP_PART_CHARS), partChars: CLIP_PART_CHARS,
     });
     this.inputRate = new RateLimiter(INPUT_RATE);
+    this.pressRate = new RateLimiter(INPUT_RATE);
     this.controlDone = 0; // the last numbered step of signing in acted on, see _onControl
     this.inputDone = 0; // the last numbered input message acted on, see _numbered
     this.inputEarly = new Map(); // number -> message: copies that came before one still missing
@@ -1165,7 +1167,9 @@ export class Session {
       return;
     }
     if (typeof data !== 'string' || data.length > MAX_INPUT_BYTES) { this.stats.inputRejected++; return; }
-    if (!(channel === 'pointer' ? this.pointerRate : this.inputRate).take()) {
+    // (Keys and buttons have an allowance of their own: 2.5 s of scrolling at 120 Hz held up on the way came at once, and the click after
+    // it was dropped, or its letting go.)
+    if (!(channel === 'pointer' ? this.pointerRate : this.inputRate).take() && !(channel !== 'pointer' && PRESS.test(data) && this.pressRate.take())) {
       if (channel !== 'pointer' || !this._moveLater(data)) this.stats.inputRejected++;
       return;
     }

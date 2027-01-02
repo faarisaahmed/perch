@@ -428,7 +428,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             p.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; " +
-                           "/usr/bin/open \"$0\"", Bundle.main.bundlePath, String(ProcessInfo.processInfo.processIdentifier)]
+                           "for n in 1 2 3 4 5; do /usr/bin/open \"$0\" && exit; sleep 2; done", Bundle.main.bundlePath, String(ProcessInfo.processInfo.processIdentifier)]
             do {
                 try p.run()
                 Log.shared.info("relaunching")

@@ -23,13 +23,14 @@ export class KeyboardInput {
   // shortcut(id): what a Key deck button with data-key="id" presses ({code, key, m}), or null.
   // onPasteKey(): Ctrl+V (⌘V with "⌘ is Ctrl") was pressed; true means the viewer pastes this device's clipboard on
   // the PC itself, so the key is held back and the browser's own paste event is let through.
-  constructor({ surface, softkbd, keysBar, session, swapCtrlCmd, enabled = () => true, onActivity = () => {}, shortcut = id => SHORTCUTS[id],
+  constructor({ surface, softkbd, keysBar, session, swapCtrlCmd, enabled = () => true, apple = false, onActivity = () => {}, shortcut = id => SHORTCUTS[id],
     onPasteKey = () => false, onScroll = () => {} }) {
-    Object.assign(this, { surface, softkbd, keysBar, session, swapCtrlCmd, enabled, onActivity, shortcut, onPasteKey, onScroll });
+    Object.assign(this, { surface, softkbd, keysBar, session, swapCtrlCmd, enabled, apple, onActivity, shortcut, onPasteKey, onScroll });
     this.heldBackV = false;
     this.held = new HeldKeys();
     this.down = new Set(); // this keyboard's keys held down now (its own codes)
     this.sticky = 0;       // modifier bits latched on the Key deck
+    this.caps = null;      // Caps Lock here, as last seen (Apple keyboards)
     this.composing = false;
     this.listeners = [];
   }
@@ -153,6 +154,14 @@ export class KeyboardInput {
     e.preventDefault();
     e.stopPropagation();
     this.onActivity(e);
+    // Apple's Caps Lock goes down when it is switched on and up when it is switched off. The PC wants a whole press for each, or it
+    // stayed in capitals for good.
+    if (msg.c === 'CapsLock' && this.apple) {
+      const on = !!e.getModifierState?.('CapsLock');
+      if (on !== this.caps) for (const m of pressMessages(msg.c, msg.k, msg.m)) this._typed(m);
+      this.caps = on;
+      return;
+    }
     if (this.sticky && msg.d && !isModifier(msg.c)) {
       for (const m of pressMessages(msg.c, msg.k, msg.m | this.sticky)) this._typed(m);
       this._setSticky(0);

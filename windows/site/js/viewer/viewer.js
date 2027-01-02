@@ -142,7 +142,7 @@ export class Viewer {
     });
     this.keys = new KeyboardInput({
       surface: this.surface, softkbd: this.$('softkbd'), keysBar: this.$('keysBar'), session,
-      swapCtrlCmd: () => !!this.prefs.get('swapCtrlCmd'), enabled, onActivity: activity,
+      swapCtrlCmd: () => !!this.prefs.get('swapCtrlCmd'), enabled, apple: this.apple, onActivity: activity,
       shortcut: id => findShortcut(id, this.customKeys),
       onPasteKey: () => this._pasteKey(),
       onScroll: dy => this.pointer.scrollBy(dy),

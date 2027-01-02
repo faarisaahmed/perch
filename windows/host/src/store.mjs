@@ -376,10 +376,12 @@ export class Store {
   // --- things Roost did by itself (restarting into an installed update, updating), so a failed try isn't repeated ---
   autoTriedRecently(kind, version, withinMs, now) {
     const last = this.config.autoTried?.[kind];
-    return !!last && last.version === version && now - Date.parse(last.at) < withinMs;
+    // (From the third time on a good deal later: a version that never starts is undone each time, and nobody gets in for those minutes.)
+    return !!last && last.version === version && now - Date.parse(last.at) < withinMs * (last.times >= 3 ? 12 : 1);
   }
   noteAutoTry(kind, version, now) {
-    this.config.autoTried = { ...this.config.autoTried, [kind]: { version, at: new Date(now).toISOString() } };
+    const last = this.config.autoTried?.[kind];
+    this.config.autoTried = { ...this.config.autoTried, [kind]: { version, at: new Date(now).toISOString(), times: last?.version === version ? (last.times ?? 1) + 1 : 1 } };
     this.note();
   }
 

@@ -84,7 +84,14 @@ jobs:
           P12: ${{ secrets.PERCH_SIGNING_P12 }}
           P12_PASSWORD: ${{ secrets.PERCH_SIGNING_P12_PASSWORD }}
         run: |
-          if [ -z "$P12" ]; then echo "No signing secrets: the app stays signed ad hoc."; exit 0; fi
+          if [ -z "$P12" ]; then
+            # (Signed by nobody, an update would take every Mac's Screen Recording and Accessibility away.)
+            case "$GITHUB_REPOSITORY:$VERSION" in
+              Just-Rice/perch:*-*) ;;
+              Just-Rice/perch:*) echo "::error::No signing secrets, and this is a release."; exit 1 ;;
+            esac
+            echo "No signing secrets: the app stays signed ad hoc."; exit 0
+          fi
           printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/perch-signing.p12"
           host/scripts/sign-with-p12.sh "$RUNNER_TEMP/perch-signing.p12" "$P12_PASSWORD" "$RUNNER_TEMP/out/Perch.app" --options runtime
           host/scripts/sign-with-p12.sh "$RUNNER_TEMP/perch-signing.p12" "$P12_PASSWORD" "$RUNNER_TEMP/out-intel/Perch.app" --options runtime

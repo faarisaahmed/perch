@@ -34,6 +34,7 @@ async function rig({ autoUpdate = false } = {}) {
     takeUpdateResult: async () => { const l = result.line; result.line = null; return l; },
     installedVersion: async (dir) => { installDirs.push(dir); return disk.version; },
     checkForUpdate: async () => { latest.checks++; return latest.release; },
+    checkLatest: async () => { latest.checks++; return latest.offline ? { answered: false, update: null } : { answered: true, update: latest.release }; },
     installUpdate: (opts) => { installs.push(t); installDirs.push(opts?.installDir); return { started: true }; },
   };
   const rendezvous = { connectedCount: 1, status: () => [] };
@@ -146,6 +147,37 @@ test('automatic updates: off by default, then only when idle, and once per versi
   r.advance(10 * MIN);
   assert.equal(await r.c.tick(), null, 'not again for the same version straight away');
   assert.equal(r.installs.length, 1);
+  r.done();
+});
+
+test('a version that keeps being undone is tried every six hours at first, then every three days; a newer one at once', async () => {
+  const r = await rig({ autoUpdate: true });
+  r.latest.release = { version: '0.3.3', url: '', notes: '' };
+  await r.c.checkForUpdates();
+  const tries = async hours => { const n = r.installs.length; for (let i = 0; i < hours * 2; i++) { r.advance(30 * MIN); await r.c.tick(); } return r.installs.length - n; };
+  assert.equal(await tries(13), 3);
+  assert.equal(await tries(65), 0);
+  assert.equal(await tries(12), 1);
+  r.latest.release = { version: '0.3.4', url: '', notes: '' };
+  await r.c.checkForUpdates();
+  assert.equal(await tries(1), 1);
+  r.done();
+});
+
+test('a check that got no answer forgets nothing, and is made again in twenty minutes', async () => {
+  const r = await rig();
+  r.latest.release = { version: '0.3.3', url: '', notes: '' };
+  await r.c.checkForUpdates();
+  r.latest.offline = true;
+  r.advance(24 * HOUR); await r.c.tick();
+  assert.deepEqual([r.latest.checks, r.c.update?.version], [2, '0.3.3'], 'still offered');
+  r.advance(19 * MIN); await r.c.tick();
+  assert.equal(r.latest.checks, 2);
+  r.latest.offline = false; r.latest.release = null;
+  r.advance(MIN); await r.c.tick();
+  assert.deepEqual([r.latest.checks, r.c.update], [3, null], 'an answer counts');
+  r.advance(HOUR); await r.c.tick();
+  assert.equal(r.latest.checks, 3);
   r.done();
 });
 

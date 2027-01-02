@@ -42,6 +42,7 @@ const AUTO_UPDATE_RETRY_MS = 6 * 60 * 60 * 1000;
 // How often to ask GitHub for a new version: daily, or every six hours when Perch may update itself.
 const UPDATE_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 const AUTO_UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+const UPDATE_ASK_AGAIN_MS = 20 * 60 * 1000; // after a check that got no answer
 
 const publicDevice = d => ({ id: d.id, label: d.label, createdAt: d.createdAt ?? null, lastUsedAt: d.lastUsedAt ?? null });
 
@@ -129,6 +130,7 @@ export class Controller {
     this.installed = null;
     this.lastBusyAt = now();
     this.lastUpdateCheckAt = null;
+    this.updateAnswered = true;
     this.maintenanceTimer = null;
   }
 
@@ -470,7 +472,7 @@ export class Controller {
       case 'login-item-off': return this.updateSettings({ loginItem: false });
       case 'check-updates': {
         const u = await this.checkForUpdates();
-        return this._notify('Perch', u ? `Perch ${u.version} is available.` : 'Perch is up to date.');
+        return this._notify('Perch', u ? `Perch ${u.version} is available.` : this.updateAnswered ? 'Perch is up to date.' : 'Couldn’t check for updates. Check the internet connection and try again.');
       }
       case 'update': return this.installUpdate();
       case 'restart': return this.relaunch('the menu bar');
@@ -1393,8 +1395,10 @@ export class Controller {
     try {
       const opts = { log: m => log.info(m) };
       const r = this.updater.checkLatest ? await this.updater.checkLatest(this.hv, opts)
-        : { answered: false, update: (await this.updater.checkForUpdate(this.hv, opts)) ?? null };
-      this.update = r.update ?? null;
+        : { answered: true, update: (await this.updater.checkForUpdate(this.hv, opts)) ?? null };
+      // No answer (just awake, no network, GitHub's limit): what was known still holds, and it is asked again soon.
+      if (r.answered) this.update = r.update ?? null;
+      this.updateAnswered = r.answered;
       // GitHub said this is the newest Perch: the menu bar says so (a check that couldn't get an answer says nothing).
       this.upToDate = r.answered && !this.update ? { version: this.hv, at: new Date(this.now()).toISOString() } : null;
     } catch (e) {
@@ -1449,7 +1453,7 @@ export class Controller {
     }
     this.saidUnsaved = why;
     if (this.updater?.checkForUpdate && !this.config.test && this.lastUpdateCheckAt !== null &&
-        t - this.lastUpdateCheckAt >= (this.store.settings.autoUpdate ? AUTO_UPDATE_CHECK_EVERY_MS : UPDATE_CHECK_EVERY_MS)) {
+        t - this.lastUpdateCheckAt >= (!this.updateAnswered ? UPDATE_ASK_AGAIN_MS : this.store.settings.autoUpdate ? AUTO_UPDATE_CHECK_EVERY_MS : UPDATE_CHECK_EVERY_MS)) {
       await this.checkForUpdates().catch(() => {});
     }
     await this.refreshInstalled();

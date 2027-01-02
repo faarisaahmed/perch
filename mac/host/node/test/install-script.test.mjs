@@ -54,16 +54,18 @@ test("Perch's Update always asks for the latest release, even when Perch was ope
 
 // The whole script, in a folder of its own: a made-up Perch 1 that is running, a release of Perch 2, and stand-ins for the
 // commands that would reach this Mac's own Perch. `faulty`: shell for one of them, put before what it does otherwise.
-async function update(t, faulty = {}) {
+// `named`: whether the folder is given (--dir), or to be found out.
+async function update(t, faulty = {}, { named = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'perch-install-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const apps = join(dir, 'Apps'), bin = join(dir, 'bin'), said = join(dir, 'said'), running = join(dir, 'running');
   const app = (where, version) => {
-    mkdirSync(join(where, 'Perch.app/Contents'), { recursive: true });
+    mkdirSync(join(where, 'Perch.app/Contents/Helpers'), { recursive: true });
+    writeFileSync(join(where, 'Perch.app/Contents/Helpers/node'), '', { mode: 0o755 });
     writeFileSync(join(where, 'Perch.app/Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict>
       <key>CFBundleIdentifier</key><string>io.github.just-rice.perch</string><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`);
   };
-  app(apps, '1'); app(join(dir, 'new'), '2');
+  app(apps, '1'); app(join(dir, 'new'), '2'); app(join(dir, 'Other'), '1');
   execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', join(dir, 'new/Perch.app'), join(dir, 'Perch.zip')]);
   const zip = readFileSync(join(dir, 'Perch.zip'));
   writeFileSync(said, ''); writeFileSync(running, '');
@@ -71,7 +73,8 @@ async function update(t, faulty = {}) {
   const version = `$(/usr/bin/defaults read "$APPS/Perch.app/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo none)`;
   const commands = {
     codesign: 'exit 0', sleep: '/bin/sleep 0.01',
-    pgrep: '[ -e "$RUNNING" ]', pkill: 'rm -f "$RUNNING"',
+    pgrep: '[ -e "$RUNNING" ] && echo 77',
+    ps: 'echo "$APPS/Perch.app/Contents/MacOS/Perch"', mdfind: 'echo "$OTHER/Perch.app"', pkill: 'rm -f "$RUNNING"',
     osascript: `echo "quit beside $(ls "$APPS" | sed 's/[.][0-9]*$//' | tr '\\n' ' ')" >> "$SAID"; rm -f "$RUNNING"`,
     open: `echo "open ${version}" >> "$SAID"; touch "$RUNNING"`,
     ditto: '/usr/bin/ditto "$@"', mv: '/bin/mv "$@"', rm: '/bin/rm "$@"',
@@ -88,8 +91,11 @@ async function update(t, faulty = {}) {
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   t.after(() => server.close());
+  // (Never this Mac's own /Applications, whatever the script decides.)
+  const script = join(dir, 'install.sh');
+  writeFileSync(script, readFileSync(SCRIPT, 'utf8').replaceAll('/Applications', join(dir, 'NotHere')));
   const code = await new Promise(resolve => {
-    const p = spawn('/bin/bash', [SCRIPT, '--update', '--dir', apps], { stdio: 'ignore', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, APPS: apps,
+    const p = spawn('/bin/bash', [script, '--update', ...(named ? ['--dir', apps] : [])], { stdio: 'ignore', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, APPS: apps, OTHER: join(dir, 'Other'),
       SAID: said, RUNNING: running, PERCH_RELEASES_API: `http://127.0.0.1:${server.address().port}/releases` } });
     p.on('close', (c, sig) => resolve(sig ?? c));
   });
@@ -115,6 +121,36 @@ test('an update that fails or is stopped leaves a whole Perch, and it runs', { s
   const stopped = await update(t, { mv: 'case "$1" in *.new.*) kill -TERM $PPID; exit 1;; esac' });
   assert.deepEqual(stopped, { ...old, code: stopped.code, said: [stopped.said[0], 'open 1'] });
   assert.ok([143, 'SIGTERM', 1].includes(stopped.code), `${stopped.code}`);
+});
+
+test('an update that never comes up is undone: the Perch before it is back, and it runs', { skip: !onMac && 'macOS only' }, async t => {
+  const v2 = '[ "$(/usr/bin/defaults read "$APPS/Perch.app/Contents/Info" CFBundleShortVersionString)" = 2 ]';
+  const back = { code: 1, said: ['quit beside Perch.app Perch.app.new ', 'open 2', 'open 1'], left: ['Perch.app'], running: true, version: '1' };
+  // It quits at once.
+  assert.deepEqual(await update(t, { open: `if ${v2}; then echo "open 2" >> "$SAID"; exit 0; fi` }), back);
+  // Its host can't start: another one each time it is looked at, or none.
+  assert.deepEqual(await update(t, { pgrep: `case "$*" in *Helpers/node*) if ${v2}; then echo $RANDOM$RANDOM; exit 0; fi;; esac` }), back);
+  assert.deepEqual(await update(t, { pgrep: `case "$*" in *Helpers/node*) if ${v2}; then exit 1; fi;; esac` }), back);
+  // macOS won't open it at all.
+  const refused = await update(t, { open: `if ${v2}; then exit 1; fi` });
+  assert.deepEqual(refused, { ...back, said: [back.said[0], 'open 1'] });
+  // Nor the old one the first time.
+  assert.deepEqual(await update(t, { open: `if ${v2}; then echo "open 2" >> "$SAID"; exit 0; fi; if [ ! -e "$SAID.no" ]; then touch "$SAID.no"; exit 1; fi` }), back);
+  // One that comes up slowly stays.
+  const slow = await update(t, { pgrep: `case "$*" in *Helpers/node*) echo . >> "$RUNNING.asked"; [ $(wc -l < "$RUNNING.asked") -gt 150 ] || exit 1;; esac` });
+  assert.deepEqual(slow, { ...back, code: 0, said: back.said.slice(0, 2), version: '2' });
+});
+
+test('an update from another signer is not installed: macOS would take its permissions away', { skip: !onMac && 'macOS only' }, async t => {
+  const by = (was, is) => update(t, { codesign: `case "$*" in "-d -r- $APPS"*) echo 'designated => ${was}';; "-d -r- "*) echo 'designated => ${is}';; esac` });
+  const kept = await by('identifier "perch" and certificate root = H"1"', 'cdhash H"2"');
+  assert.deepEqual(kept, { code: 1, said: [], left: ['Perch.app'], running: true, version: '1' });
+  assert.equal((await by('identifier "perch" and certificate root = H"1"', 'identifier "perch" and certificate root = H"1"')).version, '2');
+  assert.equal((await by('cdhash H"1"', 'cdhash H"2"')).version, '2', 'one signed by nobody loses nothing');
+});
+
+test('an update goes to the Perch that runs, whichever copy Spotlight names first', { skip: !onMac && 'macOS only' }, async t => {
+  assert.equal((await update(t, {}, { named: false })).version, '2');
 });
 
 test('the installer opens Perch without its own settings, so they never reach Perch or its updates', () => {

@@ -2400,6 +2400,23 @@ test('more pointer moves at once than are let through: the pointer ends where th
   tm.mock.timers.reset();
 });
 
+test('scrolling held up on the way and come at once takes no click or key with it', () => {
+  const took = [], t = 0, limit = new RateLimiter({ ...INPUT_RATE, now: () => t });
+  const s = Object.assign(Object.create(Session.prototype), { state: 'ready', guest: false, now: () => t, inputDone: 0, inputEarly: new Map(), timers: new Set(),
+    inputRate: limit, pressRate: new RateLimiter({ ...INPUT_RATE, now: () => t }), pointerRate: new RateLimiter({ ...POINTER_RATE, now: () => t }),
+    stats: { inputRejected: 0, inputForwarded: 0 }, hub: { input: (_, m) => { took.push(m.t); return true; } } });
+  const put = m => s._onInput(JSON.stringify(m), 'input');
+  for (let i = 0; i < 360; i++) put({ t: 'w', x: 0.5, y: 0.5, dx: 0, dy: 3 });
+  assert.equal(took.length, INPUT_RATE.burst);
+  took.length = 0;
+  put({ t: 'b', b: 0, d: true, x: 0.5, y: 0.5, n: 1 }); put({ t: 'b', b: 0, d: false, x: 0.5, y: 0.5, n: 1 });
+  put({ t: 'k', c: 'KeyA', k: 'a', d: true, m: 0 }); put({ t: 'k', c: 'KeyA', k: 'a', d: false, m: 0 }); put({ t: 'rel' });
+  put({ t: 'txt', s: '"t":"b"' });
+  assert.deepEqual(took, ['b', 'b', 'k', 'k', 'rel']);
+  for (let i = 0; i < 400; i++) put({ t: 'k', c: 'KeyA', k: 'a', d: true, m: 0 });
+  assert.equal(took.length, INPUT_RATE.burst, 'an allowance of their own, not none at all');
+});
+
 test('a viewer silent for ten seconds, or out of sight, holds nothing down; one whose relay connection just closed still does', async () => {
   const took = [], s = Object.assign(Object.create(Session.prototype), { state: 'ready', resting: false, renews: true, pinged: true, heard: true, silent: 0, away: false, now: () => 0,
     controlRate: { take: () => true }, clipPartRate: { take: () => true }, stats: {}, hub: { input: (_, m) => took.push(m), restChanged() {} }, media: { stop() {} }, chain: Promise.resolve(), _send() {} });
