@@ -233,10 +233,14 @@ export class Session {
 
   async _onControlOpen() {
     if (this.state === 'ready' && this.pathless) {
-      const target = this.media.bitrate.target;
+      // (What the link carried: where it last ran out, or else the most so far. By the target alone each new path began at 85% of the
+      // one before: after a dozen on a 20 Mbit/s link, 3 of 6 Mbit/s and 30 frames a second, for good; January 2027.)
+      // Cut since, with the place forgotten by now: what it was cut to. A limit that was itself only a memory holds nothing back.
+      const { room = 0, target = 0, ceilingHinted, lastDecrease } = this.media.bitrate;
+      const was = this.linkWas = room > 0 && !ceilingHinted ? room : lastDecrease ? target : Math.max(target, room, this.linkWas ?? 0);
       this.pathless = false;
       this._startMedia();
-      if (target > 0) this.media.bitrate.startFrom(Math.max(FLOOR_KBPS, Math.round(target)));
+      if (was > 0) this.media.bitrate.startFrom(Math.max(FLOOR_KBPS, Math.round(was)));
       this._pathBack(this.renewN);
       return;
     }

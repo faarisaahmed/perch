@@ -4,7 +4,7 @@
 //     Backspace, Enter, Tab and arrows);
 //   - the keys bar: sticky ⌘ ⌥ ⌃ ⇧, Esc, Tab, arrows and a few Mac shortcuts.
 // Our own controls (the toolbar, its menus) keep their keys.
-import { keyMessage, keyMap, isModifierCode as isModifier, HeldKeys, pressMessages, SHORTCUTS, charToKey, textMessages, SHIFT, META } from './keys.js';
+import { keyMessage, altGrText, keyMap, isModifierCode as isModifier, HeldKeys, pressMessages, SHORTCUTS, charToKey, textMessages, SHIFT, ALT, META } from './keys.js';
 
 // The keys bar's scroll buttons: a tap scrolls about as far as a mouse wheel's notch; holding scrolls steadily (about
 // 800 px a second) after a short wait, so a quick tap never turns into a long scroll.
@@ -23,8 +23,8 @@ export class KeyboardInput {
   // on the Mac itself, so the key is held back and the browser's own paste event is let through.
   // remap(): the person's own remapped keys ({code: code}, ui/prefs.js keyRemap), on top of swapCtrlCmd().
   constructor({ surface, softkbd, keysBar, session, swapCtrlCmd, remap = () => ({}), enabled = () => true, onActivity = () => {},
-    shortcut = id => SHORTCUTS[id], onPasteKey = () => false, onScroll = () => {} }) {
-    Object.assign(this, { surface, softkbd, keysBar, session, swapCtrlCmd, remap, enabled, onActivity, shortcut, onPasteKey, onScroll });
+    shortcut = id => SHORTCUTS[id], onPasteKey = () => false, onScroll = () => {}, modsHeld = () => 0 }) {
+    Object.assign(this, { surface, softkbd, keysBar, session, swapCtrlCmd, remap, enabled, onActivity, shortcut, onPasteKey, onScroll, modsHeld });
     this.down = new Set(); // this keyboard's keys held down now (its own codes, before any remapping)
     this.heldBackV = false;
     this.held = new HeldKeys();
@@ -121,6 +121,17 @@ export class KeyboardInput {
     // attached to the tablet reports real key codes, so those, and the special keys, go as keys.
     if (inSoft && !e.code && !OWN_KEYS.has(e.key)) return;
     const map = keyMap({ swapCtrlCmd: this.swapCtrlCmd(), remap: this.remap() });
+    const special = altGrText(e);
+    if (special) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onActivity(e);
+      // (AltGr itself went out as Alt, on Windows with a Ctrl before it, which may be ⌘ by now: not held while the text is typed.)
+      for (const [c, k] of [...this.held.held]) if (/^(Alt|Control|Meta)/.test(c)) for (const m of this.held.handle({ t: 'k', c, k, d: false, m: 0 })) this._typed(m);
+      this._typed({ t: 'txt', s: special });
+      if (this.sticky) this._setSticky(0); // (latched for one key, and this was it)
+      return;
+    }
     const msg = keyMessage(e, { map, held: this.down });
     if (!msg) {
       if (map[e.code] === '') e.preventDefault(); // a key turned off does nothing here either
@@ -146,7 +157,7 @@ export class KeyboardInput {
     e.stopPropagation();
     this.onActivity(e);
     if (this.sticky && msg.d && !isModifier(msg.c)) {
-      for (const m of pressMessages(msg.c, msg.k, msg.m | this.sticky)) this._typed(m);
+      for (const m of pressMessages(msg.c, msg.k, msg.m | this.sticky, this.modsHeld())) this._typed(m);
       this._setSticky(0);
       return;
     }
@@ -156,7 +167,7 @@ export class KeyboardInput {
 
   // What is typed after a paste waits for it: Enter got to the Mac before the picture or text it was meant to send.
   // (Not the letting go of the paste's own keys: clicks and scrolling meanwhile would be with Ctrl or ⌘ held.)
-  _typed(m) { if (this.afterPaste && (m.d || this.afterPaste.length)) this.afterPaste.push(m); else this.session.sendInput(m); }
+  _typed(m) { if (this.afterPaste && (m.d || m.t === 'txt' || this.afterPaste.length)) this.afterPaste.push(m); else this.session.sendInput(m); }
   pasteOver() {
     clearTimeout(this.afterTimer);
     const typed = this.afterPaste ?? [];
@@ -179,7 +190,8 @@ export class KeyboardInput {
       this._press(SHORTCUTS.enter);
     } else if (type === 'deleteContentBackward' || type === 'deleteWordBackward') {
       e.preventDefault();
-      this._press(SHORTCUTS.delete);
+      // (An iPhone's ⌫ held for long deletes word by word: so does the Mac with Option.)
+      this._press(type === 'deleteWordBackward' ? { ...SHORTCUTS.delete, m: ALT } : SHORTCUTS.delete);
     } else if (type === 'deleteContentForward') {
       e.preventDefault();
       this._press({ code: 'Delete', key: 'Delete', m: 0 });
@@ -201,7 +213,7 @@ export class KeyboardInput {
       // ⌘ then "c" means the shortcut ⌘C, not the letter c.
       for (const ch of s) {
         const k = charToKey(ch);
-        if (k) for (const m of pressMessages(k.code, k.key, this.sticky | (k.shift ? SHIFT : 0))) this.session.sendInput(m);
+        if (k) for (const m of pressMessages(k.code, k.key, this.sticky | (k.shift ? SHIFT : 0), this.modsHeld())) this.session.sendInput(m);
       }
       this._setSticky(0);
       return;
@@ -274,7 +286,7 @@ export class KeyboardInput {
     // One of the Mac's special keys (volume, brightness, media): the Mac app presses it itself.
     if (s.sys) this.session.sendInput({ t: 'sys', k: s.sys });
     else if (s.text !== undefined) this._typeText(s.text);
-    else for (const m of pressMessages(s.code, s.key, s.m | this.sticky)) this.session.sendInput(m);
+    else for (const m of pressMessages(s.code, s.key, s.m | this.sticky, this.modsHeld())) this.session.sendInput(m);
     this._setSticky(0);
   }
 

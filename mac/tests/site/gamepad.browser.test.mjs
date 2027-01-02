@@ -328,3 +328,98 @@ test('phone: move a control, change what it presses, and the layout is kept and 
   assert.ok(url);
   assert.deepEqual(page.problems(), []);
 });
+
+// A layout of the test's own.
+const use = (page, controls) => page.eval(`(() => { const p = window.__perch.viewer.pad; p.layouts = [{ id: 'mine', name: 'Mine', rest: 'touch', look: 1, alpha: .6, controls: ${JSON.stringify(controls)} }];
+  p.prefs.set('pads', p.layouts); p.prefs.set('pad', 'mine'); p.toggle(true); p.render(); })()`);
+
+test('phone: the window changes under a finger, and nothing stays down; modifiers two controls share; a scroll button set to hold', async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE_LANDSCAPE, ua: UA.iphone, name: 'gamepad-held' });
+  await ready(page);
+  await use(page, [
+    { id: 'st', kind: 'stick', x: .2, y: .6, s: .4, keys: ['KeyW', 'KeyA', 'KeyS', 'KeyD'] },
+    { id: 'run', kind: 'button', x: .6, y: .7, s: .15, to: { k: 'ShiftLeft' }, toggle: true, label: 'Run' },
+    { id: 'one', kind: 'button', x: .75, y: .7, s: .15, to: { k: 'Digit1', m: 1 }, label: 'One' },
+    { id: 'wh', kind: 'button', x: .9, y: .7, s: .15, to: { w: 1 }, toggle: true, label: 'Roll' },
+  ]);
+  const stick = await spot(page, '#padLayer .pad-stick');
+  const tap = async label => { const c = await ctl(page, label); await page.touch('touchStart', [{ id: 1, x: c.x, y: c.y }]); await sleep(40); await page.touch('touchEnd', []); await sleep(40); };
+
+  // A browser bar comes or goes: still walking, and the key comes up with the finger.
+  let n = await count(page);
+  await page.touch('touchStart', [{ id: 1, x: stick.x, y: stick.y - stick.r * 0.7 }]);
+  await sleep(40);
+  await page.eval(`window.__was = document.querySelector('#padLayer .pad-stick'); dispatchEvent(new Event('resize'))`);
+  await sleep(40);
+  assert.deepEqual(keysIn(await messages(page, n)), ['KeyW↓'], 'goes on walking');
+  assert.equal(await page.eval(`window.__was.isConnected`), true, 'the control under the finger stays');
+  await page.touch('touchEnd', []);
+  await sleep(40);
+  assert.deepEqual(keysIn(await messages(page, n)), ['KeyW↓', 'KeyW↑']);
+  // The phone turned: let go at once, and the next press works as ever.
+  n = await count(page);
+  await page.touch('touchStart', [{ id: 1, x: stick.x, y: stick.y - stick.r * 0.7 }]);
+  await sleep(40);
+  await page.eval(`(() => { const p = window.__perch.viewer.pad; p.wide = !p.wide; dispatchEvent(new Event('resize')); })()`);
+  await sleep(40);
+  assert.deepEqual(keysIn(await messages(page, n)), ['KeyW↓', 'KeyW↑']);
+  await page.touch('touchEnd', []);
+
+  // The same, told only by the layer's own size (no resize event of the window).
+  n = await count(page);
+  await page.touch('touchStart', [{ id: 1, x: stick.x, y: stick.y - stick.r * 0.7 }]);
+  await sleep(40);
+  await page.eval(`(() => { const l = document.getElementById('padLayer'), r = l.getBoundingClientRect(); l.style.cssText += ';right:auto;bottom:auto;width:' + r.height * .8 + 'px;height:' + r.height + 'px'; })()`);
+  await page.waitFor(`window.__perch.viewer.pad.wide === false`, { what: 'the new shape noticed' });
+  assert.deepEqual(keysIn(await messages(page, n)), ['KeyW↓', 'KeyW↑'], 'let go');
+  await page.touch('touchEnd', []);
+  await page.eval(`(() => { const l = document.getElementById('padLayer'); for (const p of ['right', 'bottom', 'width', 'height']) l.style.removeProperty(p); })()`);
+  await page.waitFor(`window.__perch.viewer.pad.wide === true`, { what: 'as before' });
+
+  // Run holds Shift: the button for Shift+1 leaves it down, and what the keys bar presses goes with it.
+  n = await count(page);
+  await tap('Run');
+  await tap('One');
+  assert.deepEqual(keysIn(await messages(page, n)), ['ShiftLeft↓+1', 'Digit1↓+1', 'Digit1↑+1']);
+  n = await count(page);
+  await page.eval(`window.__perch.viewer.keys.press({ code: 'ArrowRight', key: 'ArrowRight', m: 0 })`);
+  assert.deepEqual(keysIn(await messages(page, n)), ['ArrowRight↓+1', 'ArrowRight↑+1']);
+  n = await count(page);
+  await tap('Run');
+  await tap('One');
+  assert.deepEqual(keysIn(await messages(page, n)), ['ShiftLeft↑', 'ShiftLeft↓+1', 'Digit1↓+1', 'Digit1↑+1', 'ShiftLeft↑'], 'by itself it brings its own');
+
+  n = await count(page);
+  await tap('Roll');
+  assert.ok((await messages(page, n)).some(m => m.t === 'w'), 'a scroll button scrolls, held down or not');
+});
+
+test('a stick that moves the mouse is as fast on a screen that refreshes half or twice as often', async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE_LANDSCAPE, ua: UA.iphone, name: 'gamepad-rate' });
+  await ready(page);
+  await use(page, [{ id: 'ms', kind: 'stick', x: .8, y: .6, s: .4, mouse: true }]);
+  const far = hz => page.eval(`(() => { const p = window.__perch.viewer.pad, raf = window.requestAnimationFrame, nudge = p.send.nudge; let cb = null, sum = 0;
+    window.requestAnimationFrame = f => { cb = f; return 1; }; p.send.nudge = x => { sum += x; };
+    p.fingers.set(9, { c: p.current.controls[0], lean: { dx: 1, dy: 0 }, held: [] }); p._spin();
+    for (let i = 0; i < ${hz}; i++) { const f = cb; cb = null; f(1000 + i * 1000 / ${hz}); }
+    p.fingers.delete(9); p.raf = 0; window.requestAnimationFrame = raf; p.send.nudge = nudge; return Math.round(sum); })()`);
+  const [half, usual, twice] = [await far(30), await far(60), await far(120)];
+  assert.ok(Math.abs(usual - 840) < 20, `${usual}`);
+  for (const v of [half, twice]) assert.ok(Math.abs(v / usual - 1) < 0.05, `${half} ${usual} ${twice}`);
+});
+
+test('editor: a name typed, then Done at once; a control dropped under the bar can be picked up again', async () => {
+  const page = await openPage(stack, demoUrl(), { view: PHONE_LANDSCAPE, ua: UA.iphone, name: 'gamepad-names' });
+  await ready(page);
+  await use(page, [{ id: 'b', kind: 'button', x: .3, y: .6, s: .12, to: { k: 'KeyE' }, label: 'Use' }]);
+  await page.eval(`(() => { const p = window.__perch.viewer.pad; p.edit(true); p.selected = 'b'; p.render(); })()`);
+  await page.eval(`(() => { const i = document.querySelector('.pad-panel input[type=text]'); window.__done = document.querySelector('.pad-done'); i.value = 'Open'; i.dispatchEvent(new Event('change')); })()`);
+  assert.equal(await page.eval(`window.__done.isConnected`), true, 'the button under the finger is still there for its click');
+  assert.equal(await page.eval(`document.querySelector('#padLayer .pad-ctl').textContent`), 'Open');
+  const from = await ctl(page, 'Open'), bar = await spot(page, '.pad-bar');
+  await page.touch('touchStart', [{ id: 1, x: from.x, y: from.y }]);
+  for (let i = 1; i <= 5; i++) await page.touch('touchMove', [{ id: 1, x: from.x + (bar.x - from.x) * i / 5, y: from.y + (bar.y - from.y) * i / 5 }]);
+  await page.touch('touchEnd', []);
+  assert.equal(await page.eval(`(() => { const r = document.querySelector('#padLayer .pad-ctl').getBoundingClientRect();
+    return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.pad-ctl'); })()`), true, 'within reach');
+});

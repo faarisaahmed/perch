@@ -152,3 +152,19 @@ test('remapped keys: the code, key and modifier bits are the Mac key\'s; left an
   assert.equal(keyMessage(ev('keydown', 'KeyA', 'a'), { map: capsCtrl, held: new Set(['CapsLock', 'KeyA']) }).m, CTRL);
   assert.deepEqual(['KeyQ', 'Digit7', 'Space', 'Slash', 'F5', 'ArrowUp', 'ShiftRight'].map(keyForCode), ['q', '7', ' ', '/', 'F5', 'ArrowUp', 'Shift']);
 });
+
+test('AltGr characters go as text, AltGr shortcuts and everything else as keys', async () => {
+  const { altGrText } = await import('../../site/js/viewer/keys.js');
+  const ev = (over, graph = true) => ({ type: 'keydown', code: 'KeyQ', key: '@', ctrlKey: false, altKey: false, metaKey: false, getModifierState: n => n === 'AltGraph' && graph, ...over });
+  assert.equal(altGrText(ev()), '@');
+  assert.equal(altGrText(ev({ key: '€' })), '€');
+  for (const [e, why] of [[ev({}, false), 'no AltGr'], [ev({ type: 'keyup' }), 'let go'], [ev({ key: 'AltGraph' }), 'AltGr itself'], [ev({ key: 'ArrowLeft' }), 'no character'],
+    [ev({ altKey: true }), 'Option, in Firefox on a Mac'], [ev({ ctrlKey: true }), 'a shortcut'], [ev({ isComposing: true }), 'composing']]) assert.equal(altGrText(e), null, why);
+});
+
+test('a key pressed while something else holds a modifier goes with it, and leaves it down', async () => {
+  const { pressMessages } = await import('../../site/js/viewer/keys.js');
+  const said = list => list.map(m => `${m.c}${m.d ? '↓' : '↑'}${m.m}`);
+  assert.deepEqual(said(pressMessages('ArrowRight', 'ArrowRight', 0, 1)), ['ArrowRight↓1', 'ArrowRight↑1']);
+  assert.deepEqual(said(pressMessages('KeyZ', 'z', 3, 1)), ['ControlLeft↓3', 'KeyZ↓3', 'KeyZ↑3', 'ControlLeft↑1']);
+});

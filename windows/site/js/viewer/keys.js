@@ -40,6 +40,13 @@ export function keyMessage(e, { swapCtrlCmd = false } = {}) {
   return { t: 'k', c: code, k: key, d: e.type === 'keydown', m };
 }
 
+// A character made with AltGr (the @ of a German keyboard: AltGr+Q), or null. Browsers name neither Ctrl nor Alt then, so the key
+// alone arrived, a plain q: it goes as text. (With Alt or Ctrl named it is a shortcut; Firefox on a Mac says AltGraph for Option.)
+export function altGrText(e) {
+  if (e.type !== 'keydown' || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || !e.getModifierState?.('AltGraph')) return null;
+  return typeof e.key === 'string' && [...e.key].length === 1 && e.key !== ' ' ? e.key : null;
+}
+
 // Remembers which keys the PC currently thinks are held, to fix two things browsers get wrong:
 // - on a Mac viewer, macOS never sends keyup for a key pressed while ⌘ is held (⌘C gives "C down" only), which would
 //   leave C stuck down on the PC; so letting go of ⌘ also lets go of everything pressed with it (with "⌘ is Ctrl" on,
@@ -80,18 +87,20 @@ const MOD_KEYS = [
 ];
 
 // A whole key press with modifiers held around it: modifiers down, key down, key up, modifiers up.
-export function pressMessages(code, key, m = 0) {
+// `already`: modifiers something else holds down (the game controls): they go along, and stay down.
+export function pressMessages(code, key, m = 0, already = 0) {
   const out = [];
-  let held = 0;
+  let held = already;
+  m |= already;
   for (const [bit, c, k] of MOD_KEYS) {
-    if (!(m & bit)) continue;
+    if (!(m & bit & ~already)) continue;
     held |= bit;
     out.push({ t: 'k', c, k, d: true, m: held });
   }
   out.push({ t: 'k', c: code, k: key, d: true, m });
   out.push({ t: 'k', c: code, k: key, d: false, m });
   for (const [bit, c, k] of [...MOD_KEYS].reverse()) {
-    if (!(m & bit)) continue;
+    if (!(m & bit & ~already)) continue;
     held &= ~bit;
     out.push({ t: 'k', c, k, d: false, m: held });
   }

@@ -143,6 +143,7 @@ export class Viewer {
       shortcut: id => findShortcut(id, this.customKeys),
       onPasteKey: () => this._pasteKey(),
       onScroll: dy => this.pointer.scrollBy(dy),
+      modsHeld: () => this.pad?.modsHeld() ?? 0,
     });
     // ⌘V / Ctrl+V on the picture, with the clipboard shared: whatever was copied last, on either side, is pasted.
     this._on(window, 'paste', e => this._onPaste(e), true);

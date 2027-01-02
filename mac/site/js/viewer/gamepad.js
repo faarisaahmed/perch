@@ -126,15 +126,20 @@ export function keyMessages(v, down) {
 
 // The directions a stick leaning by (dx, dy) presses (each -1..1 of its reach; y grows downwards), as indexes into its
 // keys [up, left, down, right]. Eight equal slices: straight up presses up alone, up and to the right presses both.
-export function stickDirections(dx, dy, dead = DEAD) {
-  const r = Math.hypot(dx, dy);
-  if (!(r >= dead)) return [];
-  const slice = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)); // 0 right, 2 down, ±4 left, -2 up
-  const byslice = { 0: [3], 1: [3, 2], 2: [2], 3: [2, 1], 4: [1], [-4]: [1], [-3]: [1, 0], [-2]: [0], [-1]: [0, 3] };
-  return byslice[slice] ?? [];
+// `was`: those it pressed just before. They stay until it is clearly past their edge: a thumb trembling right on one tapped the
+// second key again and again.
+const SLICE = Math.PI / 4, PAST_EDGE = Math.PI / 36, STILL_LEANS = 0.85;
+const BY_SLICE = [[3], [3, 2], [2], [2, 1], [1], [1, 0], [0], [0, 3]]; // from the right, clockwise
+export function stickDirections(dx, dy, dead = DEAD, was = []) {
+  const r = Math.hypot(dx, dy), before = was.length ? BY_SLICE.findIndex(s => s.join() === was.join()) : -1;
+  if (!(r >= (before < 0 ? dead : dead * STILL_LEANS))) return [];
+  const angle = Math.atan2(dy, dx);
+  if (before >= 0 && Math.abs(turn(angle - before * SLICE)) <= SLICE / 2 + PAST_EDGE) return BY_SLICE[before];
+  return BY_SLICE[(Math.round(angle / SLICE) + 8) % 8];
 }
+const turn = a => a - 2 * Math.PI * Math.round(a / (2 * Math.PI)); // the same angle, between -180 and 180 degrees
 
-// How far a stick that moves the mouse moves it in one screen refresh, in this screen's pixels: slowly near the middle,
+// How far a stick that moves the mouse moves it in one screen refresh (a sixtieth of a second), in this screen's pixels: slowly near the middle,
 // quickly at the edge (squared), at most `top` px.
 export function stickSpeed(dx, dy, { dead = DEAD * 0.6, top = 14 } = {}) {
   const len = Math.hypot(dx, dy), r = Math.min(1, len);

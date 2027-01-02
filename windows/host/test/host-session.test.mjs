@@ -2035,6 +2035,25 @@ test('a new path, or back in sight after a rest: the speed and the size are foun
   assert.deepEqual(fine.done, ['key'], 'nor does a rest, on a link that never ran out');
 });
 
+// Over the relay each new path has a sender of its own, told what the link carried: where it last ran out, or the most so far.
+test('a relay path renewed again and again starts as fast as the first time', async () => {
+  const { BitrateController } = await import('../src/media.mjs'), { QUALITY } = await import('../../site/js/shared/proto.js');
+  let now = 0;
+  const s = Object.assign(Object.create(Session.prototype), { state: 'ready', pathless: true, renewN: 1, _pathBack() {},
+    _startMedia() { s.media = { bitrate: new BitrateController({ preset: QUALITY.balanced, now: () => now, startAt: 3000 }) }; } });
+  s._startMedia();
+  const first = s.media.bitrate.target, starts = [];
+  s.media.bitrate._set(QUALITY.balanced.kbps * 0.9);
+  for (let i = 0; i < 12; i++) { now += 15000; s.pathless = true; await s._onControlOpen(); starts.push(s.media.bitrate.target); }
+  assert.ok(Math.min(...starts) >= starts[0], `${first}: ${starts}`);
+  const after = async was => { s.media.bitrate = was; s.pathless = true; await s._onControlOpen(); return s.media.bitrate.target; };
+  assert.ok(await after({ room: 1000, target: 900 }) <= 1000, 'ran out: as it is, lower than before');
+  s.linkWas = 20000;
+  assert.ok(await after({ room: 0, target: 1305, lastDecrease: 5 }) <= 1305, 'cut, and where is forgotten by now: not at the speed from before the cut');
+  s.linkWas = 3300;
+  assert.equal(await after({ room: 3300, target: 14000, ceilingHinted: true }), QUALITY.balanced.kbps, 'better than it was remembered');
+});
+
 test('a signed-in viewer whose path died gets a new one, and stays signed in', async (t) => {
   const ctx = await pairedHost(t);
   const { v, end } = await passkey(t, ctx);

@@ -4,7 +4,7 @@
 //     Backspace, Enter, Tab and arrows);
 //   - the Key deck: sticky Win, Ctrl, Alt and Shift, Esc, Tab, arrows and Windows shortcuts.
 // Our own controls (the Dock, the Command palette, Tweaks) keep their keys.
-import { keyMessage, HeldKeys, pressMessages, SHORTCUTS, charToKey, textMessages, SHIFT, CTRL } from './keys.js';
+import { keyMessage, altGrText, HeldKeys, pressMessages, SHORTCUTS, charToKey, textMessages, SHIFT, CTRL } from './keys.js';
 
 // The Key deck's scroll buttons: a tap scrolls about as far as a mouse wheel's notch; holding scrolls steadily (about
 // 800 px a second) after a short wait, so a quick tap never turns into a long scroll.
@@ -121,6 +121,17 @@ export class KeyboardInput {
     // In the text box, letters from a phone keyboard come through as text (beforeinput); a physical keyboard
     // attached to the tablet reports real key codes, so those, and the special keys, go as keys.
     if (inSoft && !e.code && !OWN_KEYS.has(e.key)) return;
+    const special = altGrText(e);
+    if (special) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onActivity(e);
+      // (AltGr itself went out as Alt, on Windows with a Ctrl before it, which may be ⌘ by now: not held while the text is typed.)
+      for (const [c, k] of [...this.held.held]) if (/^(Alt|Control|Meta)/.test(c)) for (const m of this.held.handle({ t: 'k', c, k, d: false, m: 0 })) this._typed(m);
+      this._typed({ t: 'txt', s: special });
+      if (this.sticky) this._setSticky(0); // (latched for one key, and this was it)
+      return;
+    }
     const msg = keyMessage(e, { swapCtrlCmd: this.swapCtrlCmd() });
     if (!msg) return;
     // Paste: the browser's paste event (with this device's clipboard, pictures too) follows, if not prevented.
@@ -154,7 +165,7 @@ export class KeyboardInput {
 
   // What is typed after a paste waits for it: Enter got to the PC before the picture or text it was meant to send.
   // (Not the letting go of the paste's own keys: clicks and scrolling meanwhile would be with Ctrl or ⌘ held.)
-  _typed(m) { if (this.afterPaste && (m.d || this.afterPaste.length)) this.afterPaste.push(m); else this.session.sendInput(m); }
+  _typed(m) { if (this.afterPaste && (m.d || m.t === 'txt' || this.afterPaste.length)) this.afterPaste.push(m); else this.session.sendInput(m); }
   pasteOver() {
     clearTimeout(this.afterTimer);
     const typed = this.afterPaste ?? [];
@@ -177,7 +188,8 @@ export class KeyboardInput {
       this._press(SHORTCUTS.enter);
     } else if (type === 'deleteContentBackward' || type === 'deleteWordBackward') {
       e.preventDefault();
-      this._press(SHORTCUTS.delete);
+      // (An iPhone's ⌫ held for long deletes word by word: so does the PC with Ctrl.)
+      this._press(type === 'deleteWordBackward' ? { ...SHORTCUTS.delete, m: CTRL } : SHORTCUTS.delete);
     } else if (type === 'deleteContentForward') {
       e.preventDefault();
       this._press({ code: 'Delete', key: 'Delete', m: 0 });

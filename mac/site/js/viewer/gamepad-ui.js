@@ -28,6 +28,8 @@ const button = (text, onClick, cls = 'btn small') => {
 const TAP_PX = 8;
 // The wheel, held: one notch at once, then one each WHEEL_EVERY_MS after WHEEL_WAIT_MS.
 const WHEEL_WAIT_MS = 350, WHEEL_EVERY_MS = 90;
+const REFRESH_MS = 1000 / 60;
+const bitsOf = codes => [...codes].reduce((m, c) => m | (isModifierCode(c) ? modifierBit(c) : 0), 0);
 const KIND_NAMES = { button: 'Button', stick: 'Stick', dpad: 'D-pad', look: 'Look pad' };
 
 export class GamePad {
@@ -122,10 +124,35 @@ export class GamePad {
     this._renderPanel();
   }
 
+  // Another size of window. Drawn anew, a control under a finger would be out of the page when the finger lifts, and what it
+  // held stayed down on the computer: while playing, the controls stay and only their names are fitted. The phone turned under
+  // a finger: everything is somewhere else now, so the finger counts as lifted.
+  _resized(was = this.wide) {
+    if (this.editing) return this.render();
+    this._unit();
+    if (was !== undefined && was !== this.wide) this._liftAll();
+    for (const c of this.current?.controls ?? []) this._el(c.id)?.style.setProperty('--fs', this._nameSize(c));
+    for (const f of this.fingers.values()) if (f.el) this._aim(f);
+  }
+
+  // A stick's middle and reach on the screen.
+  _aim(f) {
+    const r = f.el.getBoundingClientRect();
+    f.cx = r.left + r.width / 2;
+    f.cy = r.top + r.height / 2;
+    f.reach = r.width / 2 * (f.c.kind === 'dpad' ? 0.9 : 0.75);
+  }
+
+  _liftAll() {
+    for (const f of this.fingers.values()) this._let(f);
+    this.fingers.clear();
+  }
+
   // The size controls are measured in: the layer's shorter side.
   _unit() {
     const r = this.layer.getBoundingClientRect();
     this.unit = Math.max(1, Math.min(r.width, r.height));
+    this.wide = r.width > r.height;
     this.layer.style.setProperty('--pad-u', `${this.unit}px`);
   }
 
@@ -136,9 +163,8 @@ export class GamePad {
     d.style.top = `${c.y * 100}%`;
     d.style.setProperty('--s', String(c.s));
     if (this.selected === c.id) d.classList.add('selected');
-    // The name's size: as large as fits across the control (a bold letter is about 0.7 of its height wide).
-    const text = c.kind === 'button' ? c.label ?? bindingName(c.to, { win: this.win }) : c.label ?? '';
-    d.style.setProperty('--fs', `${Math.round(Math.min(22, Math.max(9, c.s * this.unit * 0.78 / Math.max(2.4, [...text].length * 0.7))))}px`);
+    const text = this._nameOn(c);
+    d.style.setProperty('--fs', this._nameSize(c));
     if (c.kind === 'button') {
       d.append(el('span', { className: 'pad-label', textContent: text }));
       d.classList.toggle('on', this.toggled.has(c.id));
@@ -155,6 +181,11 @@ export class GamePad {
     d.setAttribute('aria-label', this._describe(c));
     return d;
   }
+
+  _nameOn(c) { return c.kind === 'button' ? c.label ?? bindingName(c.to, { win: this.win }) : c.label ?? ''; }
+
+  // The name's size: as large as fits across the control (a bold letter is about 0.7 of its height wide).
+  _nameSize(c) { return `${Math.round(Math.min(22, Math.max(9, c.s * this.unit * 0.78 / Math.max(2.4, [...this._nameOn(c)].length * 0.7))))}px`; }
 
   _keysLabel(keys) {
     const set = keySetOf(keys);
@@ -182,14 +213,14 @@ export class GamePad {
     this._on(L, 'contextmenu', e => e.preventDefault());
     this._on(window, 'blur', () => this.releaseAll());
     this._on(document, 'visibilitychange', () => { if (document.hidden) this.releaseAll(); });
-    this._on(window, 'resize', () => { if (this.shown) this.render(); });
+    this._on(window, 'resize', () => { if (this.shown) this._resized(); });
     if (typeof ResizeObserver === 'function') {
       // The first measure may come before the viewer is laid out; names are sized to the controls, so draw again.
       this.ro = new ResizeObserver(() => {
         if (!this.shown || this.drag) return;
-        const was = this.unit;
+        const { unit, wide } = this;
         this._unit();
-        if (Math.abs(was - this.unit) > 1) this.render();
+        if (Math.abs(unit - this.unit) > 1 || wide !== this.wide) this._resized(wide);
       });
       this.ro.observe(L);
     }
@@ -213,11 +244,8 @@ export class GamePad {
     if (!c) return; // the rest of the picture, set to look around: only movement counts
     if (c.kind === 'button') this._press(c, true);
     else if (c.kind === 'stick' || c.kind === 'dpad') {
-      const r = ctl.getBoundingClientRect();
-      f.cx = r.left + r.width / 2;
-      f.cy = r.top + r.height / 2;
-      f.reach = r.width / 2 * (c.kind === 'dpad' ? 0.9 : 0.75);
       f.el = ctl;
+      this._aim(f);
       ctl.classList.add('active');
       this._lean(f, e.clientX, e.clientY);
       if (c.mouse) this._spin();
@@ -284,20 +312,25 @@ export class GamePad {
     f.el.style.setProperty('--kx', `${(dx * 50).toFixed(1)}%`);
     f.el.style.setProperty('--ky', `${(dy * 50).toFixed(1)}%`);
     if (c.mouse) return;
-    const dirs = stickDirections(dx, dy, c.kind === 'dpad' ? DPAD_DEAD : DEAD);
+    const dirs = stickDirections(dx, dy, c.kind === 'dpad' ? DPAD_DEAD : DEAD, f.dirs);
+    f.dirs = dirs;
     f.el.dataset.dirs = dirs.join(' ');
     const now = dirs.map(i => c.keys[i]).filter(Boolean);
     const { down, up } = keyChanges(f.held, now);
     for (const k of up) this._key({ k }, false);
     for (const k of down) this._key({ k }, true);
-    f.held = now;
+    f.held = [...new Set(now)]; // (one key for two directions is let go once)
   }
 
-  // Mouse sticks move the mouse a little every screen refresh, for as long as they lean.
+  // Mouse sticks move the mouse a little every screen refresh, for as long as they lean: by the time gone by, as an iPhone saving
+  // its battery refreshes half as often, and others twice as often.
   _spin() {
     if (this.raf) return;
-    const tick = () => {
+    let last = 0;
+    const tick = now => {
       this.raf = 0;
+      const part = last ? Math.min(50, Math.max(0, now - last)) / REFRESH_MS : 1;
+      last = now;
       let any = false, x = 0, y = 0;
       for (const f of this.fingers.values()) {
         if (!f.c?.mouse || !f.lean) continue;
@@ -307,7 +340,7 @@ export class GamePad {
         y += v.y;
       }
       if (!any) return;
-      const k = this.current?.look ?? 1;
+      const k = (this.current?.look ?? 1) * part;
       if ((x || y) && this.enabled()) this.send.nudge(x * k, y * k);
       this.raf = requestAnimationFrame(tick);
     };
@@ -317,7 +350,7 @@ export class GamePad {
   // A button pressed or lifted. A toggle button flips on the press and ignores the lift.
   _press(c, down) {
     const e = this._el(c.id);
-    if (c.toggle) {
+    if (c.toggle && c.to.w === undefined) { // (nothing to hold down about a scroll button)
       if (!down) return;
       const on = !this.toggled.has(c.id);
       if (on) this.toggled.add(c.id); else this.toggled.delete(c.id);
@@ -356,23 +389,31 @@ export class GamePad {
     if (n > 0) this.keys.set(id, n); else this.keys.delete(id);
     if (down ? n !== 1 : n > 0) return;
     if (down && !this.enabled()) { this.keys.delete(id); return; }
-    const held = this._modsHeld();
-    for (const m of keyMessages(to, down)) this.send.key({ ...m, m: m.m | (isModifierCode(m.c) && !m.d ? held & ~modifierBit(m.c) : held) });
+    // (What the other controls hold stays as it is: a button for Shift+1 let go of the Shift that Run was holding.)
+    const others = this._heldKeys(id), bits = bitsOf(others);
+    for (const m of keyMessages(to, down)) {
+      if (others.has(m.c) && (!down || isModifierCode(m.c))) continue;
+      this.send.key({ ...m, m: m.m | bits | (down && isModifierCode(m.c) ? modifierBit(m.c) : 0) });
+    }
   }
 
-  _modsHeld() {
-    let m = 0;
+  // The keys the controls hold, with the modifiers that go with them (but for the one control's, `but`).
+  _heldKeys(but = null) {
+    const out = new Set();
     for (const id of this.keys.keys()) {
-      const [code] = id.split(':');
-      if (isModifierCode(code)) m |= modifierBit(code);
+      if (id === but) continue;
+      const [k, m] = id.split(':');
+      for (const msg of keyMessages({ k, m: Number(m) || 0 }, true)) out.add(msg.c);
     }
-    return m;
+    return out;
   }
+
+  // The modifiers among them: what is typed on the phone's keyboard or the keys bar meanwhile goes with them.
+  modsHeld() { return bitsOf(this._heldKeys()); }
 
   // Lets go of everything the controls hold on the Mac.
   releaseAll() {
-    for (const f of this.fingers.values()) this._let(f);
-    this.fingers.clear();
+    this._liftAll();
     clearTimeout(this.wheelTimer);
     clearInterval(this.wheelTimer);
     cancelAnimationFrame(this.raf);
@@ -434,7 +475,15 @@ export class GamePad {
     const d = this.drag;
     if (!d || d.id !== e.pointerId) return;
     this.drag = null;
-    if (d.moved) this._save();
+    if (!d.moved) return;
+    // Let go under the bar at the top it couldn't be picked up again: just below it then.
+    const bar = this.bar.getBoundingClientRect(), box = this.layer.getBoundingClientRect(), half = d.c.s * this.unit / 2;
+    const x = box.left + d.c.x * d.w, y = box.top + d.c.y * d.h;
+    if (bar.width && x + half / 2 > bar.left && x - half / 2 < bar.right && y - half / 2 < bar.bottom) {
+      d.c.y = Math.min(1, (bar.bottom - box.top + half) / d.h);
+      this._el(d.c.id)?.style.setProperty('top', `${d.c.y * 100}%`);
+    }
+    this._save();
   }
 
   _changed({ redraw = true } = {}) {
@@ -519,7 +568,7 @@ export class GamePad {
     }
     const label = el('input', { type: 'text', value: c.label ?? '', maxLength: 12, placeholder: 'Its own name (optional)', spellcheck: false });
     label.setAttribute('aria-label', 'Name on the control');
-    label.addEventListener('change', () => { const v = label.value.trim(); if (v) c.label = v; else delete c.label; this._changed(); });
+    label.addEventListener('change', () => { const v = label.value.trim(); if (v) c.label = v; else delete c.label; this._changed({ redraw: false }); this._el(c.id)?.replaceWith(this._control(c)); });
     rows.push(el('label', { className: 'pad-row' }, el('span', { textContent: 'Name' }), label));
     const size = el('input', { type: 'range', min: String(SIZE[0]), max: String(SIZE[1]), step: '0.01', value: String(c.s) });
     size.setAttribute('aria-label', 'Size');
@@ -614,7 +663,9 @@ export class GamePad {
       if (l) {
         const name = el('input', { type: 'text', value: l.name, maxLength: 40, spellcheck: false });
         name.setAttribute('aria-label', 'Name of this layout');
-        name.addEventListener('change', () => { if (name.value.trim()) { l.name = name.value.trim(); this._changed(); draw(); } });
+        name.addEventListener('change', () => { if (name.value.trim()) { l.name = name.value.trim(); this._changed({ redraw: false }); this._renderBar(); named(); } });
+        // (Only what shows the name: drawn anew, the button tapped to leave the box was gone before its click.)
+        const named = () => { const b = card.querySelector('.pad-item.current'); if (b) b.textContent = l.name; code.value = layoutCode(l); };
         const rest = el('select', { attrs: { 'aria-label': 'A finger elsewhere on the screen' } },
           el('option', { value: 'touch', textContent: 'touches the screen, as usual', selected: l.rest === 'touch' }),
           el('option', { value: 'look', textContent: 'looks around (moves the mouse)', selected: l.rest === 'look' }));

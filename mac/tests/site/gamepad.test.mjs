@@ -14,6 +14,23 @@ import { exportCode, importCode } from '../../site/js/viewer/bindings.js';
 const UP = 0, LEFT = 1, DOWN = 2, RIGHT = 3;
 const sorted = a => [...a].sort();
 
+test('a thumb trembling on the edge between two directions, or of the middle, keeps what it pressed', () => {
+  const at = (deg, r = 1) => [Math.cos(deg * Math.PI / 180) * r, Math.sin(deg * Math.PI / 180) * r];
+  let was = [], changes = 0;
+  for (let i = 0; i < 40; i++) {
+    const now = stickDirections(...at(-67.5 + (i % 2 ? 2 : -2)), DEAD, was);
+    if (now.join() !== was.join()) changes++;
+    was = now;
+  }
+  assert.equal(changes, 1, 'the first press only');
+  assert.deepEqual(stickDirections(...at(-60), DEAD, [UP]), [UP, RIGHT].sort(), 'clearly past it: the next');
+  assert.deepEqual(stickDirections(...at(178), DEAD, [LEFT]), [LEFT]);
+  assert.deepEqual(stickDirections(...at(-178), DEAD, [LEFT]), [LEFT], 'where the angle starts again');
+  assert.deepEqual(stickDirections(...at(0, DEAD * 0.9), DEAD, [RIGHT]), [RIGHT]);
+  assert.deepEqual(stickDirections(...at(0, DEAD * 0.8), DEAD, [RIGHT]), []);
+  assert.deepEqual(stickDirections(...at(90), DEAD, [RIGHT]), [DOWN], 'straight to another');
+});
+
 test('a stick presses the direction it leans, both keys on a diagonal, nothing in the middle', () => {
   assert.deepEqual(stickDirections(0, 0), []);
   assert.deepEqual(stickDirections(DEAD * 0.9, 0), [], 'a thumb resting near the middle presses nothing');
