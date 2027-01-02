@@ -181,7 +181,7 @@ export class FakeApp extends EventEmitter {
       this.inputs.push({ ev, at: Date.now() });
       this.event({ e: 'input-echo', ev });
       // As the app does after a left click is let go: the pretend text box is the top half of the screen.
-      if (ev.t === 'b' && ev.d === false && ev.b === 0) {
+      if (this.asksFocus !== false && ev.t === 'b' && ev.d === false && ev.b === 0) {
         setTimeout(() => this.event({ e: 'text-focus', editable: ev.y < 0.5, secure: false }), 30);
       }
       this.emit('input', ev);
@@ -212,6 +212,9 @@ export class FakeApp extends EventEmitter {
         break;
       case 'keyframe':
         this.player.keyframe();
+        break;
+      case 'text-focus':
+        this.asksFocus = cmd.on !== false;
         break;
       case 'mic':
         // The pretend app can't play on a device called "gone".

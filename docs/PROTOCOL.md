@@ -71,7 +71,7 @@ Messages (all carry `sid`, a random 16-byte base64url session id chosen by the v
 3. viewer → topic: `{t:"answer", sid, sdp, view?, fin?}` — the answer, sent when ICE gathering finishes, 50 ms after the
    first STUN (or, on the relay, TURN) address, or after 3 s. `view: 1`: this viewer sends `{t:"view", edge}` as soon
    as it is signed in, so the first picture waits for it (up to 400 ms); an older viewer's starts at once.
-   The message that completes the sign-in may carry it already, as `view: {edge?, kbps?, pointer?, quality?}`: the size and the
+   The message that completes the sign-in may carry it already, as `view: {edge?, kbps?, pointer?, focus?, quality?}`: the size and the
    link as last time, whether the pointer should be in the picture, and the quality chosen there (then `ready` says that quality).
 
 The viewer refuses a Mac whose `pv < MIN_PEER_PROTO` ("Update Perch on your Mac"); the Mac refuses a viewer whose
@@ -358,7 +358,7 @@ five minutes, as after a dropped connection; Esc three times at the Mac ends it.
 viewer → Mac: `{t:"quality", preset}` (`smooth | balanced | sharp`; `fast`, the old name of `smooth`, is still accepted), `{t:"display", id}`, `{t:"keyframe"}`, `{t:"view", edge}` (the longest edge
 of the picture on the viewer's screen in device pixels, for Macs with `view` in `caps`: the Mac never sends a bigger
 picture than that; with `pointer: false`, for Macs with `pointer` in `caps`, the picture comes without the mouse pointer, which the
-viewer draws itself: a phone, whose finger it then follows at once), `{t:"ping", n, ts}`, `{t:"bye"}`
+viewer draws itself: a phone, whose finger it then follows at once; with `focus: false` the viewer has no use for `textfocus` and the app stops looking, see `text-focus`), `{t:"ping", n, ts}`, `{t:"bye"}`
 (with `why`, a few plain words for the log, from a page that gave up on the connection).
 
 Mac → viewer, while the picture is without the pointer: `{t:"cur", n, w, h, hx, hy, sw, sh, png?}`, its shape: `n` names it, `png` (base64)
@@ -482,7 +482,9 @@ the Perch.app on disk is a different version from the one running, so the menu o
 about that permission for Perch, with `tccutil reset`, then asks again; answered with `permission-reset {which, ok}`),
 `audio-levels {speakers?, stream?}` (sound levels mid-session, as in `capture`; the first time speakers go below 1
 the app starts its sound tap, which then runs until capture stops), `relaunch {}` (Perch quits and opens again once the old process has gone; neither of these two runs in test runs),
-`open-url {url}`, `login-item {on}`, `keep-awake {on}`, `uninstall {}`, `quit {}`.
+`open-url {url}`, `login-item {on}`, `keep-awake {on}`, `text-focus {on}` (whether the app looks after each click if something waits for
+typing and sends `text-focus`; on until told otherwise, off for a viewer whose `view` says `focus: false`: it has a keyboard and
+has no use for the answer, and the first look makes a browser do its work for screen readers from then on), `uninstall {}`, `quit {}`.
 
 `state` is one of `starting | ready | needs-setup | offline | paused | connected | error`.
 

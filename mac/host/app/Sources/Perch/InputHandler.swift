@@ -14,6 +14,9 @@ final class InputHandler: @unchecked Sendable {
     var onTextFocus: (([String: Any]) -> Void)?
     private let focusQueue = DispatchQueue(label: "perch.text-focus", qos: .userInitiated)
     private var focusCheck = 0
+    private var asksFocus = true
+    /// Whether the viewer uses the answer (the host tells: `text-focus`).
+    func setAsksFocus(_ on: Bool) { queue.async { self.asksFocus = on } }
     /// The display being captured; input maps onto it (the main display when nothing is captured).
     var displayID: () -> UInt32? = { nil }
     /// When one window is being shown: the part of the screen in the picture (global points). Input maps onto that.
@@ -50,7 +53,7 @@ final class InputHandler: @unchecked Sendable {
             guard hold.pass(msg, type: JSONValue.string(msg["t"]) ?? "", at: ProcessInfo.processInfo.systemUptime) else { return }
             planner.bounds = bounds()
             perform(planner.plan(msg), for: msg)
-            if JSONValue.string(msg["t"]) == "b", JSONValue.bool(msg["d"]) == false, JSONValue.int(msg["b"]) == 0 {
+            if asksFocus, JSONValue.string(msg["t"]) == "b", JSONValue.bool(msg["d"]) == false, JSONValue.int(msg["b"]) == 0 {
                 checkTextFocus(x: JSONValue.number(msg["x"]) ?? 0, y: JSONValue.number(msg["y"]) ?? 0)
             }
         }

@@ -33,6 +33,8 @@ export async function signIn(conn, ctx, ui) {
   // and at what quality (lastview.js): the picture then starts at once. A PC without 'view' would refuse nothing, but has no use for it.
   const view = ctx.route !== 'guest' && conn.caps?.includes('view') ? signInView(ctx.prefs, hi.name, conn.via,
     conn.caps.includes('pointer') ? { touchFirst: ctx.touchFirst } : null) : null;
+  // (And whether it wants to hear if a click left something waiting for typing: viewer.js says it again with its own `view`.)
+  if (view && typeof ctx.touchFirst === 'boolean') view.focus = ctx.touchFirst;
   ctx.withView = msg => (view ? { ...msg, view } : msg);
   if (hi.route && hi.route !== ctx.route) throw new RoostError('protocol', { message: `PC answered for ${hi.route}` });
   ctx.onHi?.(hi);

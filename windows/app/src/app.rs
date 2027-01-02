@@ -55,6 +55,9 @@ impl Sink for HostOut {
 /// Input runs on its own thread, so pointer and keys keep flowing while the controller is busy.
 enum InputMsg { Frame(Vec<u8>), Paste, ReleaseAll(Option<mpsc::Sender<()>>) }
 
+/// Whether the viewer uses what text_focus() says (the host tells: `text-focus`). Asking has a price, see controller.mjs focusWanted.
+static ASKS_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 pub struct App {
     o: Options,
     tx: Sender<AppMsg>,
@@ -169,7 +172,8 @@ impl App {
                         hold(&planner);
                         perform(plan, Value::Object(msg.clone()));
                         // After a left click is let go: does the PC now wait for typing? (So a phone opens its keyboard.)
-                        if jsonv::s(&msg, "t") == Some("b") && jsonv::b(&msg, "d") == Some(false) && jsonv::i(&msg, "b") == Some(0) {
+                        if jsonv::s(&msg, "t") == Some("b") && jsonv::b(&msg, "d") == Some(false) && jsonv::i(&msg, "b") == Some(0)
+                            && ASKS_FOCUS.load(std::sync::atomic::Ordering::Relaxed) {
                             let y = jsonv::n(&msg, "y").unwrap_or(0.0);
                             let seq = focus_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                             let (fo, fs) = (focus_out.clone(), focus_seq.clone());
@@ -250,6 +254,7 @@ impl App {
     }
 
     fn send_hello(&mut self) {
+        ASKS_FOCUS.store(true, std::sync::atomic::Ordering::Relaxed); // what a new host takes it to do
         let synthetic = self.o.synthetic;
         let displays: Vec<Value> = if synthetic { vec![system::synthetic_display().json()] } else { sys::displays().iter().map(|d| d.json()).collect() };
         let os = sys::os_info();
@@ -519,6 +524,7 @@ impl App {
                 }
                 None => self.warn_host("login-item without on"),
             },
+            "text-focus" => ASKS_FOCUS.store(jsonv::b(&cmd, "on") != Some(false), std::sync::atomic::Ordering::Relaxed),
             "keep-awake" => self.pc.keep_awake(jsonv::b(&cmd, "on") == Some(true)),
             "uninstall" => {
                 info!("uninstalling");

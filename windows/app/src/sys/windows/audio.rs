@@ -414,7 +414,34 @@ impl AudioOut {
 
 impl Drop for AudioOut { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
 
+/// Plays until it is stopped. Without a chosen output it goes along when the PC's own changes (headphones plugged in, or gone).
 fn play(device: Option<&str>, rx: mpsc::Receiver<Vec<f32>>, stop: &AtomicBool, ready: &mpsc::Sender<Result<(), String>>) -> Result<(), String> {
+    let mut queue = std::collections::VecDeque::new();
+    let (mut played, mut lost) = (false, 0);
+    loop {
+        let mut from = None;
+        let end = play_on(device, &rx, stop, &mut queue, || { let _ = ready.send(Ok(())); from = Some(std::time::Instant::now()); });
+        played |= from.is_some();
+        // (Not one that starts and fails over and over, nor one that takes long to fail.)
+        if from.is_some_and(|f| f.elapsed() > Duration::from_secs(10)) { lost = 0; }
+        match end {
+            Ok(Ended::Stopped) => return Ok(()),
+            Ok(Ended::Moved) => info!("microphone: the PC's sound output changed, going along"),
+            // The next one may take a moment to become the PC's own: five seconds at most.
+            Err(e) => {
+                lost += 1;
+                if !played || device.is_some() || lost > 25 { return Err(e); }
+                if lost == 1 { info!("microphone: its sound output went away ({e}), looking for the next"); }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        if stop.load(Ordering::Relaxed) { return Ok(()); }
+    }
+}
+
+enum Ended { Stopped, Moved }
+
+fn play_on(device: Option<&str>, rx: &mpsc::Receiver<Vec<f32>>, stop: &AtomicBool, queue: &mut std::collections::VecDeque<f32>, started: impl FnOnce()) -> Result<Ended, String> {
     unsafe {
         let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
         let d = match device {
@@ -432,12 +459,21 @@ fn play(device: Option<&str>, rx: mpsc::Receiver<Vec<f32>>, stop: &AtomicBool, r
         let size = client.GetBufferSize().map_err(|e| e.to_string())?;
         let render: IAudioRenderClient = client.GetService().map_err(|e| e.to_string())?;
         client.Start().map_err(|e| e.to_string())?;
-        let _ = ready.send(Ok(()));
-        let mut queue: std::collections::VecDeque<f32> = Default::default();
+        started();
+        // (What was said while there was no output is not said late.)
+        queue.clear();
+        while rx.try_recv().is_ok() {}
+        let id = d.GetId().map(|p| pwstr(p)).unwrap_or_default();
+        let mut looked = std::time::Instant::now();
         // About 60 ms of the viewer's voice is kept in hand before playing, to ride out network jitter.
         let prime = (RATE as usize * 6 / 100) * 2;
         let mut primed = false;
         while !stop.load(Ordering::Relaxed) {
+            if device.is_none() && looked.elapsed() >= Duration::from_secs(1) {
+                looked = std::time::Instant::now();
+                let now = e.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| d.GetId().ok()).map(|p| pwstr(p));
+                if !id.is_empty() && now.is_some_and(|n| n != id) { let _ = client.Stop(); return Ok(Ended::Moved); }
+            }
             while let Ok(chunk) = rx.try_recv() { queue.extend(chunk); }
             if !primed && queue.len() >= prime { primed = true; }
             // Too far behind (over 300 ms): skip ahead.
@@ -457,7 +493,7 @@ fn play(device: Option<&str>, rx: mpsc::Receiver<Vec<f32>>, stop: &AtomicBool, r
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = client.Stop();
-        Ok(())
+        Ok(Ended::Stopped)
     }
 }
 

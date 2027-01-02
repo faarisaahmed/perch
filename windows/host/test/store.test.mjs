@@ -205,10 +205,46 @@ test('a full disk: what is noted along the way is kept and written later; only w
     const again = await Store.open({ home, secrets: 'file' }); // (the helper restarted meanwhile)
     assert.deepEqual([again.hostId, again.findDevice('cred1').counter], [a.hostId, 0]);
   } finally { chmodSync(home, 0o700); }
-  a.note();
+  a.flush(); // (on the way out, with room again)
   assert.equal(a.unsaved, null);
   const saved = JSON.parse(readFileSync(path, 'utf8'));
   assert.deepEqual([saved.devices[0].counter, saved.limits.passkey.fails, saved.log.at(-1).text], [5, 2, 'Signed in']);
+});
+
+test('a sign-in waits for no disk; what guards it does', async () => {
+  const home = tmp(), path = join(home, 'config.json');
+  const a = await Store.open({ home, secrets: 'file' });
+  a.addDevice({ id: 'cred1', publicKey: 'pk', counter: 0, label: 'iPhone' });
+  const disk = () => JSON.parse(readFileSync(path, 'utf8'));
+  let saves = 0;
+  const save = a.save;
+  a.save = function () { saves++; return save.call(this); };
+  const signIn = counter => {
+    a.updateDevice('cred1', { counter });
+    a.setLimit('passkey', { fails: 0, lockedUntil: 0 });
+    a.updateDevice('cred1', { lastUsedAt: '2027-01-02T00:00:00.000Z' });
+    a.activity('sign-in', 'Signed in with a passkey');
+  };
+  signIn(0);
+  assert.deepEqual([saves, disk().log.length, a.config.log.length], [0, 0, 1]);
+  await new Promise(r => setTimeout(r, 1200));
+  assert.deepEqual([saves, disk().log.length, disk().devices[0].lastUsedAt], [1, 1, '2027-01-02T00:00:00.000Z']);
+  // A passkey that counts, wrong tries and a failure: on the disk at once, with all that waited.
+  signIn(7);
+  assert.deepEqual([saves, disk().devices[0].counter], [2, 7]);
+  a.setLimit('passkey', { fails: 1, lockedUntil: 0 });
+  assert.deepEqual([saves, disk().limits.passkey.fails, disk().log.length], [3, 1, 2]);
+  a.activity('failure', 'Wrong code');
+  assert.deepEqual([saves, disk().log.length], [4, 3]);
+  // On the way out nothing is left behind, and a store taken away stays away.
+  a.activity('session', 'iPhone disconnected');
+  a.flush();
+  a.flush();
+  assert.deepEqual([saves, disk().log.length], [5, 4]);
+  a.activity('session', 'iPhone disconnected');
+  await a.destroy();
+  await new Promise(r => setTimeout(r, 1200));
+  assert.equal(existsSync(path), false);
 });
 
 test('settings that are no longer JSON are kept beside the new ones', async () => {

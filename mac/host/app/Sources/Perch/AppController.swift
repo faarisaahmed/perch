@@ -226,6 +226,7 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
     }
 
     private func sendHello() {
+        input.setAsksFocus(true) // what a new host takes it to do
         let v = ProcessInfo.processInfo.operatingSystemVersion
         let hello: [String: Any] = [
             "app": "Perch",
@@ -446,6 +447,8 @@ final class AppController: NSObject, NSApplicationDelegate, @unchecked Sendable 
             } else {
                 warn("login-item without on")
             }
+        case "text-focus":
+            input.setAsksFocus(JSONValue.bool(cmd["on"]) != false)
         case "keep-awake":
             power.setKeepAwake(JSONValue.bool(cmd["on"]) == true)
         case "uninstall":

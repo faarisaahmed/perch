@@ -71,6 +71,7 @@ async function main() {
   let store;
   try {
     store = await Store.open({ home: config.home, secrets: config.secrets });
+    process.on('exit', () => store.flush()); // (written in one go, so it may be done here)
   } catch (e) {
     log.error('could not open the store:', e);
     ipc.command('status', { state: 'error', text: 'Perch couldn’t read its settings or the Keychain. Trying again in half a minute.', macName: '', setupUrl: null, settings: {} });

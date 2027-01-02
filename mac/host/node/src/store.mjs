@@ -18,6 +18,8 @@ import { freshLimit } from './limits.mjs';
 export const KEYCHAIN_SERVICE = 'io.github.just-rice.perch';
 const KEYCHAIN_ACCOUNT = 'secrets';
 const LOG_KEEP = 200;
+const SOON_MS = 1000;
+const CAN_WAIT = new Set(['sign-in', 'guest', 'session']); // (not what failed, nor what the owner changed)
 
 export const DEFAULT_SETTINGS = Object.freeze({
   loginItem: true,
@@ -168,6 +170,8 @@ export class Store {
   }
 
   save() {
+    clearTimeout(this.due);
+    this.due = null;
     try { writeAtomic(this.path, JSON.stringify(this.config, null, 2)); } catch (e) {
       this.unsaved = e?.message ?? String(e); // (written later: a removed device must not come back)
       throw e;
@@ -180,6 +184,15 @@ export class Store {
   note() {
     try { this.save(); } catch {}
   }
+
+  // For what may be lost if the power goes this second (who came and went, and when): every save holds everything up until it is
+  // on the disk, 5 ms and now and then 30, and a sign-in made four of them before the picture was asked for.
+  noteSoon() {
+    this.due ??= setTimeout(() => this.note(), SOON_MS);
+    this.due.unref?.();
+  }
+  // What still waits, now (main.mjs, on the way out); and what a full disk refused: a removed device would be back at the next start.
+  flush() { if (this.due || this.unsaved) this.note(); }
 
   async saveSecrets() {
     await this.backend.write(this.secrets);
@@ -306,8 +319,9 @@ export class Store {
   updateDevice(id, patch) {
     const d = this.findDevice(id);
     if (!d) return null;
+    const now = Object.keys(patch).some(k => k !== 'lastUsedAt' && patch[k] !== d[k]); // (a passkey's counter: on most it stays 0)
     Object.assign(d, patch);
-    this.note();
+    if (now) this.note(); else this.noteSoon();
     return d;
   }
   removeDevice(id) {
@@ -346,24 +360,32 @@ export class Store {
 
   // --- lockouts ---
   limit(route) { return this.config.limits[route] ?? freshLimit(); }
-  setLimit(route, value) { this.config.limits[route] = value; this.note(); }
+  setLimit(route, value) {
+    const was = this.limit(route);
+    this.config.limits[route] = value;
+    if (JSON.stringify(was) !== JSON.stringify(value)) this.note();
+  }
 
   // --- activity log (sign-ins, failures, pairing) ---
   activity(kind, text) {
     this.config.log.push({ at: new Date().toISOString(), kind, text });
     if (this.config.log.length > LOG_KEEP) this.config.log.splice(0, this.config.log.length - LOG_KEEP);
-    this.note();
+    if (CAN_WAIT.has(kind)) this.noteSoon(); else this.note();
   }
+
+  _drop() { clearTimeout(this.due); this.due = this.unsaved = null; }
 
   // --- start over: new id, name and keys; every paired device stops working ---
   async reset() {
     await this.backend.remove();
+    this._drop();
     rmSync(this.path, { force: true });
     await this._load();
   }
 
   async destroy() {
     await this.backend.remove();
+    this._drop(); // (or it would be back a second later)
     rmSync(this.path, { force: true });
   }
 }

@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '47026853986b7a04',
+    'version': 'f2aff3b5e3c4f2ae',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -31,7 +31,7 @@ const PAGES = {
       'js/ui/pairlink.js': '088cb3159ff28633',
       'js/ui/connection.js': 'f45e37c5fc4f6075',
       'js/ui/nearby.js': '5fe2dd63d3a473e1',
-      'js/ui/signin.js': 'd261890e759e8f93',
+      'js/ui/signin.js': '4aec1274a27d2411',
       'js/ui/screens.js': '72df2b93f63866f8',
       'js/ui/passkey.js': 'fbf39933a3de959e',
       'js/ui/quick.js': '7c0c3918fa07a9b5',
@@ -64,7 +64,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': 'c97f57c3ca7f4796',
-      'js/viewer/viewer.js': '0160c85df1a28495',
+      'js/viewer/viewer.js': '8edc2d89f8d9c3ab',
       'js/viewer/pointer.js': '1c0e41c53401c8d1',
       'js/viewer/keyboard.js': 'cb0e28499d7adbec',
       'js/viewer/banners.js': '42f614e439e7d757',
@@ -91,7 +91,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': 'c8ce93dcbfdea290',
+    'version': 'e1e9ccae0aa7ec21',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -105,7 +105,7 @@ const PAGES = {
       'windows/js/ui/pairlink.js': '3e8827b03eb58e51',
       'windows/js/ui/connection.js': '779bdd62d295f56c',
       'windows/js/ui/nearby.js': '5fe2dd63d3a473e1',
-      'windows/js/ui/signin.js': 'd5865a0465201be1',
+      'windows/js/ui/signin.js': 'b5b5b6560b4e8919',
       'windows/js/ui/screens.js': 'a9d5043b1d9b393c',
       'windows/js/ui/passkey.js': '3686256740c84503',
       'windows/js/ui/quick.js': 'f3b3088c8bcfca8f',
@@ -139,7 +139,7 @@ const PAGES = {
       'windows/css/viewer.css': '4ffb197a0cccc5c6',
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': 'c97f57c3ca7f4796',
-      'windows/js/viewer/viewer.js': 'd8898475817401f2',
+      'windows/js/viewer/viewer.js': '42b068c68dd441fb',
       'windows/js/viewer/pointer.js': 'bff2c36803f4854c',
       'windows/js/viewer/keyboard.js': 'cab93b23f57b29be',
       'windows/js/viewer/banners.js': 'df730be026f13468',

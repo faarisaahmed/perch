@@ -93,6 +93,7 @@ export class Controller {
       ...(config?.relayFetch ? { fetchImpl: config.relayFetch } : {}) });
     this.sessions = new Set();
     this.active = null;
+    this.asksFocus = true; // what the app does until it is told otherwise (focusWanted)
     this.guests = new Set();   // signed-in guests (view only), besides the one active viewer
     this.hideNow = null;       // the viewer's own choice to hide the Mac (black screen, no sound): true, false, or null for
                                // the settings as they are (setHidden)
@@ -260,6 +261,8 @@ export class Controller {
     if (h.loginItem && typeof h.loginItem === 'object') this.loginItemState = { on: !!h.loginItem.on, status: String(h.loginItem.status ?? 'unknown') };
     this.log.info(`app ${this.appInfo.app} ${this.appInfo.version} on macOS ${this.appInfo.macos}${this.appInfo.synthetic ? ' (synthetic)' : ''}`);
     // The app starts with everything off; apply what the user chose.
+    this.asksFocus = true;
+    this.focusWanted();
     this.app.command('keep-awake', { on: !!this.store.settings.keepAwake });
     this.app.command('login-item', { on: !!this.store.settings.loginItem });
     this._changed();
@@ -632,6 +635,7 @@ export class Controller {
   sessionSignedIn(session) {
     const old = this.active;
     this.active = session;
+    this.focusWanted();
     // (With a guest link out, the one window stays the one window: nobody chose to show the whole screen.)
     const limit = this.auth.guestInfo() ? this.guestLimit ?? old : null;
     this.guestLimit = null;
@@ -708,6 +712,16 @@ export class Controller {
       if (session === this.leader) this._sendCapture(session);
     }, FIRST_VIEW_WAIT_MS);
     this.firstCaptureTimer.unref?.();
+  }
+
+  // Whether the app asks after each click what has the focus: only for a viewer that uses the answer. Asking once switches on a
+  // browser's support for screen readers until it is closed: Chrome on Windows then took 41% of a core and not 23 to 32, with a
+  // page that scrolls (January 2027).
+  focusWanted() {
+    const on = this.active?.wantsFocus !== false;
+    if (on === this.asksFocus) return;
+    this.asksFocus = on;
+    this.app.command('text-focus', { on });
   }
 
   captureChanged(session, kbps) {

@@ -100,6 +100,7 @@ export class Controller {
       ...(config?.relayFetch ? { fetchImpl: config.relayFetch } : {}) });
     this.sessions = new Set();
     this.active = null;
+    this.asksFocus = true; // what the app does until it is told otherwise (focusWanted)
     this.guests = new Set();   // signed-in guests (view only), besides the one active viewer
     this.staysHidden = false;  // black and silent after its session ended (the hideStay setting)
     this.hideNow = null;       // the viewer's own choice to hide the PC (black screen, no sound): true, false, or null for
@@ -306,6 +307,8 @@ export class Controller {
     // Black and silent since a session of the host before this one.
     this.staysHidden = h.hidden === true;
     // The app starts with everything off; apply what the user chose.
+    this.asksFocus = true;
+    this.focusWanted();
     this.app.command('keep-awake', { on: !!this.store.settings.keepAwake });
     this.app.command('login-item', { on: !!this.store.settings.loginItem });
     this._changed();
@@ -696,6 +699,7 @@ export class Controller {
   sessionSignedIn(session) {
     const old = this.active;
     this.active = session;
+    this.focusWanted();
     // (With a guest link out, the one window stays the one window: nobody chose to show the whole screen.)
     const limit = this.auth.guestInfo() ? this.guestLimit ?? old : null;
     this.guestLimit = null;
@@ -773,6 +777,16 @@ export class Controller {
       if (session === this.leader) this._sendCapture(session);
     }, FIRST_VIEW_WAIT_MS);
     this.firstCaptureTimer.unref?.();
+  }
+
+  // Whether the app asks after each click what has the focus: only for a viewer that uses the answer. Asking once switches on a
+  // browser's support for screen readers until it is closed: Chrome on Windows then took 41% of a core and not 23 to 32, with a
+  // page that scrolls (January 2027).
+  focusWanted() {
+    const on = this.active?.wantsFocus !== false;
+    if (on === this.asksFocus) return;
+    this.asksFocus = on;
+    this.app.command('text-focus', { on });
   }
 
   captureChanged(session, kbps) {

@@ -58,11 +58,12 @@ pub fn text() -> String {
 /// The clipboard's picture as PNG, if it holds one.
 pub fn png() -> Option<Vec<u8>> {
     if !open() { return None; }
-    let _c = Opened;
+    let c = Opened;
     unsafe {
         if let Ok(h) = GetClipboardData(png_format()) { if let Some(b) = global_bytes(h) { if b.starts_with(&[0x89, b'P', b'N', b'G']) { return Some(b); } } }
         let h = GetClipboardData(CF_DIBV5.0 as u32).or_else(|_| GetClipboardData(CF_DIB.0 as u32)).ok()?;
         let dib = global_bytes(h)?;
+        drop(c); // (nothing else on the PC can copy or paste while it is held, and a whole screen takes a while to pack)
         dib_to_png(&dib)
     }
 }

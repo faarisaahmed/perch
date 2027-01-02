@@ -114,6 +114,7 @@ export class Session {
     this.qpUntried = false;     // ... before any picture of its own was too much for the link (_fitSharp)
     this.fpsGovernor = new FpsGovernor();
     this.lastSample = null;     // the last status period's measured send rate and frame rate
+    this.wantsFocus = true;     // pages from before it was asked don't say
     this.endReason = null;
     this.chain = Promise.resolve();
     this.controlRate = new RateLimiter(CONTROL_RATE);
@@ -321,6 +322,7 @@ export class Session {
     // the moment the sign-in completes rather than a round trip later, when the viewer's own 'view' comes.
     const v = msg.view;
     if (v && typeof v === 'object' && Number.isFinite(v.edge)) this.earlyView = { edge: v.edge, ...(Number.isFinite(v.kbps) ? { kbps: v.kbps } : {}), ...(typeof v.pointer === 'boolean' ? { pointer: v.pointer } : {}) };
+    if (typeof v?.focus === 'boolean') this.wantsFocus = v.focus;
     // And the quality it is set to: sent after the sign-in, it had the first picture made twice.
     if (v && typeof v === 'object' && typeof v.quality === 'string' && Object.hasOwn(QUALITY, v.quality)) this.earlyQuality = v.quality;
     const expect = { assert: 'assert', opaque1: 'opaque1', opaque3: 'opaque3', pair1: 'pair1', 'pair-cred': 'pair-cred', code: 'code',
@@ -995,6 +997,8 @@ export class Session {
         if (!Number.isFinite(msg.edge)) return;
         const before = this.captureEdge(), drew = this.drawsPointer;
         if (typeof msg.pointer === 'boolean') this.drawsPointer = !msg.pointer;
+        // Whether it wants to hear if a click left the PC waiting for typing (one with a keyboard of its own doesn't).
+        if (typeof msg.focus === 'boolean' && msg.focus !== this.wantsFocus) { this.wantsFocus = msg.focus; this.hub.focusWanted?.(); }
         const first = this.viewEdge == null;
         this.viewEdge = Math.min(8192, Math.max(320, Math.round(msg.edge)));
         this.log?.debug(`view: ${this.viewEdge} pixels${first ? ' (first)' : ''}`);

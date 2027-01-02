@@ -1506,7 +1506,7 @@ export class Viewer {
       const hint = this.lastViewEdge ? null : this._linkHint();
       if (!this.lastViewEdge) rememberView(this.prefs, this.hi?.name, edge, [vw, vh], [box.width, box.height]); // for the next sign-in (lastview.js)
       this.lastViewEdge = edge;
-      this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}), ...(this.session.caps.includes('pointer') ? { pointer: !own } : {}) });
+      this.session.send({ t: 'view', edge, ...(hint ? { kbps: hint } : {}), ...(this.session.caps.includes('pointer') ? { pointer: !own } : {}), focus: !!this.touchFirst });
     }, this.lastViewEdge ? 600 : 0);
   }
 
