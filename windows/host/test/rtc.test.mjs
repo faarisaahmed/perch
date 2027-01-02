@@ -251,6 +251,37 @@ test('a route: the encryption starts as soon as one is chosen, not when werift h
   await assert.rejects(up, /negotiation failed/, 'no route at all is still told');
 });
 
+test('a viewer with no route to try yet is waited for, not given up in the same millisecond', async () => {
+  const make = () => {
+    const ice = { generation: 1, state: 'new', earlyChecks: [], checkList: [], began: 0, checkComplete() {}, connect() { this.began++; return Promise.resolve(); } };
+    goOnceChosen(ice);
+    return ice;
+  };
+  for (const list of ['checkList', 'earlyChecks']) {
+    const ice = make(), up = ice.connect();
+    await sleep(60);
+    assert.equal(ice.began, 0, 'nothing to try');
+    ice[list].push({});
+    await up;
+    assert.equal(ice.began, 1, `${list}: now there is`);
+  }
+  const known = make();
+  known.checkList.push({});
+  known.connect();
+  assert.equal(known.began, 1, 'an address from the start: at once');
+  const closed = make(), over = closed.connect();
+  closed.state = 'closed';
+  await over;
+  const again = make();
+  again.connect();
+  again.generation++; // another path asked for
+  again.earlyChecks.push({});
+  await sleep(40);
+  assert.equal(again.began, 0, "the next path's own connect() takes it");
+  await again.connect();
+  assert.equal(again.began, 1);
+});
+
 test('encryption: parts of different messages are not mixed up, and parts that never fit do not pile up', () => {
   const dtls = { handleFragmentHandshake() {} };
   joinInAnyOrder(dtls);

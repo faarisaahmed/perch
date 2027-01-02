@@ -226,6 +226,19 @@ function onlyEncrypted(dtls) {
 // woken: at home, where the first answers in a few ms, the browser's first message of the encryption lay waiting for the rest
 // of the sleep, on every connection (December 2026). So its connect() is over once a route is chosen; what werift still does
 // after its sleep (asking now and then whether the viewer is there) it does as before.
+// And with no route to try yet, one is waited for: after an answer that marks the end of its addresses (Firefox's; Chrome's and
+// Safari's don't, and werift waits), with only a made-up name in it (….local, at home) that isn't looked up yet, or none this side
+// can reach, werift gave up in the same millisecond, and the viewer's own first check, a little later, found nobody (January 2027).
+const ROUTE_WAIT_MS = 10_000; // (the page gives up sooner)
+const nothingToTry = ice => [ice.earlyChecks, ice.checkList].every(list => list?.length === 0);
+async function somethingToTry(ice) {
+  const { generation } = ice, until = performance.now() + ROUTE_WAIT_MS;
+  while (nothingToTry(ice) && ice.state !== 'closed' && performance.now() < until) {
+    await new Promise(resolve => { setTimeout(resolve, 10).unref?.(); });
+    if (ice.generation !== generation) await new Promise(() => {}); // (another path was asked for meanwhile: that one's own connect() goes on)
+  }
+}
+
 export function goOnceChosen(ice) {
   if (typeof ice?.connect !== 'function' || typeof ice.checkComplete !== 'function') throw new Error('werift changed: no word of a route being chosen');
   const { connect, checkComplete } = ice;
@@ -236,8 +249,11 @@ export function goOnceChosen(ice) {
     return r;
   };
   ice.connect = function (...args) {
-    const early = new Promise(resolve => { chosen = resolve; });
-    return Promise.race([connect.apply(this, args), early]);
+    const go = () => {
+      const early = new Promise(resolve => { chosen = resolve; });
+      return Promise.race([connect.apply(this, args), early]);
+    };
+    return nothingToTry(this) ? somethingToTry(this).then(go) : go();
   };
 }
 

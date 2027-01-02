@@ -764,6 +764,9 @@ export class Session {
   }
 
   async renewAnswer(n, sdp) {
+    // (Said, as at the sign-in: two that failed on 27 December 2026 couldn't be told from two that were never answered.)
+    const count = re => (sdp.match(re) ?? []).length;
+    this.log?.info(`its answer to the new path: viewer addresses: host ${count(/ typ host\b/g)} (${count(/ \S+\.local \d+ typ host\b/g)} by name only), STUN ${count(/ typ srflx\b/g)}, TURN ${count(/ typ relay\b/g)}`);
     try {
       await this.peer.renewAnswer(sdp);
     } catch (e) {
