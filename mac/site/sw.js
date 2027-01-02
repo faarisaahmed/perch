@@ -14,7 +14,7 @@
 // 10-minute cache has run out, which for a page opened now and then it nearly always has (December 2026).
 const PAGES = {
   'connect.html': {
-    'version': '35ddd7a0b61831c9',
+    'version': '9da5925fd2704e03',
     'files': {
       'img/icon.svg': '14b1bcdbe68fe0be',
       'app.webmanifest': '5d92efbadc48abbe',
@@ -64,7 +64,7 @@ const PAGES = {
       'css/platform.css': 'a81024046cd583f3',
       'css/gamepad.css': '4c0570b5842be13c',
       'js/platform.js': 'c97f57c3ca7f4796',
-      'js/viewer/viewer.js': 'ae057a39cc8988a8',
+      'js/viewer/viewer.js': 'ef371a225e345b87',
       'js/viewer/pointer.js': '1c0e41c53401c8d1',
       'js/viewer/keyboard.js': 'e68f5a170107e57a',
       'js/viewer/banners.js': '42f614e439e7d757',
@@ -81,7 +81,7 @@ const PAGES = {
       'js/viewer/away.js': '8d2c131cfe335a47',
       'js/viewer/stall.js': '0b1b28b37f90b9f3',
       'js/viewer/displays.js': '0c81eed60cfe0cf3',
-      'js/shared/clipup.js': 'fad0171230a15fd2',
+      'js/shared/clipup.js': '827feed3cdf9d69a',
       'js/viewer/keys.js': 'e2f982eb81f98841',
       'js/viewer/shortcuts.js': '923f8413f0b06210',
       'js/viewer/wheel.js': 'f07de8581b23a5d1',
@@ -93,7 +93,7 @@ const PAGES = {
     }
   },
   'windows/connect.html': {
-    'version': '3de817b9f89fb9a6',
+    'version': '6c0a5461fd6dd160',
     'files': {
       'windows/img/icon.svg': '4b5e1119b2797e1a',
       'windows/app.webmanifest': '8d76459d144faf50',
@@ -141,7 +141,7 @@ const PAGES = {
       'windows/css/viewer.css': '4ffb197a0cccc5c6',
       'windows/css/platform.css': 'a81024046cd583f3',
       'windows/js/platform.js': 'c97f57c3ca7f4796',
-      'windows/js/viewer/viewer.js': '17be0c938593452c',
+      'windows/js/viewer/viewer.js': '5f646bc0e6808198',
       'windows/js/viewer/pointer.js': 'bff2c36803f4854c',
       'windows/js/viewer/keyboard.js': 'd170e27fb8d7548c',
       'windows/js/viewer/banners.js': 'df730be026f13468',
@@ -151,7 +151,7 @@ const PAGES = {
       'windows/js/viewer/away.js': '8d2c131cfe335a47',
       'windows/js/viewer/stall.js': '0b1b28b37f90b9f3',
       'windows/js/viewer/displays.js': 'd6b25e22b768cd8b',
-      'windows/js/shared/clipup.js': 'fad0171230a15fd2',
+      'windows/js/shared/clipup.js': '827feed3cdf9d69a',
       'windows/js/viewer/keys.js': '7e5d34793d6207d3',
       'windows/js/viewer/shortcuts.js': 'cc7651ed61986c91',
       'windows/js/viewer/wheel.js': '88df93ff33de3a40',

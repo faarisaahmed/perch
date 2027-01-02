@@ -615,7 +615,8 @@ export class Viewer {
       let b64;
       try { b64 = await blobToBase64(file); } catch { if (turn !== this.pasteTurn) return; this._clipNote('Couldn\u2019t read that picture.', 'paste'); return this.keys.pasteOver(); }
       if (this.gone || turn !== this.pasteTurn) return;
-      const up = this.clipUp = new ClipUp({ send: m => this.session.send(m), path: () => (this.session.path ? this.session.path() : 0), over: () => this.gone });
+      const up = this.clipUp = new ClipUp({ send: m => this.session.send(m), path: () => (this.session.path ? this.session.path() : 0), over: () => this.gone,
+        direct: !!this.session.via && this.session.via !== 'relay' });
       const got = await up.run(b64, id => {
         this.clipPasting = 'key';
         this.clipSentImage = true;

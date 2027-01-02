@@ -6,8 +6,12 @@
 const PART = 48 * 1024;              // base64 characters in a piece, the most the computer takes
 const SMALL = 12 * 1024;             // and usually: 50 ms of a 2 Mbit/s line
 const MOST_PARTS = 560;              // the computer takes a few more
-const ROOM = 36 * 1024, ROOM_LEAST = 20 * 1024, ROOM_PARTS = 24; // characters that may be on their way (the computer takes 400 pieces a second)
-const EMPTY_MS = 15, QUICK_MS = 50, LONG_MS = 110; // how much longer than an empty line's an answer may take: under it more may be on the way, over it less
+// How much may be on its way: what the line brings there in an empty line's round trip, and in `queue` ms more, which is what a key waits.
+// (Measured by what arrives, not by how long an answer takes: a browser begins slowly on every line and speeds up only while it has more to
+// send than it may; held back for its slow answers, 1 MB took 4.6 s and not 2.6 on a fast line of 100 ms.) `first`, `least`, `most`: characters.
+// (`most` is asked about ten times a second at the most: no more than the 400 pieces a second the computer takes.)
+const BY_RELAY = { queue: 50, first: 36 * 1024, least: 20 * 1024, most: 384 * 1024 };
+const DIRECT = { queue: 160, first: 96 * 1024, least: 32 * 1024, most: 480 * 1024 }; // (the pictures have a way of their own there)
 const PING_EVERY_MS = 100;           // (it takes 20 messages a second)
 const PING_LOST_MS = 2000;
 const TIMES = 5;                     // begun again after a new connection, at most
@@ -18,8 +22,8 @@ let pings = 0; // (for all of them together: a late answer to one picture's isn'
 export class ClipUp {
   // send(msg). path(): which connection it is, another number when what was on its way may be lost; null while there is none.
   // over(): the session has ended.
-  constructor({ send, path = () => 0, over = () => false, now = () => performance.now() }) {
-    Object.assign(this, { send, path, over, now });
+  constructor({ send, path = () => 0, over = () => false, direct = false, now = () => performance.now() }) {
+    Object.assign(this, { send, path, over, now, may: direct ? DIRECT : BY_RELAY });
     this.pings = new Map();
     this.stopped = this.taken = this.waiting = false;
   }
@@ -33,7 +37,8 @@ export class ClipUp {
       if (this._ended()) return false;
       const path = this.path(), id = Math.random().toString(36).slice(2, 12), same = () => this.path() === path && !this.taken && !this._ended();
       this.out = this.there = this.asked = 0;
-      this.room = ROOM;
+      this.room = this.may.first;
+      this.rates = [];
       this.best = Infinity;
       this.pings.clear();
       this.pingAt = -Infinity;
@@ -63,9 +68,13 @@ export class ClipUp {
     const p = this.pings.get(n);
     if (!p) return n < 0;
     for (const k of this.pings.keys()) if (k >= n) this.pings.delete(k); // (they count down)
-    const took = this.now() - p.at, longer = took - (this.best = Math.min(this.best, took));
+    const took = Math.max(1, this.now() - p.at), { queue, least, most } = this.may;
+    this.best = Math.min(this.best, took);
     this.there = Math.max(this.there, p.out);
-    if (p.out > 0) this.room = longer < QUICK_MS ? Math.min(this.room * (longer < EMPTY_MS ? 2 : 1.25), ROOM_PARTS * SMALL) : longer > LONG_MS ? Math.max(this.room * 0.7, ROOM_LEAST) : this.room;
+    if (p.out > 0) { // (what arrived while it was asked, a round trip at least; the best of the last three)
+      this.rates = [(this.there - p.there) / took, ...this.rates].slice(0, 3);
+      this.room = Math.min(most, Math.max(least, Math.max(...this.rates) * (this.best + Math.max(queue, this.best))));
+    }
     this.wake?.();
     return true;
   }
@@ -81,7 +90,7 @@ export class ClipUp {
     if (at - this.pingAt < PING_EVERY_MS) return;
     this.pingAt = at;
     this.asked = this.out;
-    this.pings.set(--pings, { at, out: this.out });
+    this.pings.set(--pings, { at, out: this.out, there: this.there });
     this.send({ t: 'ping', n: pings, ts: Math.round(at * 10) / 10 });
   }
 
