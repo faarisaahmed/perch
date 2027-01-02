@@ -95,6 +95,12 @@ export function start() {
   wireHome(app);
   app.ui.onCancel = () => cancel(app);
   addEventListener('pagehide', () => { app.conn?.close({ bye: true }); app.warm.close(); });
+  // Swiped back and forward again, the browser can bring this page back as it was: with its connection closed (above), so a last
+  // picture that answers nothing.
+  addEventListener('pageshow', e => {
+    if (!e.persisted) return;
+    if (app.viewer || app.conn || app.run) location.reload(); else warmUp(app);
+  });
 
   // A pairing link carries secrets in the address: take it out of the address bar (and history) straight away.
   const pair = parsePairHash(location.hash);
@@ -459,6 +465,7 @@ async function runSession(app, { spare: ready = null, ...target }) {
     const { Viewer } = await app.viewerCode.catch(() => loadViewer()) // (given up while there was no network: there is one now)
       .catch(() => { throw new RoostError('incomplete'); });
     if (app.conn !== conn) return;
+    if (conn.closed) throw conn._closedError; // (meanwhile: a black viewer, and nobody told)
     startViewer(app, conn, hi, ready, again, Viewer);
   } catch (e) {
     const spare = conn.takeSpare();
@@ -635,9 +642,15 @@ function retryLater(app, target, e) {
   const wait = AUTO_RETRY_MS[Math.max(0, AUTO_RETRY_MS.length - left)];
   app.ui.progress(`Reconnecting to ${target.mac?.label || target.mac?.name || 'your PC'}`);
   $('progressNote').textContent = `It didn't answer yet. Trying again in ${Math.round(wait / 1000)} seconds…`;
-  whenOnline(() => setTimeout(() => {
-    if (app.run === run) retry(app, { ...target, autoRetries: left - 1 });
-  }, wait));
+  const go = autoRetries => { if (app.run === run) retry(app, { ...target, autoRetries }); };
+  // (The wait is for a computer that isn't there yet. With no network here, or the page out of sight, that was the reason: at once then,
+  // and it isn't counted, or a network that comes and goes used up all three within seconds.)
+  const back = () => whenOnline(() => go(left));
+  if (navigator.onLine === false || document.visibilityState !== 'visible') back();
+  else {
+    setTimeout(() => whenOnline(() => go(left - 1)), wait);
+    window.addEventListener('online', back, { once: true });
+  }
   return true;
 }
 

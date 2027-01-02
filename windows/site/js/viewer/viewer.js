@@ -828,6 +828,7 @@ export class Viewer {
 
   // Bytes this connection has received so far, picture and sound included.
   async _received() {
+    if (this.session.via === 'relay') return this.session.received?.() ?? 0; // (its statistics have no such entries)
     let most = 0;
     try { (await this.session.getStats()).forEach(r => { if (r.type === 'transport' || r.type === 'candidate-pair') most = Math.max(most, r.bytesReceived ?? 0); }); } catch { /* closed */ }
     return most;

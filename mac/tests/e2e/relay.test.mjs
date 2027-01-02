@@ -182,11 +182,23 @@ test('pairing over the relay: the Mac on screen with sound, and input reaching t
   await assertInputReachesMac(page);
   await page.waitFor(`window.__perch.conn.media.audio.ac.state === 'running'`, { what: 'the sound started by the click' });
   // The relay connection drops: a new room, the same session, no signing in. Then one that goes silent without closing.
-  for (const [what, how] of [['closed', 'relaySocket.close()'], ['silent', 'relaySocket.onmessage = null']]) {
-    await page.eval(`(() => { const c = window.__conn = window.__perch.conn; c.renewMs = 0; window.__at = performance.now(); c.${how}; })()`);
+  for (const [what, how] of [['closed', 'relaySocket.close()'], ['silent', 'relaySocket.onmessage = null; c.relaySocket.send = () => {}']]) {
+    // As it happens on a phone: out of sight, and what is said on coming back (in sight, another quality) goes down with the old
+    // connection, while a finger keeps moving.
+    const preset = what === 'closed' ? 'smooth' : 'sharp', since = app.commands.length;
+    await page.eval(`window.__perch.conn.send({ t: 'away', on: true })`);
+    await new Promise(r => setTimeout(r, 300));
+    await page.eval(`(() => { const c = window.__conn = window.__perch.conn; c.renewMs = 0; window.__at = performance.now(); c.${how};
+      c.send({ t: 'away', on: false }); c.send({ t: 'quality', preset: '${preset}' });
+      window.__moves = setInterval(() => c.sendPointer({ t: 'm', x: .5, y: .5 }), 15); })()`);
     await page.waitFor('window.__conn.renewMs > 0', { what: `a new path (${what})`, timeoutMs: 12000 });
     console.log(`# relay ${what}: a new room ${await page.eval('Math.round(performance.now() - window.__at)')} ms later, ${await page.eval('window.__conn.renewMs')} ms after it was noticed`);
+    await page.eval('clearInterval(window.__moves)');
     await assertPlaying(page);
+    await app.waitFor(() => app.log.split('new path after').length > (what === 'closed' ? 1 : 2), { what: 'the new path in the log' });
+    const shown = await page.eval(`window.__perch.conn.media.stats.decoded`);
+    await page.waitFor(`window.__perch.conn.media.stats.decoded > ${shown + 3}`, { what: 'pictures, back in sight' });
+    if (what === 'closed') await app.waitFor(() => app.commands.slice(since).some(c => c.kbps <= 4000), { what: 'the quality chosen meanwhile' });
     assert.equal(await page.eval(`window.__conn === window.__perch.conn && !window.__conn.closed`), true, 'the same session');
     await assertInputReachesMac(page);
   }
@@ -227,6 +239,9 @@ test('signing in again over the relay: the pinned Mac’s signed offer, passkey,
   await app.waitFor(() => app.commands.some(c => c.c === 'capture' && c.kbps <= 4000), { what: 'smooth quality at the Mac' });
   await page.click('#tbBye');
   await app.waitFor(async () => !(await app.call('state')).session, { what: 'session over' });
+  // Swiped back and forward again in the middle of a session: the browser brings the page back as it was, its connection closed.
+  await page.eval(`window.__old = true; window.__perch.viewer = {}; dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))`);
+  await page.waitFor(`!window.__old && window.__perch?.ui?.current === 'home'`, { what: 'a fresh page instead of a dead viewer' });
   assert.deepEqual(page.problems(), []);
 });
 

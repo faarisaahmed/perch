@@ -40,6 +40,7 @@ const RENEW_STEP_MS = 4000; // for a message service, or the computer's side, wh
 const TRICKLE_BYTES = 1500; // in 0.2 s: less than this doesn't say that a fading path is back (_revival)
 const STEADY_MS = 6000, STEADY_GAP_MS = 3000; // ... and the computer's own words all along for this long do (its status and its pongs: each every 2 s)
 const RENEW_GATHER_MS = 1000;
+const SAID_AGAIN = new Set(['away', 'view', 'quality', 'display', 'window', 'levels', 'hide', 'clip-sync', 'mic']); // (_noteSaid)
 export const OFFER_TIMEOUT_MS = 15000; // the Mac answers a hello in well under a second when it is there
 const HELLO_AGAIN_MS = 3000;
 const GATHER_MAX_MS = 3000;            // send the answer after this even if ICE gathering hasn't finished
@@ -586,9 +587,10 @@ export class Connection {
 
   _useRelayKeys(keys) {
     const byType = this._relayByType;
-    this.relayCipher = new RelayCipher({
+    const cipher = this.relayCipher = new RelayCipher({
       keys,
-      out: bytes => { try { if (this.relaySocket?.readyState === 1) this.relaySocket.send(bytes); } catch {} },
+      // (Not what was still being encrypted for the room before: the new one's computer can't read it, and would close it.)
+      out: bytes => { try { if (this.relayCipher === cipher && this.relaySocket?.readyState === 1) this.relaySocket.send(bytes); } catch {} },
       deliver: (type, payload) => {
         if (type === RELAY_T.VIDEO) {
           const v = readVideo(payload);
@@ -622,6 +624,7 @@ export class Connection {
 
   _sendAck() {
     if (this.closed || this.ackPts == null) return;
+    if (!this.relayPeer) { this.ackPts = null; return; } // (a picture from the old room, opened late: see _leaveRelay)
     this.lastAck = performance.now();
     // (How long the newest frame waited for this ack: not part of the round trip the Mac works out.)
     try { this.relayCipher.send(RELAY_T.ACK, ackPayload(this.ackPts, this.lastAck - this.ackAt)); } catch { /* closing */ }
@@ -873,6 +876,7 @@ export class Connection {
       this.renewMs = Math.round(performance.now() - from);
       this.log(`a path again after ${this.renewMs} ms`);
       this.send({ t: 'renews', why, quiet, took: this.renewMs }); // (for the computer's log)
+      this._sayAgain(from - quiet - 1000);
       this._releaseAgain(from - quiet - 1000);
       this.onlink('connected');
     } finally {
@@ -935,11 +939,13 @@ export class Connection {
         return 'done';
       }
       await pc.setRemoteDescription({ type: 'offer', sdp: theirs });
+      const families = reachableFamilies(theirs);
       const gathered = new Promise(resolve => {
         timers.push(setTimeout(resolve, RENEW_GATHER_MS));
         pc.addEventListener('icecandidate', ev => {
           if (!ev.candidate) resolve();
-          else if (/ typ (srflx|relay)/.test(ev.candidate.candidate)) timers.push(setTimeout(resolve, GATHER_ENOUGH_GRACE_MS));
+          // (Only one the computer can reach, as in signing in: an iPhone's IPv6 address, which comes first, is none to one with IPv4 only.)
+          else if (/ typ (srflx|relay)/.test(ev.candidate.candidate) && familyFits(familyOfCandidate(ev.candidate), families)) timers.push(setTimeout(resolve, GATHER_ENOUGH_GRACE_MS));
         });
       });
       await pc.setLocalDescription(await pc.createAnswer());
@@ -972,6 +978,9 @@ export class Connection {
     clearTimeout(this.ackTimer);
     this.ackTimer = this.ackPts = null;
     this.relayPeer = false;
+    // (Open until the new room's socket was, they took a pointer move meanwhile as the new keys' first message: the computer never got
+    // it, and closed the room at the second.)
+    for (const ch of Object.values(this.channels)) ch.readyState = 'closed';
     const ws = this.relaySocket;
     if (ws) { ws.onclose = ws.onmessage = null; try { ws.close(); } catch {} }
     this.relaySocket = null;
@@ -1001,6 +1010,7 @@ export class Connection {
   }
 
   async _bytes() { return (await this._came()).bytes; }
+  received() { return this._bytes(); }
 
   // What has come in, and the pictures shown of it (null over the relay).
   async _came() {
@@ -1043,7 +1053,7 @@ export class Connection {
 
   _sendOn(label, msg) {
     const ch = this.channels[label];
-    if (label === INPUT_CHANNEL && this.via === 'relay') this._noteRelease(msg);
+    if (this.via === 'relay') { if (label === INPUT_CHANNEL) this._noteRelease(msg); else this._noteSaid(msg); }
     if (ch && ch.readyState === 'open') ch.send(JSON.stringify(msg));
   }
 
@@ -1060,6 +1070,18 @@ export class Connection {
     if (!id) return;
     kept.delete(id);
     if (msg.d) held.set(id, msg); else { held.delete(id); kept.set(id, { msg, at }); }
+  }
+  // So too for what the computer must know, the last of each kind: that the page is in sight again (or the picture stayed paused after the
+  // new path was there), how large the picture is now, what was chosen. Hearing one twice changes nothing.
+  _noteSaid(msg) {
+    if (!SAID_AGAIN.has(msg.t)) return;
+    const said = this._said ??= new Map();
+    said.delete(msg.t); // (in the order they were last said: a window belongs to the display chosen before it)
+    said.set(msg.t, { msg, at: performance.now() });
+  }
+  _sayAgain(since) {
+    // (In sight or not, and the size, in any case: on a fading network a late word of the computer's can come after one of these was lost.)
+    for (const s of [...this._said?.values() ?? []]) if (s.at >= since || s.msg.t === 'away' || s.msg.t === 'view') this._sendOn(CONTROL_CHANNEL, s.msg);
   }
   _releaseAgain(since) {
     const kept = [...this._releases?.values() ?? []].filter(r => r.at >= since);
